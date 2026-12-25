@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MLOps 전체 루프 (Continuous Training 파이프라인)</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+h1 .en{color:var(--muted);font-weight:600}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;color:var(--muted);font-size:12.5px}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:2px 8px;white-space:nowrap;font-weight:600}
+code{font-family:var(--mono);font-size:.92em}
+
+/* 맥락 카드 */
+#context{margin-bottom:14px;display:grid;gap:8px}
+.ctx-row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
+.ctx-row .why{flex:1 1 420px;min-width:0}
+.ctx-sub{font-size:13.5px;color:var(--muted);margin:0}
+.ctx-sub b{color:var(--text);font-weight:600}
+
+/* 컨트롤 바 */
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:14px}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn:focus-visible,.check input:focus-visible,.node:focus-visible,.seg button:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer;white-space:nowrap}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.seg{display:inline-flex;align-items:center}
+.seg .seg-label{font-size:13px;color:var(--muted);margin-right:6px}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px}
+.seg button:first-of-type{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-of-type{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#f8ece6;color:var(--accent);font-weight:600;position:relative;z-index:1}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;padding:12px 16px 14px 36px}
+#mode-note{font-size:13px;color:var(--muted);margin:0 0 56px -20px;position:relative;z-index:2}
+#mode-note b{color:var(--accent);font-weight:600}
+.grid{position:relative;z-index:2;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));column-gap:18px;row-gap:66px}
+.node{font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;cursor:pointer;min-height:66px;display:flex;flex-direction:column;justify-content:center;min-width:0;margin:0;transition:opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13px;line-height:1.3}
+.node .sb{font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:2px}
+.node.ext{border-style:dashed;background:var(--surface-2)}
+.node.dim{opacity:.38}
+.node.selected{border:2px solid var(--accent);padding:9px 11px}
+.node.active{border-width:2px;border-style:solid;padding:9px 11px}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ebf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+.group{position:absolute;z-index:0;border:1px solid var(--border);background:var(--surface-2);border-radius:12px;opacity:.7}
+.group.pipe{border-style:solid;border-color:#bfb8a6}
+.group-label{position:absolute;z-index:1;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;line-height:1}
+#wires{position:absolute;left:0;top:0;z-index:1;pointer-events:none;overflow:visible}
+#hot-layer{position:absolute;left:0;top:0;z-index:3;pointer-events:none;overflow:visible}
+.w{fill:none;stroke:#a9a292;stroke-width:1.4}
+.w.pipe{stroke-width:3.5;stroke:#a9a292}
+.w.ctl{stroke-dasharray:4 4;stroke:#b9b3a4;stroke-width:1.2}
+.w.store{display:none}
+.w.loop{stroke:var(--event);stroke-dasharray:6 4;stroke-width:1.6;opacity:.55}
+.w.loop.on{opacity:1;stroke-width:2}
+.hot{fill:none;stroke-width:3}
+.hot.thin{stroke-width:2;stroke-dasharray:4 4}
+.hot.request{stroke:var(--request)} .hot.response{stroke:var(--response)} .hot.event{stroke:var(--event)} .hot.error{stroke:var(--error)}
+.loop-text{font-size:11.5px;fill:var(--event);font-weight:600}
+#token{position:absolute;left:0;top:0;z-index:4;transform:translate(-50%,-50%);padding:1px 8px;border-radius:6px;color:#fff;font-family:var(--mono);font-size:11px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;border:2px solid #fff}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{position:relative;z-index:2;display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted);margin-top:36px;line-height:1.4}
+.legend div{display:flex;align-items:center;gap:6px}
+.sw{flex:none;width:22px;height:0;border-top:3px solid var(--muted)}
+.sw.request{border-color:var(--request)} .sw.response{border-color:var(--response)} .sw.event{border-color:var(--event);border-top-style:dashed} .sw.error{border-color:var(--error)}
+.sw.pipe{border-top:4px solid #a9a292} .sw.ctl{border-top:2px dashed #b9b3a4}
+
+/* 상태 패널 */
+.state-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
+.st{border:1px solid var(--border);border-radius:8px;padding:6px 10px;min-width:0;background:var(--surface)}
+.st .k{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+.st .k .wh{font-size:11px;background:var(--surface-2);border-radius:6px;padding:0 6px;white-space:nowrap}
+.st .v{font-family:var(--mono);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+.st.empty .v{color:#a39d90}
+.st.changed{border:2px solid var(--accent);padding:5px 9px;background:#fbf3ee}
+.st.changed.err{border-color:var(--error);background:#fbecea}
+.state-note{font-size:12.5px;color:var(--muted);margin:8px 0 0}
+
+/* 로그 */
+#log{max-height:240px;overflow-y:auto;display:grid;gap:4px;font-size:13.5px}
+.log-empty{color:var(--muted);font-size:13.5px}
+.log-line{display:grid;grid-template-columns:26px minmax(0,1fr);gap:6px;padding:4px 8px;border-left:3px solid var(--border);background:var(--surface-2);border-radius:0 6px 6px 0}
+.log-line .no{font-family:var(--mono);font-size:12px;color:var(--muted);padding-top:2px}
+.log-line .rt{font-family:var(--mono);font-size:12px;font-weight:600}
+.log-line.request{border-left-color:var(--request)} .log-line.request .rt{color:var(--request)}
+.log-line.response{border-left-color:var(--response)} .log-line.response .rt{color:var(--response)}
+.log-line.event{border-left-color:var(--event)} .log-line.event .rt{color:var(--event)}
+.log-line.error{border-left-color:var(--error)} .log-line.error .rt{color:var(--error)}
+.log-line.summary{border-left-color:var(--accent);background:#fbf3ee;font-weight:600}
+.log-line.summary.error{border-left-color:var(--error);background:#fbecea}
+
+/* 상세 패널 */
+#detail{min-height:300px;position:sticky;top:12px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px}
+#detail ul{margin:0;padding-left:18px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:12px;line-height:1.6;overflow-x:auto;white-space:pre}
+#detail pre .c{color:#9aa3b5}
+.kn{display:grid;gap:4px;font-size:13.5px}
+.kn b{font-weight:600}
+@media (max-width:819px){ #detail{position:static} }
+
+/* 하단 카드 */
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.card h2{font-size:15px;margin:0 0 4px}
+.card p{margin:0;font-size:14px}
+.tools{margin-top:16px}
+.tools ul{margin:0;padding-left:18px;font-size:14px}
+.tools li{margin-bottom:2px}
+.refs{margin-top:16px}
+.refs ol{margin:0;padding-left:20px;font-size:13.5px}
+.refs a{color:var(--request);overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+
+<h1>MLOps 전체 루프 <span class="en">(Continuous Training 파이프라인)</span></h1>
+<p class="lead">데이터가 바뀌면 모델을 다시 만들어 배포하고, 배포한 모델을 감시하다가 다시 학습을 깨우는 닫힌 고리. 예시는 카페 수요 예측 모델 <code>demand-model</code> v1 → v2.</p>
+<p class="ver">용어는 Google Cloud 문서 "MLOps: Continuous delivery and automation pipelines in machine learning"의 level 1(ML pipeline automation) 기준 · 코드 예시는 MLflow 3 / Airflow 3.4 / KFP v2 / TFDV 문서 기준 · 지표와 임계값 숫자는 예시</p>
+
+<section id="context" class="panel" aria-label="적용된 패턴">
+  <div class="ctx-row">
+    <span class="label" style="margin:0">적용된 패턴</span>
+    <span class="badge">Pipe &amp; Filter</span>
+    <span class="badge">Event-Driven</span>
+    <span class="why">학습 쪽은 각 단계가 앞 단계의 <b>아티팩트</b>만 받아 다음 아티팩트를 내놓는 필터의 줄이고(Pipe &amp; Filter), 그 줄을 다시 시작시키는 것은 호출이 아니라 "새 데이터 도착", "드리프트 감지" 같은 <b>이벤트</b>라서(Event-Driven) 모니터링과 학습이 서로를 몰라도 루프가 닫힌다.</span>
+  </div>
+  <p class="ctx-sub"><b>Google의 MLOps 성숙도</b> — level 0: Manual process(노트북으로 수동 학습·수동 배포) · <b>level 1: ML pipeline automation</b>(이 화면. 파이프라인이 자동으로 재학습하는 CT) · level 2: CI/CD pipeline automation(파이프라인 코드 자체도 자동으로 빌드·테스트·배포).</p>
+</section>
+
+<div class="controls" role="group" aria-label="컨트롤">
+  <button class="btn primary" id="btn-order">파이프라인 실행</button>
+  <button class="btn" id="btn-step">다음 단계</button>
+  <button class="btn" id="btn-reset">리셋</button>
+  <span class="sep" aria-hidden="true"></span>
+  <div class="seg" id="speed" role="group" aria-label="속도">
+    <span class="seg-label">속도</span>
+    <button data-speed="slow" aria-pressed="false">느리게</button>
+    <button data-speed="normal" aria-pressed="true">보통</button>
+    <button data-speed="fast" aria-pressed="false">빠르게</button>
+  </div>
+  <span class="sep" aria-hidden="true"></span>
+  <label class="check"><input type="checkbox" data-toggle="drift" id="tg-drift"> 드리프트 감지 → 재학습 트리거</label>
+  <label class="check"><input type="checkbox" id="chk-fail"> 평가 게이트 탈락</label>
+</div>
+
+<div class="main">
+  <div class="left">
+    <section class="panel" id="diagram" aria-label="구조 다이어그램">
+      <p id="mode-note"></p>
+      <svg id="wires" aria-hidden="true"></svg>
+      <svg id="hot-layer" aria-hidden="true"></svg>
+      <div class="grid" id="grid">
+        <button class="node ext" data-node="source" style="grid-row:1;grid-column:1"><span class="nm">데이터 소스</span><span class="sb">판매 로그 (파이프라인 밖)</span></button>
+        <button class="node" data-node="orch" style="grid-row:1;grid-column:2 / span 2"><span class="nm">오케스트레이터 · 트리거</span><span class="sb">언제, 어떤 순서로 단계를 실행할지</span></button>
+        <button class="node" data-node="meta" style="grid-row:1;grid-column:4"><span class="nm">Metadata Store</span><span class="sb">run · 파라미터 · 지표 · 계보</span></button>
+        <button class="node" data-node="store" style="grid-row:1;grid-column:5"><span class="nm">Artifact Store</span><span class="sb">데이터셋 · 피처 · 모델 파일</span></button>
+
+        <button class="node" data-node="ingest" style="grid-row:2;grid-column:1"><span class="nm">데이터 추출</span><span class="sb">Data extraction</span></button>
+        <button class="node" data-node="validate" style="grid-row:2;grid-column:2"><span class="nm">데이터 검증</span><span class="sb">Data validation</span></button>
+        <button class="node" data-node="feature" style="grid-row:2;grid-column:3"><span class="nm">피처 생성</span><span class="sb">Data preparation</span></button>
+        <button class="node" data-node="train" style="grid-row:2;grid-column:4"><span class="nm">학습</span><span class="sb">Model training</span></button>
+        <button class="node" data-node="eval" style="grid-row:2;grid-column:5"><span class="nm">평가 게이트</span><span class="sb">Evaluation · validation</span></button>
+
+        <button class="node" data-node="monitor" style="grid-row:3;grid-column:1"><span class="nm">모니터링</span><span class="sb">드리프트 · 성능 감시</span></button>
+        <button class="node" data-node="serving" style="grid-row:3;grid-column:2"><span class="nm">예측 서비스</span><span class="sb">Model serving</span></button>
+        <button class="node" data-node="deploy" style="grid-row:3;grid-column:3"><span class="nm">배포 (CD)</span><span class="sb">카나리 → 전환</span></button>
+        <button class="node" data-node="registry" style="grid-row:3;grid-column:4 / span 2"><span class="nm">Model Registry</span><span class="sb">버전 · alias (champion)</span></button>
+      </div>
+      <div id="token"></div>
+      <div class="legend" aria-label="범례">
+        <div><span class="sw request"></span>요청 · 아티팩트 전달</div>
+        <div><span class="sw response"></span>응답 · 저장/기록</div>
+        <div><span class="sw event"></span>이벤트 · 비동기</div>
+        <div><span class="sw error"></span>실패</div>
+        <div><span class="sw pipe"></span>파이프(단계 사이)</div>
+        <div><span class="sw ctl"></span>실행 지시 (오케스트레이터 → 단계)</div>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="내부 상태">
+      <p class="label">내부 상태 — 단계마다 만들어지는 아티팩트와 버전</p>
+      <div id="state"></div>
+      <p class="state-note">오른쪽 위 태그는 그 값이 <b>어디에 저장되는지</b>다. 단계들은 메모리로 값을 주고받지 않고, 저장소에 쓴 버전의 주소를 다음 단계에 넘긴다.</p>
+    </section>
+
+    <section class="panel" aria-label="단계별 로그">
+      <p class="label">단계별 로그</p>
+      <div id="log" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <aside class="panel" id="detail" aria-live="polite"></aside>
+</div>
+
+<div class="cards">
+  <section class="panel card">
+    <p class="label">장점</p>
+    <h2>재학습이 "사람의 작업"에서 "시스템의 반응"으로 바뀐다</h2>
+    <p>각 단계가 버전이 붙은 아티팩트만 주고받으므로, 어떤 데이터로 어떤 모델이 만들어져 어떤 지표로 통과했는지가 run마다 남는다. 나쁜 후보는 평가 게이트에서 멈추고 기존 버전이 그대로 서빙되므로 자동화해도 프로덕션이 안전하다. 단계 하나(예: 피처 생성)만 바꿔도 나머지는 그대로 재사용된다.</p>
+  </section>
+  <section class="panel card">
+    <p class="label">이럴 땐 오버엔지니어링</p>
+    <h2>모델 1개를 분기에 한 번 재학습하는 팀</h2>
+    <p>오케스트레이터, 메타데이터 저장소, 레지스트리, 드리프트 모니터링을 모두 세우고 유지하는 비용이 1년에 네 번 노트북을 돌리는 비용보다 훨씬 크다. 이 경우 level 0에 가깝게 두되 학습 스크립트 하나와 평가 기준, 모델 파일 버전 기록(예: MLflow Tracking만)부터 갖추고, 재학습 주기가 짧아지거나 모델 수가 늘 때 단계를 파이프라인으로 옮기는 편이 낫다.</p>
+  </section>
+</div>
+
+<section class="panel tools">
+  <p class="label">실제 도구 — 이 박스들이 무엇에 해당하나</p>
+  <ul>
+    <li><b>Kubeflow Pipelines</b>: 단계 = <code>component</code>, 한 번의 실행 = <code>run</code>, 스케줄 = <code>recurring run</code>(run trigger: periodic / cron), 아티팩트 = <code>Output[Dataset]</code>·<code>Output[Model]</code>, 기록 = ML Metadata(Lineage Graph).</li>
+    <li><b>TFX</b>: 데이터 추출 = <code>ExampleGen</code>, 데이터 검증 = <code>StatisticsGen</code>·<code>SchemaGen</code>·<code>ExampleValidator</code>, 피처 생성 = <code>Transform</code>, 학습 = <code>Trainer</code>, 평가 게이트 = <code>Evaluator</code>(통과하면 모델이 "blessed"), 배포 = <code>Pusher</code>, 기록 = MLMD.</li>
+    <li><b>MLflow</b>: Metadata Store ≈ Tracking(run · params · metrics), Model Registry = registered model · model version · alias(<code>models:/demand-model@champion</code>). Model Stages는 2.9.0부터 deprecated.</li>
+    <li><b>Airflow</b>: 오케스트레이터 = Dag과 scheduler, 단계 = task, "새 데이터 도착" 트리거 = <code>Asset</code> 기반 스케줄(<code>schedule=[asset]</code>).</li>
+  </ul>
+</section>
+
+<section class="panel refs">
+  <p class="label">참고 출처</p>
+  <ol>
+    <li><a href="https://docs.cloud.google.com/architecture/mlops-continuous-delivery-and-automation-pipelines-in-machine-learning" target="_blank" rel="noopener">Google Cloud — MLOps: Continuous delivery and automation pipelines in machine learning</a> (level 0/1/2, 파이프라인 단계, 트리거 종류, 메타데이터 항목)</li>
+    <li><a href="https://www.tensorflow.org/tfx/guide" target="_blank" rel="noopener">TFX User Guide</a> (표준 컴포넌트, MLMD, 오케스트레이터)</li>
+    <li><a href="https://www.tensorflow.org/tfx/guide/evaluator" target="_blank" rel="noopener">TFX — Evaluator</a> (기준선 비교, "blessed")</li>
+    <li><a href="https://www.tensorflow.org/tfx/data_validation/get_started" target="_blank" rel="noopener">TensorFlow Data Validation — Get started</a> (validate_statistics, drift/skew comparator)</li>
+    <li><a href="https://www.kubeflow.org/docs/components/pipelines/concepts/" target="_blank" rel="noopener">Kubeflow Pipelines — Concepts</a> (component, run, recurring run, run trigger, ML Metadata)</li>
+    <li><a href="https://www.kubeflow.org/docs/components/pipelines/user-guides/data-handling/artifacts/" target="_blank" rel="noopener">Kubeflow Pipelines — Artifacts</a> (Input/Output, path · uri · metadata)</li>
+    <li><a href="https://mlflow.org/docs/latest/ml/model-registry/workflow/" target="_blank" rel="noopener">MLflow — Model Registry workflow</a> (register_model, alias, stages deprecated)</li>
+    <li><a href="https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/asset-scheduling.html" target="_blank" rel="noopener">Apache Airflow — Asset-aware scheduling</a> (Asset, outlets, schedule)</li>
+  </ol>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const diagram=$('#diagram'), wires=$('#wires'), hotLayer=$('#hot-layer'), token=$('#token');
+const btnOrder=$('#btn-order'), btnStep=$('#btn-step'), btnReset=$('#btn-reset');
+const chkFail=$('#chk-fail'), tgDrift=$('#tg-drift');
+const logEl=$('#log'), stateEl=$('#state'), detailEl=$('#detail'), modeNote=$('#mode-note');
+const NS='http://www.w3.org/2000/svg';
+const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const SPEED={slow:1400,normal:800,fast:400};
+let speed='normal';
+
+const NAMES={source:'데이터 소스',orch:'오케스트레이터',meta:'Metadata Store',store:'Artifact Store',ingest:'데이터 추출',validate:'데이터 검증',feature:'피처 생성',train:'학습',eval:'평가 게이트',registry:'Model Registry',deploy:'배포',serving:'예측 서비스',monitor:'모니터링'};
+
+/* ---------- 구조: 그룹과 정적 연결선 ---------- */
+const GROUPS=[
+  {id:'g-ctl', label:'오케스트레이션', nodes:['orch'], pos:'top'},
+  {id:'g-rec', label:'기록 · 저장 (모든 단계가 읽고 씀)', nodes:['meta','store'], pos:'top'},
+  {id:'g-pipe', label:'학습 파이프라인 — Pipe & Filter (한 번의 run)', nodes:['ingest','validate','feature','train','eval'], pos:'bottom', cls:'pipe'},
+  {id:'g-prod', label:'프로덕션 — 등록 · 배포 · 서빙 · 감시', nodes:['monitor','serving','deploy','registry'], pos:'bottom'}
+];
+const EDGES=[
+  ['ingest','validate','pipe'],['validate','feature','pipe'],['feature','train','pipe'],['train','eval','pipe'],
+  ['orch','ingest','ctl'],['orch','validate','ctl'],['orch','feature','ctl'],['orch','train','ctl'],['orch','eval','ctl'],
+  ['source','orch','flow'],['source','ingest','flow'],['orch','meta','flow'],
+  ['ingest','store','store'],['feature','store','store'],['train','store','store'],['eval','meta','store'],
+  ['eval','registry','flow'],['registry','deploy','flow'],['deploy','serving','flow'],['serving','monitor','flow'],
+  ['monitor','orch','loop']
+];
+
+/* ---------- 단계 배열 만들기 ---------- */
+function buildSteps(drift, fail){
+  const run=drift?'#43':'#42', trig=drift?'drift':'new_data';
+  const S=[];
+  if(drift){
+    S.push({from:'serving',to:'monitor',kind:'event',token:'예측 로그',
+      text:'v1이 서빙 중이다. 예측 요청의 입력값과 예측값이 로그로 쌓이고, 모니터링이 이번 주 통계를 계산한다(서빙과는 비동기).',
+      state:{monitor:'이번 주 입력 통계 계산 중'}});
+    S.push({from:'monitor',to:'orch',kind:'event',token:'drift 이벤트',
+      text:'avg_temp 분포가 기준 통계에서 벗어났다: JS divergence 0.31 > 임계 0.2. 모니터링은 재학습을 직접 하지 않고 "드리프트 감지" 이벤트만 보낸다 — 여기서 루프가 닫힌다.',
+      state:{monitor:'drift 감지: avg_temp JSD 0.31 > 0.2',trigger:'drift 이벤트 (데이터 분포 변화)'}});
+  }else{
+    S.push({from:'source',to:'orch',kind:'event',token:'새 데이터',
+      text:'12월 3주차 판매 로그가 적재됐다. "새 학습 데이터 도착" 이벤트가 파이프라인을 깨운다(사람이 실행 버튼을 누르지 않는다).',
+      state:{trigger:'새 데이터 도착 (on availability of new training data)'}});
+  }
+  S.push({from:'orch',to:'meta',kind:'request',token:'run '+run,
+    text:'run '+run+' 을 만들고 파이프라인 버전·파라미터·트리거 원인('+trig+')을 기록한다. 이후 모든 아티팩트가 이 run 에 묶인다.',
+    state:{run:run+' RUNNING · trigger='+trig}});
+  S.push({from:'orch',to:'ingest',kind:'request',token:'실행',also:['validate','feature','train','eval'],
+    text:'오케스트레이터가 DAG 순서대로 단계를 실행한다(점선 전부). 오케스트레이터는 순서와 성공/실패만 알고, 각 단계 안에서 무슨 계산을 하는지는 모른다.'});
+  S.push({from:'source',to:'ingest',kind:'response',token:'원본 행',
+    text:'최근 8주 판매 로그를 소스에서 읽어 온다.'});
+  S.push({from:'ingest',to:'store',kind:'response',token:'dataset@v7',
+    text:'추출 결과를 불변 버전 dataset@v7 로 저장한다. 다음 단계에는 데이터가 아니라 이 버전의 주소(URI)가 넘어간다.',
+    state:{dataset:'dataset@v7 · 56일 × 12매장 = 672행'}});
+  S.push({from:'ingest',to:'validate',kind:'request',token:'dataset@v7',
+    text:'[파이프] dataset@v7 이 데이터 검증으로 넘어간다. 스키마(컬럼·타입·값 범위)와 통계를 기대값과 비교한다.'});
+  S.push({from:'validate',to:'feature',kind:'request',token:'검증 통과',
+    text:'[파이프] 스키마 이상 없음. 여기서 스키마가 어긋나면(schema skew) 파이프라인을 멈추고 사람이 조사한다 — 나쁜 데이터로 학습하는 것을 가장 싸게 막는 지점.',
+    state:{validation:'통과 · anomalies 0건 · schema v3'}});
+  S.push({from:'feature',to:'store',kind:'response',token:'features@v7',
+    text:'요일, lag_7, roll_28 같은 피처를 만들어 features@v7 로 저장한다. dataset@v7 에서 만들어졌다는 계보가 함께 남는다.',
+    state:{features:'features@v7 ← dataset@v7 · dow, lag_7, roll_28 …'}});
+  S.push({from:'feature',to:'train',kind:'request',token:'features@v7',
+    text:'[파이프] features@v7 이 학습 단계로 넘어간다.'});
+  S.push({from:'train',to:'store',kind:'response',token:'model 후보',
+    text:'학습된 모델 파일을 후보(candidate)로 저장한다. 아직 레지스트리에 등록된 버전이 아니다.',
+    state:{model:'model@v2 candidate (미등록) ← features@v7'}});
+  S.push({from:'train',to:'eval',kind:'request',token:'model@v2 후보',
+    text:'[파이프] 후보 모델이 평가 게이트로 넘어간다.'});
+  S.push({from:'registry',to:'eval',kind:'response',token:'기준선 v1',
+    text:'비교 대상인 기준선으로 현재 서빙 중인 demand-model@champion (v1) 을 가져온다. 후보와 기준선을 같은 평가 데이터로 잰다.',
+    state:{metric:'baseline v1 MAE 14.2잔 (평가셋 v7)'}});
+  if(!fail){
+    S.push({from:'eval',to:'meta',kind:'response',token:'MAE 12.1',
+      text:'후보 MAE 12.1잔 ≤ 기준선 14.2잔 → 게이트 통과. 지표와 판정을 run '+run+' 에 기록한다.',
+      state:{metric:'candidate 12.1잔 vs baseline 14.2잔',gate:'통과 (candidate ≤ baseline)'}});
+    S.push({from:'eval',to:'registry',kind:'request',token:'등록 v2',
+      text:'통과한 후보만 레지스트리에 demand-model version 2 로 등록된다. 여기가 학습 쪽과 서빙 쪽이 만나는 유일한 접점이다.',
+      state:{model:'model@v2 (등록됨) ← features@v7',registry:'demand-model: v1 @champion · v2 @challenger'}});
+    S.push({from:'registry',to:'deploy',kind:'event',token:'v2 등록됨',
+      text:'새 버전 등록이 배포(CD)를 시작시킨다. 배포는 학습 파이프라인을 모르고 레지스트리의 버전만 본다.'});
+    S.push({from:'deploy',to:'serving',kind:'request',token:'v2 배포',
+      text:'v2 를 카나리(트래픽 10%)로 올려 오류율을 확인한 뒤 전체로 전환하고 alias champion 을 v2 로 옮긴다.',
+      state:{registry:'demand-model: v2 @champion · v1 (보관)',serving:'demand-model@champion = v2',run:run+' SUCCEEDED · trigger='+trig}});
+    S.push({from:'serving',to:'monitor',kind:'event',token:'예측 로그',
+      text:'v2 의 예측 로그가 모니터링으로 흐르기 시작한다. 기준 통계는 dataset@v7 로 갱신되고, 다음 드리프트 이벤트를 기다린다.',
+      state:{monitor:'v2 감시 중 · 기준 통계 = dataset@v7'}});
+  }else{
+    S.push({from:'eval',to:'meta',kind:'error',token:'MAE 15.8',
+      text:'후보 MAE 15.8잔 > 기준선 14.2잔 → 게이트 탈락. 탈락도 지표와 함께 run '+run+' 에 기록된다(왜 나빠졌는지 분석할 근거).',
+      state:{metric:'candidate 15.8잔 vs baseline 14.2잔',gate:'탈락 (candidate > baseline)'}});
+    S.push({from:'eval',to:'orch',kind:'error',token:'게이트 탈락',
+      text:'평가 단계가 실패를 알리고, 오케스트레이터는 뒤따르는 등록·배포 단계를 실행하지 않는다.',
+      state:{model:'model@v2 candidate (등록 안 됨)'}});
+    S.push({from:'orch',to:'meta',kind:'error',token:'run 실패',
+      text:'run '+run+' 을 FAILED(gate) 로 마감한다. Model Registry 와 배포에는 아무 일도 일어나지 않았다.',
+      state:{run:run+' FAILED (evaluation gate) · trigger='+trig,registry:'demand-model: v1 @champion (변화 없음)'}});
+    S.push({from:'serving',to:'monitor',kind:'event',token:'예측 로그',
+      text:'예측 서비스는 이 모든 일을 모른 채 v1 으로 계속 응답하고, 모니터링도 v1 을 계속 감시한다.',
+      state:{serving:'demand-model@champion = v1 (유지)',monitor:drift?'v1 감시 중 · drift 미해결 → 알림':'v1 감시 중'}});
+  }
+  return S;
+}
+function summary(drift, fail){
+  if(fail) return {kind:'error',text:'결과: 평가 게이트 탈락(후보 MAE 15.8 > 기준선 14.2). 레지스트리 등록·배포가 차단되어 demand-model@champion = v1 유지. dataset@v7 · features@v7 · 후보 모델 · 지표는 저장소에 남아 원인 분석에 쓰인다.'};
+  return {kind:'ok',text:'결과: dataset@v7 → features@v7 → model@v2 가 게이트를 통과해 champion 으로 서빙 중. '+(drift?'드리프트 이벤트로 시작한 루프가 한 바퀴 돌았다.':'모니터링이 다음 트리거(드리프트·성능 저하)를 기다린다.')};
+}
+
+/* ---------- 내부 상태 ---------- */
+const STATE_KEYS=[
+  ['trigger','트리거','이벤트'],['run','파이프라인 run','Metadata'],['dataset','데이터셋','Artifact'],
+  ['validation','데이터 검증','Metadata'],['features','피처','Artifact'],['model','모델','Artifact'],
+  ['metric','지표 (MAE, 낮을수록 좋음)','Metadata'],['gate','평가 게이트','Metadata'],
+  ['registry','레지스트리','Registry'],['serving','서빙 중','예측 서비스'],['monitor','모니터링','모니터링']
+];
+const BASE_STATE={registry:'demand-model: v1 @champion',serving:'demand-model@champion = v1',monitor:'v1 감시 중 · 기준 통계 = dataset@v6'};
+function renderState(){
+  const cur=Object.assign({},BASE_STATE);
+  let changed={}, kind='';
+  for(let i=0;i<idx;i++){ if(steps[i].state) Object.assign(cur,steps[i].state); }
+  if(idx>0){ changed=steps[idx-1].state||{}; kind=steps[idx-1].kind; }
+  stateEl.innerHTML='<div class="state-grid">'+STATE_KEYS.map(([k,label,where])=>{
+    const v=cur[k]; const ch=(k in changed);
+    return '<div class="st'+(v?'':' empty')+(ch?' changed':'')+(ch&&kind==='error'?' err':'')+'"><div class="k"><span>'+label+'</span><span class="wh">'+where+'</span></div><div class="v">'+(v?esc(v):'—')+'</div></div>';
+  }).join('')+'</div>';
+}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+
+/* ---------- 그리기 ---------- */
+function box(id){
+  const d=diagram.getBoundingClientRect(), r=$('.node[data-node="'+id+'"]').getBoundingClientRect();
+  return {x:r.left-d.left,y:r.top-d.top,w:r.width,h:r.height,cx:r.left-d.left+r.width/2,cy:r.top-d.top+r.height/2};
+}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function points(from,to){
+  const a=box(from), b=box(to), G=4;
+  if(from==='monitor'&&to==='orch'){
+    const xL=a.x-22, yT=b.y-38, xo=b.x+b.w*0.72;
+    return [[a.x,a.cy],[xL,a.cy],[xL,yT],[xo,yT],[xo,b.y-G]];
+  }
+  if(Math.abs(a.cy-b.cy)>20){
+    const down=b.cy>a.cy;
+    const ax=a.cx+clamp((b.cx-a.cx)*0.5,-(a.w/2-14),a.w/2-14);
+    const bx=b.cx+clamp((a.cx-b.cx)*0.5,-(b.w/2-14),b.w/2-14);
+    return [[ax,down?a.y+a.h:a.y],[bx,down?b.y-G:b.y+b.h+G]];
+  }
+  const right=b.cx>a.cx;
+  return [[right?a.x+a.w:a.x,a.cy],[right?b.x-G:b.x+b.w+G,b.cy]];
+}
+function dOf(pts){return pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ')}
+function el(name,attrs,parent){const e=document.createElementNS(NS,name);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e}
+function markers(svg,prefix){
+  const defs=el('defs',{},svg);
+  const cols={grey:'#a9a292',request:'#2563a8',response:'#2e7d4f',event:'#7a4fb0',error:'#c0392b'};
+  for(const k in cols){
+    const m=el('marker',{id:prefix+k,viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'9',markerHeight:'9',markerUnits:'userSpaceOnUse',orient:'auto'},defs);
+    el('path',{d:'M0 1 L10 5 L0 9 z',fill:cols[k]},m);
+  }
+}
+function drawStatic(){
+  const W=diagram.clientWidth, H=diagram.clientHeight;
+  for(const s of [wires,hotLayer]){ s.setAttribute('width',W); s.setAttribute('height',H); }
+  wires.innerHTML=''; markers(wires,'m-');
+  $$('.group,.group-label').forEach(e=>e.remove());
+  for(const g of GROUPS){
+    const bs=g.nodes.map(box);
+    const x1=Math.min(...bs.map(b=>b.x))-10, x2=Math.max(...bs.map(b=>b.x+b.w))+10;
+    const y1=Math.min(...bs.map(b=>b.y))-(g.pos==='top'?24:10), y2=Math.max(...bs.map(b=>b.y+b.h))+(g.pos==='top'?10:24);
+    const d=document.createElement('div'); d.className='group'+(g.cls?' '+g.cls:'');
+    d.style.cssText='left:'+x1+'px;top:'+y1+'px;width:'+(x2-x1)+'px;height:'+(y2-y1)+'px';
+    const l=document.createElement('div'); l.className='group-label'; l.textContent=g.label;
+    l.style.left=(x1+10)+'px'; l.style.top=(g.pos==='top'?y1+7:y2-18)+'px';
+    diagram.insertBefore(d,wires); diagram.insertBefore(l,wires);
+  }
+  for(const [a,b,type] of EDGES){
+    const p=el('path',{d:dOf(points(a,b)),class:'w '+type,'data-edge':a+'>'+b},wires);
+    if(type==='loop') p.setAttribute('marker-end','url(#m-event)');
+    else if(type!=='pipe'||true) p.setAttribute('marker-end','url(#m-grey)');
+  }
+  // 루프 선 이름표
+  const o=box('orch'), s=box('source');
+  const t=el('text',{x:(s.x).toFixed(1),y:(o.y-44).toFixed(1),class:'loop-text'},wires);
+  t.textContent='이벤트 → 재학습 트리거 (루프가 닫히는 선)';
+  $('.w.loop').classList.toggle('on',tgDrift.checked);
+  const hp=drawHot();
+  if(hp&&!reduced){ // 다시 그릴 때 토큰은 도착 지점 근처에 둔다
+    const st=steps[idx-1], q=hp.getPointAtLength(hp.getTotalLength()*0.92);
+    token.className=st.kind; token.textContent=st.token||''; token.style.left=q.x+'px'; token.style.top=q.y+'px'; token.style.display='block';
+  }
+}
+let tokenRaf=0;
+function drawHot(){
+  hotLayer.innerHTML=''; markers(hotLayer,'h-');
+  cancelAnimationFrame(tokenRaf); token.style.display='none';
+  if(idx===0) return null;
+  const st=steps[idx-1];
+  const main=el('path',{d:dOf(points(st.from,st.to)),class:'hot '+st.kind,'marker-end':'url(#h-'+st.kind+')'},hotLayer);
+  (st.also||[]).forEach(t=>el('path',{d:dOf(points(st.from,t)),class:'hot thin '+st.kind,'marker-end':'url(#h-'+st.kind+')'},hotLayer));
+  return main;
+}
+function moveToken(path,st){
+  token.className=st.kind; token.textContent=st.token||'';
+  const len=path.getTotalLength(), end=path.getPointAtLength(len*0.5);
+  token.style.display='block';
+  if(reduced){ token.style.display='none'; return; }
+  const dur=Math.min(SPEED[speed]*0.6,700), t0=performance.now();
+  const frame=now=>{
+    const k=Math.min(1,(now-t0)/dur), e=k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;
+    const p=path.getPointAtLength(len*(0.08+0.84*e));
+    token.style.left=p.x+'px'; token.style.top=p.y+'px';
+    if(k<1) tokenRaf=requestAnimationFrame(frame);
+  };
+  token.style.left=path.getPointAtLength(len*0.08).x+'px'; token.style.top=path.getPointAtLength(len*0.08).y+'px';
+  tokenRaf=requestAnimationFrame(frame);
+  void end;
+}
+
+/* ---------- 재생 ---------- */
+let steps=[], idx=0, playing=false, timer=0, done=false;
+function applyMode(){
+  steps=buildSteps(tgDrift.checked, chkFail.checked);
+  const used=new Set(); steps.forEach(s=>{used.add(s.from);used.add(s.to);(s.also||[]).forEach(x=>used.add(x));});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+  modeNote.innerHTML='시작점: <b>'+(tgDrift.checked?'모니터링의 드리프트 감지 이벤트':'데이터 소스의 "새 데이터 도착" 이벤트')+'</b>'+
+    (chkFail.checked?' · <b>평가 게이트 탈락</b>: 등록·배포가 실행되지 않고 v1 유지':'')+' · 박스를 클릭하면 역할과 코드가 보인다';
+  btnOrder.textContent=tgDrift.checked?'드리프트 이벤트 발생':'새 데이터 도착';
+}
+function reset(){
+  clearTimeout(timer); playing=false; done=false; idx=0;
+  btnOrder.disabled=false;
+  $$('.node').forEach(n=>{n.classList.remove('active');n.removeAttribute('data-kind');});
+  logEl.innerHTML='<div class="log-empty">아직 실행 전. 실행 버튼이나 "다음 단계"를 누르세요.</div>';
+  applyMode(); drawStatic(); renderState();
+}
+function addLog(cls,no,route,text){
+  const e=logEl.querySelector('.log-empty'); if(e) e.remove();
+  const d=document.createElement('div'); d.className='log-line '+cls;
+  d.innerHTML='<span class="no">'+no+'</span><span>'+(route?'<span class="rt">'+route+'</span> · ':'')+esc(text)+'</span>';
+  logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight;
+}
+function doStep(){
+  const st=steps[idx]; idx++;
+  $$('.node').forEach(n=>{n.classList.remove('active');n.removeAttribute('data-kind');});
+  const to=$('.node[data-node="'+st.to+'"]'); to.classList.add('active'); to.dataset.kind=st.kind;
+  (st.also||[]).forEach(t=>{const n=$('.node[data-node="'+t+'"]');n.classList.add('active');n.dataset.kind=st.kind;});
+  const path=drawHot(); if(path) moveToken(path,st);
+  addLog(st.kind,idx,NAMES[st.from]+' → '+NAMES[st.to],st.text);
+  renderState();
+  if(idx>=steps.length) finish();
+}
+function finish(){
+  const s=summary(tgDrift.checked,chkFail.checked);
+  addLog('summary'+(s.kind==='error'?' error':''),'■','',s.text);
+  clearTimeout(timer); playing=false; done=true; btnOrder.disabled=false;
+}
+function tick(){
+  if(!playing) return;
+  doStep();
+  if(playing) timer=setTimeout(tick,SPEED[speed]);
+}
+btnOrder.addEventListener('click',()=>{ reset(); playing=true; btnOrder.disabled=true; tick(); });
+btnStep.addEventListener('click',()=>{
+  if(playing){ clearTimeout(timer); playing=false; btnOrder.disabled=false; }
+  if(done) reset();
+  doStep();
+});
+btnReset.addEventListener('click',reset);
+chkFail.addEventListener('change',reset);
+tgDrift.addEventListener('change',reset);
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{
+  speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',x===b?'true':'false'));
+}));
+
+/* ---------- 상세 패널 ---------- */
+const C=s=>'<span class="c">'+s+'</span>';
+const DETAIL={
+source:{name:'데이터 소스',tag:'파이프라인 바깥 · 원천 시스템',
+  role:'POS에서 쌓이는 판매 로그처럼 학습 데이터의 원본을 가진 시스템이다. 파이프라인에 속하지 않으며, 데이터가 새로 적재되면 그 사실을 이벤트로 알릴 뿐이다. Google 문서의 트리거 목록 중 "on availability of new training data"가 여기서 나온다.',
+  code:[C('# Airflow 3: 데이터를 쓰는 쪽이 Asset 갱신을 알린다'),
+'from airflow.sdk import DAG, Asset',
+'from airflow.providers.standard.operators.bash import BashOperator',
+'sales = Asset("s3://cafe/sales/weekly.parquet")',
+'with DAG(dag_id="export_sales", schedule="@weekly"):',
+'    BashOperator(task_id="export",',
+'                 bash_command="export_sales.sh",',
+'                 outlets=[sales])   '+C('# 성공해야 Asset 갱신 이벤트')],
+  knows:'자기 데이터가 언제 갱신됐는지.',unknown:'그 데이터로 누가 무슨 모델을 학습하는지.'},
+orch:{name:'오케스트레이터 · 트리거',tag:'오케스트레이션 · 제어 흐름 담당',
+  role:'트리거(스케줄, 새 데이터, 드리프트 이벤트, 수동)를 받아 run을 만들고, 단계들을 의존 순서대로 실행한다. 한 단계가 실패하면 뒤 단계를 실행하지 않는다. 데이터 자체는 오케스트레이터를 지나가지 않는다 — 단계들이 저장소에 쓰고 읽는다.',
+  code:[C('# Asset 이 갱신되면 이 Dag 이 실행된다 (단순화)'),
+'with DAG(dag_id="demand_ct", schedule=[sales]):',
+'    d = extract()',
+'    v = validate(d)',
+'    f = build_features(v)',
+'    m = train(f)',
+'    ok = evaluate_gate(m, f)',
+'    register_and_deploy(m, ok)   '+C('# 순서와 의존 관계만 선언')],
+  knows:'단계의 순서, 각 단계의 성공/실패, 트리거 원인.',unknown:'각 단계 안의 계산(피처가 뭔지, 어떤 모델인지).'},
+meta:{name:'Metadata Store',tag:'기록 · 단계들이 공유',
+  role:'run마다 "무엇으로, 어떤 설정으로, 어떤 결과가 나왔는가"를 기록한다. Google 문서 기준으로 파이프라인·컴포넌트 버전, 시작/종료 시각, 실행 주체, 파라미터, 각 단계 아티팩트의 포인터, 이전 모델 포인터, 평가 지표가 여기에 남는다. 파일 자체는 Artifact Store에 있고 여기에는 주소와 계보(lineage)가 있다.',
+  code:['import mlflow',
+'',
+'with mlflow.start_run(run_name="ct-run-42"):',
+'    mlflow.log_params({"trigger": "new_data", "dataset": "v7"})',
+'    mlflow.log_metric("mae", 12.1)',
+'    mlflow.log_metric("baseline_mae", 14.2)',
+C('# 어떤 데이터·설정으로 어떤 결과가 나왔는지 = 계보')],
+  knows:'모든 run의 입력·출력 주소와 지표.',unknown:'아티팩트의 실제 내용(파일은 갖고 있지 않다).'},
+store:{name:'Artifact Store',tag:'저장 · 단계들이 공유',
+  role:'데이터셋, 피처, 모델 파일이 버전별로 놓이는 곳(오브젝트 스토리지 등)이다. Pipe &amp; Filter의 "파이프"가 실제로는 여기다: 앞 단계가 쓴 버전을 뒤 단계가 읽는다. 한번 쓴 버전은 고치지 않으므로 같은 입력으로 run을 재현할 수 있다.',
+  code:['from kfp import dsl',
+'from kfp.dsl import Dataset, Output',
+'',
+'@dsl.component',
+'def extract(weeks: int, out: Output[Dataset]):',
+'    df = load_sales(weeks)          '+C('# 단순화'),
+'    df.to_parquet(out.path)         '+C('# 로컬 경로에 쓰면'),
+'    out.metadata["rows"] = len(df)  '+C('# 백엔드가 out.uri 로 복사')],
+  knows:'버전별 파일의 위치.',unknown:'그 파일이 어떤 run에서 왜 만들어졌는지(그건 Metadata Store).'},
+ingest:{name:'데이터 추출',tag:'파이프라인 단계 1 · Data extraction',
+  role:'소스에서 학습에 쓸 범위의 데이터를 읽어 버전이 붙은 데이터셋으로 고정한다. 이후 단계는 소스를 다시 읽지 않고 이 스냅샷만 쓴다. 그래야 "v2는 어떤 데이터로 학습됐나"에 답할 수 있다.',
+  code:['import pandas as pd',
+'',
+'def extract(source_uri: str, weeks: int = 8) -> str:',
+'    df = pd.read_parquet(source_uri)',
+'    cutoff = df["date"].max() - pd.Timedelta(weeks=weeks)',
+'    df = df[df["date"] > cutoff]',
+'    out = "s3://ml/demand/dataset/v7/train.parquet"',
+'    df.to_parquet(out)   '+C('# 불변 버전으로 저장'),
+'    return out           '+C('# 다음 단계에는 주소만 넘긴다')],
+  knows:'소스의 위치와 추출 범위.',unknown:'이 데이터가 어떤 모델에 쓰일지, 다음 단계가 무엇인지.'},
+validate:{name:'데이터 검증',tag:'파이프라인 단계 2 · Data validation',
+  role:'새 데이터의 통계를 기대 스키마와 비교한다. Google 문서는 두 경우를 구분한다: 스키마가 어긋나면(data schema skews) 파이프라인을 멈추고 사람이 조사하고, 값의 분포가 크게 바뀌면(data values skews) 재학습 신호로 본다. 학습보다 훨씬 싼 단계라 앞에 둔다.',
+  code:['import tensorflow_data_validation as tfdv',
+'',
+'stats = tfdv.generate_statistics_from_dataframe(df)',
+'anomalies = tfdv.validate_statistics(statistics=stats, schema=schema)',
+'if anomalies.anomaly_info:   '+C('# 스키마와 어긋난 피처가 있으면'),
+'    raise ValueError("data validation failed")  '+C('# 파이프라인 중단'),
+C('# schema 는 이전에 tfdv.infer_schema(stats) 로 만들고 사람이 검토한 것')],
+  knows:'기대 스키마와 이번 데이터의 통계.',unknown:'모델 구조와 학습 방법.'},
+feature:{name:'피처 생성',tag:'파이프라인 단계 3 · Data preparation',
+  role:'검증된 데이터셋을 모델 입력(피처)으로 바꾸고 학습/평가 분할을 만든다. 같은 변환이 서빙에서도 똑같이 적용돼야 training-serving skew가 생기지 않는다. 그래서 변환 코드를 공유하거나 feature store를 둔다(Google 문서에서는 선택 구성 요소).',
+  code:['def build_features(dataset_uri: str) -> str:',
+'    df = pd.read_parquet(dataset_uri)',
+'    df["dow"] = df["date"].dt.dayofweek',
+'    df["lag_7"] = df.groupby("store")["cups"].shift(7)',
+'    df["roll_28"] = df.groupby("store")["cups"].transform(',
+'        lambda s: s.shift(1).rolling(28).mean())',
+'    out = "s3://ml/demand/features/v7/"',
+'    df.dropna().to_parquet(out + "train.parquet")',
+'    return out   '+C('# 서빙도 같은 변환을 써야 skew 가 없다')],
+  knows:'입력 데이터셋의 스키마와 변환 규칙.',unknown:'어떤 알고리즘이 이 피처를 쓸지.'},
+train:{name:'학습',tag:'파이프라인 단계 4 · Model training',
+  role:'피처를 받아 모델을 학습하고 모델 파일을 후보로 내놓는다. 이 단계는 자기 모델이 좋은지 판단하지 않는다 — 판단은 다음 단계의 책임이다. 그래서 알고리즘을 바꿔도 게이트와 배포는 그대로다.',
+  code:['import mlflow.sklearn',
+'from sklearn.ensemble import GradientBoostingRegressor',
+'',
+'def train(features_uri: str) -> str:',
+'    X, y = load_xy(features_uri, split="train")   '+C('# 단순화'),
+'    model = GradientBoostingRegressor().fit(X, y)',
+'    info = mlflow.sklearn.log_model(sk_model=model, name="model")',
+'    return info.model_uri   '+C('# 아직 후보. 등록은 게이트 뒤')],
+  knows:'피처의 위치와 학습 설정(하이퍼파라미터).',unknown:'기준선 모델, 배포 방법, 지금 서빙 중인 버전.'},
+eval:{name:'평가 게이트',tag:'파이프라인 단계 5 · Model evaluation + validation',
+  role:'후보와 기준선(현재 프로덕션 모델)을 같은 평가 데이터로 재고, 기준을 만족할 때만 다음으로 보낸다. Google 문서의 offline model validation, TFX Evaluator의 "blessed" 판정이 이것이다. 자동 재학습을 믿고 돌릴 수 있게 해 주는 안전장치다.',
+  code:['def evaluate_gate(candidate_uri: str, ev) -> bool:',
+'    cand = mlflow.pyfunc.load_model(candidate_uri)',
+'    base = mlflow.pyfunc.load_model("models:/demand-model@champion")',
+'    '+C('# 후보와 기준선을 같은 평가셋으로 잰다'),
+'    mae_c = mean_absolute_error(ev.y, cand.predict(ev.X))',
+'    mae_b = mean_absolute_error(ev.y, base.predict(ev.X))',
+'    mlflow.log_metrics({"mae": mae_c, "baseline_mae": mae_b})',
+'    return mae_c <= mae_b   '+C('# False 면 등록·배포는 실행 안 됨')],
+  knows:'후보, 기준선, 평가 데이터, 통과 기준.',unknown:'모델이 어떻게 학습됐는지, 어떻게 배포되는지.'},
+registry:{name:'Model Registry',tag:'프로덕션 · 학습과 서빙의 접점',
+  role:'게이트를 통과한 모델만 버전으로 등록되는 곳이다. 학습 파이프라인은 여기까지만 쓰고, 서빙 쪽은 여기서만 읽는다. alias(champion)가 "지금 프로덕션 버전"을 가리키므로 배포와 롤백은 alias를 옮기는 일이 된다.',
+  code:['import mlflow',
+'from mlflow import MlflowClient',
+'',
+'mv = mlflow.register_model(candidate_uri, "demand-model")  '+C('# version 2'),
+'client = MlflowClient()',
+'client.set_registered_model_alias("demand-model", "challenger", mv.version)',
+C('# 배포가 끝나면 alias 만 옮긴다. 롤백도 같은 호출'),
+'client.set_registered_model_alias("demand-model", "champion", mv.version)'],
+  knows:'모델 이름, 버전, alias, 각 버전의 출처 run.',unknown:'트래픽이 실제로 어느 버전으로 가는지(그건 예측 서비스).'},
+deploy:{name:'배포 (CD)',tag:'프로덕션 · Continuous delivery of models',
+  role:'레지스트리에 새 버전이 등록되면 그것을 예측 서비스에 올린다. Google 문서의 online model validation처럼 카나리나 A/B로 일부 트래픽에 먼저 확인한 뒤 전환한다. 오프라인 지표가 좋아도 서빙 환경에서 깨질 수 있기 때문이다.',
+  code:['def deploy(version: int):',
+'    '+C('# serving 은 가상의 배포 클라이언트 (단순화)'),
+'    serving.rollout("demand-model", version, traffic=0.1)   '+C('# 카나리'),
+'    if serving.error_rate(version) > 0.01:',
+'        serving.rollback("demand-model")',
+'        raise RuntimeError("canary failed")',
+'    serving.rollout("demand-model", version, traffic=1.0)',
+'    client.set_registered_model_alias("demand-model", "champion", version)'],
+  knows:'레지스트리의 버전과 서빙 인프라.',unknown:'모델이 어떤 데이터로 어떻게 학습됐는지.'},
+serving:{name:'예측 서비스',tag:'프로덕션 · Model serving',
+  role:'champion alias가 가리키는 모델을 불러 예측 요청에 응답한다. 요청의 입력과 예측값을 로그로 남기는데, 이것이 모니터링의 원료다. 학습 파이프라인이 돌든 실패하든 이 서비스는 영향받지 않는다.',
+  code:['import mlflow.pyfunc',
+'model = mlflow.pyfunc.load_model("models:/demand-model@champion")',
+'',
+'def predict(request: dict) -> dict:',
+'    X = to_features(request)        '+C('# 학습과 같은 변환 (단순화)'),
+'    y = model.predict(X)',
+'    log_prediction(request, X, y)   '+C('# 모니터링이 읽을 로그'),
+'    return {"cups": float(y[0])}'],
+  knows:'지금 champion인 모델 하나와 요청 형식.',unknown:'파이프라인, 후보 모델, 드리프트 여부.'},
+monitor:{name:'모니터링',tag:'프로덕션 · 루프를 닫는 곳',
+  role:'서빙 로그의 입력 분포와(정답이 나중에 들어오면) 예측 성능을 기준과 비교한다. 벗어나면 재학습을 직접 실행하지 않고 이벤트를 낸다. Google 문서의 트리거 중 "on model performance degradation"과 "on significant changes in the data distributions"가 여기서 나온다.',
+  code:['import tensorflow_data_validation as tfdv',
+'',
+'f = tfdv.get_feature(schema, "avg_temp")',
+'f.drift_comparator.jensen_shannon_divergence.threshold = 0.2',
+'anomalies = tfdv.validate_statistics(',
+'    statistics=this_week_stats, schema=schema,',
+'    previous_statistics=last_week_stats)   '+C('# 지난 구간과 비교'),
+'if anomalies.anomaly_info:',
+'    trigger_pipeline(reason="drift")   '+C('# 이벤트만 보낸다 (단순화)')],
+  knows:'기준 통계, 최근 서빙 로그, 임계값.',unknown:'재학습이 어떻게 이루어지는지(이벤트를 누가 받는지도 모른다).'}
+};
+function showIntro(){
+  detailEl.innerHTML='<h2>박스를 클릭해 보세요</h2><div class="kind-tag">역할 · 코드 예시 · 아는 것 / 모르는 것</div>'+
+  '<h3>핵심 규칙</h3><ul>'+
+  '<li>단계는 서로를 호출하지 않는다. 앞 단계가 저장소에 쓴 <b>버전이 붙은 아티팩트</b>를 뒤 단계가 읽는다. 순서는 오케스트레이터만 안다.</li>'+
+  '<li>학습 쪽과 서빙 쪽의 접점은 <b>Model Registry 하나</b>다. 평가 게이트를 통과한 모델만 그 문을 지난다.</li>'+
+  '<li>모니터링은 재학습을 실행하지 않고 <b>이벤트</b>만 낸다. 그 이벤트가 오케스트레이터를 깨워 루프가 닫힌다.</li></ul>'+
+  '<h3>해 볼 것</h3><p>"평가 게이트 탈락"을 켜고 실행해 내부 상태의 <code>서빙 중</code> 값이 끝까지 v1로 남는 것을 확인하세요.</p>';
+}
+function showDetail(id){
+  const d=DETAIL[id];
+  $$('.node').forEach(n=>n.classList.toggle('selected',n.dataset.node===id));
+  detailEl.innerHTML='<h2>'+d.name+'</h2><div class="kind-tag">'+d.tag+'</div>'+
+    '<h3>역할 (책임)</h3><p>'+d.role+'</p>'+
+    '<h3>핵심 코드 예시</h3><pre><code>'+d.code.map(l=>l.indexOf('<span')>=0?l.replace(/^([^<]*)/,m=>esc(m)).replace(/(<\/span>)([^<]*)$/,(m,a,b)=>a+esc(b)):esc(l)).join('\n')+'</code></pre>'+
+    '<h3>아는 것 / 모르는 것</h3><div class="kn"><div><b>아는 것</b> — '+d.knows+'</div><div><b>모르는 것</b> — '+d.unknown+'</div></div>';
+}
+$$('.node').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+
+/* ---------- 시작 ---------- */
+let rz=0;
+window.addEventListener('resize',()=>{cancelAnimationFrame(rz);rz=requestAnimationFrame(drawStatic);});
+if(window.ResizeObserver) new ResizeObserver(()=>{cancelAnimationFrame(rz);rz=requestAnimationFrame(drawStatic);}).observe($('#grid'));
+showIntro(); reset();
+})();
+</script>
+</body>
+</html>

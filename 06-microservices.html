@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>마이크로서비스 아키텍처 (MSA) — 커피 주문 앱</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--text); font-family:var(--font);
+  font-size:15px; line-height:1.6; padding:20px; overflow-x:hidden;
+}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.3}
+h1 .en{color:var(--muted); font-weight:600}
+.lead{margin:0 0 16px; color:var(--muted); max-width:70em}
+.label{
+  font-size:13px; font-weight:600; color:var(--muted);
+  letter-spacing:.06em; text-transform:uppercase; margin:0 0 8px;
+}
+code{font-family:var(--mono); font-size:.9em}
+
+/* ── 컨트롤 바 ── */
+.controls{
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px 14px; margin-bottom:16px;
+}
+.controls fieldset{border:0; margin:0; padding:0; display:flex; align-items:center; gap:6px; min-width:0}
+.controls legend{float:left; padding:0; margin-right:6px; font-size:13px; color:var(--muted)}
+.pill{position:relative; display:inline-flex}
+.pill input{position:absolute; opacity:0; inset:0; margin:0; cursor:pointer}
+.pill span{
+  display:inline-block; padding:5px 11px; border:1px solid var(--border); border-radius:999px;
+  background:var(--surface); font-size:14px; white-space:nowrap;
+}
+.pill input:checked + span{border-color:var(--accent); background:#f8ece6; color:#8a3d1c; font-weight:600}
+.pill input:focus-visible + span{outline:2px solid var(--accent); outline-offset:2px}
+.btn{
+  font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer;
+  border:1px solid var(--border); background:var(--surface); color:var(--text);
+}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+.btn.primary:hover{background:#9c4825}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.btn:focus-visible, select:focus-visible, .check input:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+.sep{width:1px; align-self:stretch; background:var(--border)}
+.controls label.field{font-size:13px; color:var(--muted); display:inline-flex; align-items:center; gap:6px}
+select{font:inherit; font-size:14px; padding:5px 8px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text)}
+.check{display:inline-flex; align-items:center; gap:6px; font-size:14px; cursor:pointer}
+.check input{width:16px; height:16px; accent-color:var(--error); margin:0}
+.progress{margin-left:auto; font-family:var(--mono); font-size:12px; color:var(--muted); white-space:nowrap}
+
+/* ── 본문 2단 ── */
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:16px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px 16px}
+
+/* ── 다이어그램 ── */
+#diagram{position:relative; --np:14px}
+@media (max-width:1100px){ #diagram{--np:10px} }
+#edges{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; overflow:visible}
+.edge{stroke:#bdb7a8; stroke-width:1.5; fill:none}
+.edge.async{stroke-dasharray:5 4}
+#edge-active{stroke-width:2.5; fill:none; visibility:hidden}
+#edge-active.async{stroke-dasharray:6 4}
+.grid{
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  column-gap:clamp(24px,3.4vw,64px); row-gap:40px; align-items:start;
+}
+.free{align-self:end; margin-bottom:9px}
+.group{
+  background:var(--surface-2); border:1px dashed #bdb7a8; border-radius:12px;
+  padding:8px; display:flex; flex-direction:column; gap:30px;
+}
+.group-meta{margin:-20px 2px 0; font-size:11px; line-height:1.45; color:var(--muted)}
+.group.top .group-meta{margin:0 2px -22px}
+.group-name{display:block; font-weight:700; color:var(--text)}
+.node{
+  position:relative; z-index:2; display:block; width:100%; text-align:left;
+  font:inherit; color:inherit; cursor:pointer;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px var(--np); margin:0;
+}
+.node:hover{border-color:var(--muted)}
+.node:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+.node-name{display:block; font-weight:700; font-size:14px; line-height:1.35}
+.node-sub{display:block; font-size:12px; color:var(--muted); line-height:1.4}
+.node-state{
+  display:block; margin-top:5px; padding-top:5px; border-top:1px solid var(--border);
+  font-family:var(--mono); font-size:11px; line-height:1.4; color:var(--muted); overflow-wrap:anywhere;
+}
+.node-state.changed{color:var(--text); font-weight:600}
+.node.db{border-top:4px double #a9a292; background:#fbfaf7}
+.node.selected{border:2px solid var(--accent); padding:9px calc(var(--np) - 1px)}
+.node.db.selected{border-top:4px double var(--accent); padding-top:10px}
+.node[data-active]{border-width:2px; border-style:solid; padding:9px calc(var(--np) - 1px)}
+.node.db[data-active]{padding-top:12px}
+.node[data-active="request"]{border-color:var(--request); background:#e6eef7}
+.node[data-active="response"]{border-color:var(--response); background:#e6f2ea}
+.node[data-active="event"]{border-color:var(--event); background:#f0eaf7}
+.node[data-active="error"]{border-color:var(--error); background:#f9e7e4}
+.node.selected[data-active]{outline:2px solid var(--accent); outline-offset:2px}
+.token{
+  position:absolute; left:0; top:0; z-index:3; pointer-events:none;
+  padding:2px 9px; border-radius:999px; color:#fff; white-space:nowrap;
+  font-family:var(--mono); font-size:11px; font-weight:600; line-height:1.5;
+  border:2px solid var(--surface);
+  transition-property:transform; transition-timing-function:ease-in-out;
+}
+.token[data-kind="request"]{background:var(--request)}
+.token[data-kind="response"]{background:var(--response)}
+.token[data-kind="event"]{background:var(--event)}
+.token[data-kind="error"]{background:var(--error)}
+.legend{
+  display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:16px; padding-top:10px;
+  border-top:1px solid var(--border); font-size:12px; color:var(--muted);
+}
+.legend span{display:inline-flex; align-items:center; gap:6px}
+.legend i{display:inline-block; width:22px; height:0; border-top:3px solid}
+.legend i.box{width:16px; height:12px; border:1px dashed #a9a292; background:var(--surface-2); border-radius:3px}
+.lg-request{border-color:var(--request)} .lg-response{border-color:var(--response)}
+.lg-event{border-color:var(--event); border-top-style:dashed} .lg-error{border-color:var(--error)}
+
+/* ── 상세 패널 ── */
+#detail h2{font-size:17px; margin:0 0 2px; line-height:1.35}
+#detail .d-sub{color:var(--muted); font-size:13px; margin:0 0 12px}
+#detail h3{font-size:13px; color:var(--muted); letter-spacing:.06em; margin:14px 0 4px; font-weight:600}
+#detail p{margin:0 0 8px}
+#detail ul{margin:0 0 8px; padding-left:18px}
+#detail li{margin-bottom:3px}
+pre{
+  margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px;
+  padding:12px 14px; overflow-x:auto; font-family:var(--mono); font-size:12.5px; line-height:1.55; tab-size:2;
+}
+pre code{font-size:inherit; white-space:pre}
+.tk-k{color:#e0a36b} .tk-s{color:#a8c98a} .tk-c{color:#8f97a8; font-style:italic}
+.know{margin-top:12px; display:grid; gap:6px}
+.know div{border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:14px; background:#fbfaf7}
+.know b{display:block; font-size:12px; color:var(--muted); font-weight:600}
+.rule{border-left:3px solid var(--accent); background:#fbf3ee; padding:8px 12px; border-radius:0 8px 8px 0; margin:0 0 8px}
+
+/* ── 로그 ── */
+.log-wrap{margin-top:16px}
+#log{list-style:none; margin:0; padding:0; max-height:250px; overflow-y:auto}
+.log-empty{color:var(--muted); font-size:14px}
+.log-line{
+  display:grid; grid-template-columns:30px minmax(150px,230px) minmax(0,1fr); gap:10px;
+  padding:5px 0; border-bottom:1px solid var(--surface-2); font-size:14px; align-items:baseline;
+}
+.log-line:last-child{border-bottom:0}
+.log-no,.log-path{font-family:var(--mono); font-size:12.5px; font-weight:600}
+.log-line[data-kind="request"] .log-no,.log-line[data-kind="request"] .log-path{color:var(--request)}
+.log-line[data-kind="response"] .log-no,.log-line[data-kind="response"] .log-path{color:var(--response)}
+.log-line[data-kind="event"] .log-no,.log-line[data-kind="event"] .log-path{color:var(--event)}
+.log-line[data-kind="error"] .log-no,.log-line[data-kind="error"] .log-path{color:var(--error)}
+.log-line.result{font-weight:600; background:var(--surface-2); border-radius:6px; padding:7px 8px; margin-top:4px}
+.log-text code{background:var(--surface-2); padding:1px 5px; border-radius:4px; font-size:12.5px}
+.log-line.result .log-text code{background:var(--surface)}
+
+/* ── 요약 ── */
+.summary{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-top:16px}
+@media (max-width:819px){ .summary{grid-template-columns:minmax(0,1fr)} }
+.summary h2{font-size:16px; margin:0 0 6px; line-height:1.4}
+.summary p{margin:0}
+.summary .pro .label{color:var(--response)}
+.summary .con .label{color:var(--error)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>마이크로서비스 아키텍처 <span class="en">(Microservices, MSA)</span></h1>
+  <p class="lead">하나의 앱을 업무별 작은 서비스로 나누고, 서비스마다 자기 DB 를 따로 가지며, 서비스끼리는 네트워크(HTTP·메시지)로만 대화하는 구조입니다. 각 서비스는 따로 배포하고 따로 늘릴 수 있습니다.</p>
+</header>
+
+<section class="controls" aria-label="시뮬레이션 조작">
+  <fieldset>
+    <legend>메뉴</legend>
+    <label class="pill"><input type="radio" name="menu" value="americano" checked><span>아메리카노 4,500원</span></label>
+    <label class="pill"><input type="radio" name="menu" value="latte"><span>카페라떼 5,000원</span></label>
+    <label class="pill"><input type="radio" name="menu" value="vanilla"><span>바닐라라떼 5,500원</span></label>
+  </fieldset>
+  <span class="sep" aria-hidden="true"></span>
+  <button type="button" class="btn primary" id="btn-order">주문하기</button>
+  <button type="button" class="btn" id="btn-step">다음 단계</button>
+  <button type="button" class="btn" id="btn-reset">리셋</button>
+  <label class="field">속도
+    <select id="sel-speed">
+      <option value="1400">느리게</option>
+      <option value="800" selected>보통</option>
+      <option value="400">빠르게</option>
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" id="chk-fail">결제 실패 시뮬레이션</label>
+  <span class="progress" id="progress" aria-live="off">대기 중</span>
+</section>
+
+<div class="main">
+  <section class="card" aria-label="구성 요소 다이어그램">
+    <p class="label">구성 요소와 흐름</p>
+    <div id="diagram">
+      <svg id="edges" aria-hidden="true">
+        <defs>
+          <marker id="arr-request" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2563a8"/></marker>
+          <marker id="arr-response" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2e7d4f"/></marker>
+          <marker id="arr-event" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7a4fb0"/></marker>
+          <marker id="arr-error" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0392b"/></marker>
+        </defs>
+        <g id="edge-layer"></g>
+        <line id="edge-active"/>
+      </svg>
+
+      <div class="grid">
+        <!-- 1행 -->
+        <button type="button" class="node free" data-node="client" style="grid-column:1;grid-row:1">
+          <span class="node-name">클라이언트</span><span class="node-sub">주문 화면 (앱)</span>
+        </button>
+        <button type="button" class="node free" data-node="gateway" style="grid-column:2;grid-row:1">
+          <span class="node-name">API Gateway</span><span class="node-sub">단일 입구 · 라우팅</span>
+        </button>
+        <div class="group top" style="grid-column:3;grid-row:1">
+          <div class="group-meta"><span class="group-name">서비스 경계: 알림</span>독립 배포 · 인스턴스 1개 · DB 없음</div>
+          <button type="button" class="node" data-node="notify">
+            <span class="node-name">알림 서비스</span><span class="node-sub">Notification Service</span>
+          </button>
+        </div>
+        <!-- 2행 -->
+        <div class="group" style="grid-column:1;grid-row:2">
+          <button type="button" class="node" data-node="menu">
+            <span class="node-name">메뉴 서비스</span><span class="node-sub">Menu Service</span>
+          </button>
+          <button type="button" class="node db" data-node="menudb">
+            <span class="node-name">메뉴 DB</span><span class="node-sub">메뉴 서비스 전용</span>
+            <span class="node-state" data-default="메뉴 3종 저장됨">메뉴 3종 저장됨</span>
+          </button>
+          <div class="group-meta"><span class="group-name">서비스 경계: 메뉴</span>독립 배포 · 인스턴스 1개</div>
+        </div>
+        <div class="group" style="grid-column:2;grid-row:2">
+          <button type="button" class="node" data-node="order">
+            <span class="node-name">주문 서비스</span><span class="node-sub">Order Service</span>
+          </button>
+          <button type="button" class="node db" data-node="orderdb">
+            <span class="node-name">주문 DB</span><span class="node-sub">주문 서비스 전용</span>
+            <span class="node-state" data-default="주문 기록 없음">주문 기록 없음</span>
+          </button>
+          <div class="group-meta"><span class="group-name">서비스 경계: 주문</span>독립 배포 · 인스턴스 3개</div>
+        </div>
+        <div class="group" style="grid-column:3;grid-row:2">
+          <button type="button" class="node" data-node="payment">
+            <span class="node-name">결제 서비스</span><span class="node-sub">Payment Service</span>
+          </button>
+          <button type="button" class="node db" data-node="paymentdb">
+            <span class="node-name">결제 DB</span><span class="node-sub">결제 서비스 전용</span>
+            <span class="node-state" data-default="결제 기록 없음">결제 기록 없음</span>
+          </button>
+          <div class="group-meta"><span class="group-name">서비스 경계: 결제</span>독립 배포 · 인스턴스 2개</div>
+        </div>
+      </div>
+
+      <div class="legend" aria-label="범례">
+        <span><i class="lg-request"></i>요청</span>
+        <span><i class="lg-response"></i>응답</span>
+        <span><i class="lg-event"></i>비동기 통지</span>
+        <span><i class="lg-error"></i>실패·보상</span>
+        <span><i class="box"></i>서비스 경계 = 따로 배포하는 단위</span>
+      </div>
+    </div>
+  </section>
+
+  <aside class="card" id="detail" aria-live="polite" aria-label="구성 요소 상세"></aside>
+</div>
+
+<section class="card log-wrap" aria-label="단계별 로그">
+  <p class="label">단계별 로그</p>
+  <ol id="log" aria-live="polite"><li class="log-empty">아직 기록이 없습니다. <b>주문하기</b> 또는 <b>다음 단계</b>를 눌러 보세요.</li></ol>
+</section>
+
+<section class="summary" aria-label="요약">
+  <div class="card pro">
+    <p class="label">장점</p>
+    <h2>주문이 몰리면 주문 서비스만 늘리고, 주문 서비스만 배포한다</h2>
+    <p>점심시간에 주문이 폭주해도 주문 서비스 인스턴스만 3개에서 10개로 늘리면 됩니다. 메뉴·결제 서비스는 그대로 둡니다. 주문 로직을 고쳤을 때도 주문 서비스만 새로 배포하므로, 결제 팀의 일정이나 코드에 묶이지 않습니다.</p>
+  </div>
+  <div class="card con">
+    <p class="label">이럴 땐 오버엔지니어링</p>
+    <h2>개발자 두세 명, 매장 한 곳인데 서비스가 넷</h2>
+    <p>함수 호출 한 번이면 될 가격 조회가 네트워크 호출이 되어 느려지고, 끊길 수도 있습니다. 배포 파이프라인 4개, 모니터링 4벌, DB 3개에 결제 실패 때의 보상 처리까지 직접 만들어야 합니다. 따로 늘릴 만큼의 트래픽도, 따로 일할 팀도 없다면 비용만 떠안는 셈입니다.</p>
+  </div>
+</section>
+
+<script>
+(function(){
+'use strict';
+
+/* ───────── 도메인 ───────── */
+var MENUS = {
+  americano:{id:'americano', name:'아메리카노', price:4500},
+  latte:{id:'latte', name:'카페라떼', price:5000},
+  vanilla:{id:'vanilla', name:'바닐라라떼', price:5500}
+};
+var NAMES = {
+  client:'클라이언트', gateway:'API Gateway', order:'주문 서비스', orderdb:'주문 DB',
+  menu:'메뉴 서비스', menudb:'메뉴 DB', payment:'결제 서비스', paymentdb:'결제 DB', notify:'알림 서비스'
+};
+var EDGES = [
+  ['client','gateway'], ['gateway','order'], ['order','menu'], ['menu','menudb'],
+  ['order','orderdb'], ['order','payment'], ['payment','paymentdb'], ['order','notify','async']
+];
+function won(n){ return n.toLocaleString('ko-KR') + '원'; }
+
+/* ───────── 흐름(단계 배열) ───────── */
+function buildSteps(menu, orderId, fail){
+  var p = won(menu.price);
+  var s = [
+    {from:'client', to:'gateway', kind:'request', token:'POST /orders',
+     text:'`HTTP POST /orders` — ' + menu.name + ' 1잔 주문을 보낸다. 클라이언트는 Gateway 주소 하나만 안다.'},
+    {from:'gateway', to:'order', kind:'request', token:'라우팅',
+     text:'경로 `/orders` 를 보고 주문 서비스로 넘긴다(라우팅). Gateway 에는 업무 규칙이 없다.'},
+    {from:'order', to:'menu', kind:'request', token:'GET /menus',
+     text:'`HTTP GET /menus/' + menu.id + '` — 가격은 메뉴 서비스의 것이라 네트워크로 물어본다. 메뉴 DB 를 직접 읽지 않는다.'},
+    {from:'menu', to:'menudb', kind:'request', token:'SELECT',
+     text:'메뉴 서비스가 자기 DB 에서 ' + menu.name + ' 를 조회한다.'},
+    {from:'menudb', to:'menu', kind:'response', token:p,
+     text:menu.name + ' · ' + p + ' 을 돌려준다.'},
+    {from:'menu', to:'order', kind:'response', token:'200 · ' + p,
+     text:'`200 OK` { name: ' + menu.name + ', price: ' + menu.price + ' }'},
+    {from:'order', to:'orderdb', kind:'request', token:'PENDING',
+     text:'주문 ' + orderId + ' (' + menu.name + ', ' + p + ')을 `PENDING`(결제 대기) 상태로 자기 DB 에 저장한다.',
+     effect:{node:'orderdb', text:orderId + ' · PENDING'}},
+    {from:'orderdb', to:'order', kind:'response', token:'저장됨',
+     text:'저장 완료. 여기까지가 주문 DB 의 트랜잭션 하나다.'},
+    {from:'order', to:'payment', kind:'request', token:'POST /payments',
+     text:'`HTTP POST /payments` { orderId: ' + orderId + ', amount: ' + menu.price + ' } — 결제는 다른 서비스라 네트워크 호출이다.'}
+  ];
+  if (!fail){
+    s.push(
+      {from:'payment', to:'paymentdb', kind:'request', token:'APPROVED',
+       text:'PaymentGateway(카드사)에서 ' + p + ' 승인을 받고, 결제 기록 `APPROVED` 를 자기 DB 에 저장한다.',
+       effect:{node:'paymentdb', text:orderId + ' · APPROVED'}},
+      {from:'paymentdb', to:'payment', kind:'response', token:'저장됨',
+       text:'결제 기록 저장 완료.'},
+      {from:'payment', to:'order', kind:'response', token:'201 승인',
+       text:'`201 Created` — 결제 승인 응답.'},
+      {from:'order', to:'orderdb', kind:'request', token:'PAID',
+       text:'주문 ' + orderId + ' 을 `PAID`(결제 완료)로 갱신한다.',
+       effect:{node:'orderdb', text:orderId + ' · PAID'}},
+      {from:'orderdb', to:'order', kind:'response', token:'갱신됨',
+       text:'갱신 완료.'},
+      {from:'order', to:'notify', kind:'event', token:'OrderPaid',
+       text:'`OrderPaid` 메시지를 비동기로 보낸다. 응답을 기다리지 않으므로 알림이 느리거나 죽어 있어도 주문은 끝난다.'},
+      {from:'order', to:'gateway', kind:'response', token:'201 ' + orderId,
+       text:'`201 Created` { orderId: ' + orderId + ', status: PAID }'},
+      {from:'gateway', to:'client', kind:'response', token:'주문 완료',
+       text:'응답을 그대로 전달한다. 화면에 "주문 완료"가 뜬다.'}
+    );
+  } else {
+    s.push(
+      {from:'payment', to:'paymentdb', kind:'error', token:'DECLINED',
+       text:'PaymentGateway(카드사)가 ' + p + ' 결제를 거절했다. 실패 기록 `DECLINED` 를 자기 DB 에 남긴다.',
+       effect:{node:'paymentdb', text:orderId + ' · DECLINED'}},
+      {from:'paymentdb', to:'payment', kind:'response', token:'저장됨',
+       text:'실패 기록 저장 완료.'},
+      {from:'payment', to:'order', kind:'error', token:'402 거절',
+       text:'`402 Payment Required` { reason: 한도 초과 } — 실패 응답.'},
+      {from:'order', to:'orderdb', kind:'error', token:'CANCELLED',
+       text:'보상 처리: 이미 저장한 ' + orderId + ' 을 `CANCELLED` 로 바꾼다. 주문 DB 와 결제 DB 는 한 트랜잭션으로 묶을 수 없어 자동 롤백이 안 되므로, 되돌리는 작업을 직접 실행한다.',
+       effect:{node:'orderdb', text:orderId + ' · CANCELLED'}},
+      {from:'orderdb', to:'order', kind:'response', token:'갱신됨',
+       text:'취소 반영 완료. 알림 서비스에는 아무것도 보내지 않는다.'},
+      {from:'order', to:'gateway', kind:'error', token:'402 ' + orderId,
+       text:'`402 Payment Required` { orderId: ' + orderId + ', status: CANCELLED }'},
+      {from:'gateway', to:'client', kind:'error', token:'결제 실패',
+       text:'오류 응답을 그대로 전달한다. 화면에 "결제에 실패했어요"가 뜬다.'}
+    );
+  }
+  return s;
+}
+function resultLine(menu, orderId, fail){
+  return fail
+    ? {kind:'error', text:'실패: 카드 한도 초과로 결제 거절. 최종 상태 — 주문 ' + orderId + ' `CANCELLED`(보상 처리됨), 결제 기록 `DECLINED`, 알림 없음.'}
+    : {kind:'response', text:'성공: 주문번호 ' + orderId + ' · ' + menu.name + ' · ' + won(menu.price) + ' — 주문 `PAID`, 결제 `APPROVED`, 알림은 따로 처리 중.'};
+}
+
+/* ───────── 상세 패널 내용 ───────── */
+var DETAILS = {
+  client:{
+    sub:'Client · 주문 화면',
+    role:['사용자가 메뉴를 고르고 주문 버튼을 누르는 화면이다.','뒤에 서비스가 몇 개인지 모른 채 Gateway 한 곳에만 요청한다.'],
+    code:
+"// 주소는 Gateway 하나뿐이다\n" +
+"const res = await api.post('/orders', {\n" +
+"  menuId: 'americano',\n" +
+"});\n" +
+"if (res.status === 201) {\n" +
+"  showComplete(res.body.orderId);\n" +
+"} else {\n" +
+"  showError('결제에 실패했어요'); // 402 등\n" +
+"}",
+    knows:'Gateway 의 주소와 `/orders` 라는 경로',
+    unknown:'주문·메뉴·결제 서비스가 따로 있다는 사실과 각자의 주소'
+  },
+  gateway:{
+    sub:'API Gateway · 단일 입구',
+    role:['바깥에서 오는 모든 요청을 받는 문 하나다.','경로를 보고 담당 서비스로 넘기고(라우팅), 인증 같은 공통 처리를 맡는다.','가격 계산이나 결제 같은 업무 규칙은 넣지 않는다.'],
+    code:
+"// 경로 → 담당 서비스 주소\n" +
+"const routes = {\n" +
+"  '/orders': ORDER_SERVICE_URL,\n" +
+"  '/menus':  MENU_SERVICE_URL,\n" +
+"};\n" +
+"gateway.use(async (req, res) => {\n" +
+"  checkAuth(req); // 공통 처리만 한다\n" +
+"  const target = routes[basePath(req.path)];\n" +
+"  res.send(await forward(target, req));\n" +
+"});",
+    knows:'어떤 경로를 어느 서비스가 담당하는지',
+    unknown:'주문이 어떻게 처리되는지, 가격이 얼마인지'
+  },
+  order:{
+    sub:'Order Service · 주문 흐름의 진행자',
+    role:['주문 한 건의 흐름을 이끈다: 가격 조회 → `PENDING` 저장 → 결제 요청 → `PAID` 갱신 → 알림 통지.','다른 서비스의 데이터는 그 서비스의 API 로만 얻는다.','결제가 실패하면 이미 저장한 주문을 `CANCELLED` 로 되돌리는 보상 처리를 한다. 서비스마다 DB 가 달라 한 트랜잭션으로 묶어 자동 롤백할 수 없기 때문이다.'],
+    code:
+"const menu = await http.get(`${MENU_URL}/menus/${menuId}`);\n" +
+"const order = await orderRepository.save(Order.pending(menu));\n" +
+"try {\n" +
+"  await http.post(`${PAYMENT_URL}/payments`,\n" +
+"    { orderId: order.id, amount: order.price }); // 네트워크 호출\n" +
+"  await orderRepository.save(order.markPaid());\n" +
+"  notifier.send('OrderPaid', order); // await 없음: 안 기다린다\n" +
+"} catch (e) {\n" +
+"  await orderRepository.save(order.cancel()); // 보상 처리\n" +
+"  throw e;\n" +
+"}",
+    knows:'메뉴·결제 서비스의 주소와 API 약속(경로, 주고받는 값), 그리고 자기 DB',
+    unknown:'메뉴 DB·결제 DB 의 테이블 구조, 결제가 카드사와 어떻게 통신하는지'
+  },
+  orderdb:{
+    sub:'Order DB · 주문 서비스 전용 저장소',
+    role:['주문 기록(`Order`)과 상태(`PENDING` → `PAID` 또는 `CANCELLED`)를 보관한다.','접속할 수 있는 것은 주문 서비스뿐이다. 다른 서비스가 주문 정보를 원하면 주문 서비스의 API 를 불러야 한다.'],
+    code:
+"class OrderRepository { // 주문 서비스 안에서만 쓴다\n" +
+"  async save(order: Order): Promise<void> {\n" +
+"    await orderDb.upsert('orders', {\n" +
+"      id: order.id,          // 'ORD-1001'\n" +
+"      menu: order.menuName,  // 이름과 가격을 복사해 둔다\n" +
+"      price: order.price,\n" +
+"      status: order.status,  // PENDING | PAID | CANCELLED\n" +
+"    });\n" +
+"  }\n" +
+"}",
+    knows:'주문 id, 메뉴 이름, 금액, 상태',
+    unknown:'결제 기록과 메뉴 목록 (다른 DB 에 있어서 JOIN 도 할 수 없다)'
+  },
+  menu:{
+    sub:'Menu Service · 메뉴와 가격의 주인',
+    role:['메뉴 목록과 가격을 관리하고 HTTP API 로 알려 준다.','가격이 바뀌면 이 서비스만 고쳐서 배포하면 된다.'],
+    code:
+"// GET /menus/:id\n" +
+"app.get('/menus/:id', async (req, res) => {\n" +
+"  const menu: Menu = await menuRepository.findById(req.params.id);\n" +
+"  if (!menu) return res.status(404).end();\n" +
+"  // 약속한 모양으로만 내보낸다\n" +
+"  res.json({ id: menu.id, name: menu.name, price: menu.price });\n" +
+"});",
+    knows:'메뉴 이름과 가격, 자기 DB',
+    unknown:'누가 왜 가격을 묻는지, 주문과 결제가 있다는 사실'
+  },
+  menudb:{
+    sub:'Menu DB · 메뉴 서비스 전용 저장소',
+    role:['메뉴 3종과 가격을 보관한다.','주문 서비스가 가격이 필요해도 이 DB 에 직접 접속하지 않는다. 직접 읽기 시작하면 테이블을 바꿀 때마다 두 서비스를 함께 고쳐야 해서 독립 배포가 깨진다.'],
+    code:
+"// menus 테이블 (메뉴 서비스만 접속 가능)\n" +
+"const rows: Menu[] = [\n" +
+"  { id: 'americano', name: '아메리카노', price: 4500 },\n" +
+"  { id: 'latte',     name: '카페라떼',   price: 5000 },\n" +
+"  { id: 'vanilla',   name: '바닐라라떼', price: 5500 },\n" +
+"];\n" +
+"// 다른 서비스는 SELECT 대신 GET /menus/:id 를 쓴다\n" +
+"const findById = (id: string) =>\n" +
+"  menuDb.queryOne('SELECT * FROM menus WHERE id = ?', [id]);",
+    knows:'메뉴 id, 이름, 가격',
+    unknown:'주문과 결제에 관한 모든 것'
+  },
+  payment:{
+    sub:'Payment Service · 결제 담당',
+    role:['금액을 받아 `PaymentGateway`(외부 카드사 연동)로 결제를 시도하고 결과를 자기 DB 에 기록한다.','성공이면 `201`, 거절이면 `402` 로 응답한다. 주문을 취소하는 일은 하지 않는다. 그것은 주문 서비스의 책임이다.'],
+    code:
+"// POST /payments\n" +
+"app.post('/payments', async (req, res) => {\n" +
+"  const { orderId, amount } = req.body;\n" +
+"  const result = await paymentGateway.charge(amount); // 외부 카드사\n" +
+"  await paymentRepository.save(new Payment(orderId, amount, result.status));\n" +
+"  if (result.status === 'DECLINED') {\n" +
+"    return res.status(402).json({ reason: result.reason });\n" +
+"  }\n" +
+"  res.status(201).json({ paymentId: result.id });\n" +
+"});",
+    knows:'주문 id(값으로만), 금액, 카드사 연동 방법, 자기 DB',
+    unknown:'무슨 메뉴를 주문했는지, 주문 DB 의 상태'
+  },
+  paymentdb:{
+    sub:'Payment DB · 결제 서비스 전용 저장소',
+    role:['결제 기록(`Payment`)을 성공(`APPROVED`)과 실패(`DECLINED`) 모두 보관한다.','주문 DB 와는 별개의 DB 라서, "주문 저장 + 결제 저장"을 한 트랜잭션으로 묶을 수 없다. 그래서 실패 시 주문 쪽에서 보상 처리가 필요하다.'],
+    code:
+"// 결제 서비스 안에서만 쓰는 저장소\n" +
+"class PaymentRepository {\n" +
+"  async save(p: Payment): Promise<void> {\n" +
+"    await paymentDb.insert('payments', {\n" +
+"      orderId: p.orderId, // 값만 보관 (외래 키 아님)\n" +
+"      amount: p.amount,\n" +
+"      status: p.status,   // APPROVED | DECLINED\n" +
+"    });\n" +
+"  }\n" +
+"}",
+    knows:'주문 id(값), 금액, 결제 상태',
+    unknown:'주문의 나머지 정보 (주문 DB 와 연결되어 있지 않다)'
+  },
+  notify:{
+    sub:'Notification Service · 알림 담당',
+    role:['`OrderPaid` 메시지를 받아 고객에게 "주문 접수" 알림을 보낸다.','주문 서비스는 메시지를 보내기만 하고 결과를 기다리지 않는다(비동기). 그래서 알림이 느리거나 잠시 죽어 있어도 주문은 성공한다.','실제로는 사이에 메시지 큐(메시지를 쌓아 두는 우체통)를 두는데, 이 그림에서는 생략했다.'],
+    code:
+"// 'OrderPaid' 메시지를 받으면 실행된다\n" +
+"queue.subscribe('OrderPaid', async (msg) => {\n" +
+"  const { orderId, menuName } = msg;\n" +
+"  await push.send(`${orderId} ${menuName} 주문이 접수됐어요`);\n" +
+"  // 실패하면 여기서만 재시도한다. 주문은 이미 끝났다\n" +
+"});",
+    knows:'메시지에 담긴 주문 id 와 메뉴 이름',
+    unknown:'누가 메시지를 보냈는지, 결제가 어떻게 됐는지의 세부'
+  }
+};
+
+/* ───────── DOM ───────── */
+var $ = function(id){ return document.getElementById(id); };
+var diagram = $('diagram'), svg = $('edges'), edgeLayer = $('edge-layer'), edgeActive = $('edge-active');
+var logEl = $('log'), detailEl = $('detail'), progressEl = $('progress');
+var btnOrder = $('btn-order'), btnStep = $('btn-step'), btnReset = $('btn-reset');
+var chkFail = $('chk-fail'), selSpeed = $('sel-speed');
+var nodes = {};
+Array.prototype.forEach.call(document.querySelectorAll('.node[data-node]'), function(el){ nodes[el.dataset.node] = el; });
+var reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : {matches:false};
+
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function inline(s){ return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>'); }
+function highlight(src){
+  var re = /(\/\/[^\n]*)|('[^'\n]*'|"[^"\n]*"|`[^`\n]*`)|\b(const|let|await|async|class|new|return|if|else|try|catch|throw|this|string|void|Promise)\b/g;
+  return esc(src).replace(re, function(m, c, s, k){
+    if (c) return '<span class="tk-c">' + c + '</span>';
+    if (s) return '<span class="tk-s">' + s + '</span>';
+    return '<span class="tk-k">' + k + '</span>';
+  });
+}
+
+/* ───────── 연결선 ───────── */
+var SVGNS = 'http://www.w3.org/2000/svg';
+function rectOf(id){
+  var r = nodes[id].getBoundingClientRect(), d = diagram.getBoundingClientRect();
+  return {x:r.left - d.left, y:r.top - d.top, w:r.width, h:r.height, cx:r.left - d.left + r.width/2, cy:r.top - d.top + r.height/2};
+}
+function clip(r, tx, ty, pad){
+  var dx = tx - r.cx, dy = ty - r.cy;
+  if (!dx && !dy) return [r.cx, r.cy];
+  var sx = dx ? (r.w/2 + pad)/Math.abs(dx) : Infinity;
+  var sy = dy ? (r.h/2 + pad)/Math.abs(dy) : Infinity;
+  var s = Math.min(sx, sy);
+  return [r.cx + dx*s, r.cy + dy*s];
+}
+function segment(a, b){
+  var ra = rectOf(a), rb = rectOf(b);
+  var p1 = clip(ra, rb.cx, rb.cy, 3), p2 = clip(rb, ra.cx, ra.cy, 3);
+  return {x1:p1[0], y1:p1[1], x2:p2[0], y2:p2[1]};
+}
+function setLine(el, g){
+  el.setAttribute('x1', g.x1.toFixed(1)); el.setAttribute('y1', g.y1.toFixed(1));
+  el.setAttribute('x2', g.x2.toFixed(1)); el.setAttribute('y2', g.y2.toFixed(1));
+}
+var activeEdge = null; // {from,to,kind}
+function drawEdges(){
+  while (edgeLayer.firstChild) edgeLayer.removeChild(edgeLayer.firstChild);
+  EDGES.forEach(function(e){
+    var ln = document.createElementNS(SVGNS, 'line');
+    ln.setAttribute('class', 'edge' + (e[2] ? ' async' : ''));
+    setLine(ln, segment(e[0], e[1]));
+    edgeLayer.appendChild(ln);
+  });
+  drawActiveEdge();
+}
+function drawActiveEdge(){
+  if (!activeEdge){ edgeActive.style.visibility = 'hidden'; edgeActive.removeAttribute('marker-end'); return; }
+  setLine(edgeActive, segment(activeEdge.from, activeEdge.to));
+  edgeActive.setAttribute('stroke', getComputedStyle(document.documentElement).getPropertyValue('--' + activeEdge.kind).trim());
+  edgeActive.setAttribute('marker-end', 'url(#arr-' + activeEdge.kind + ')');
+  edgeActive.setAttribute('class', activeEdge.kind === 'event' ? 'async' : '');
+  edgeActive.style.visibility = 'visible';
+}
+
+/* ───────── 상세 패널 ───────── */
+var selected = null;
+function showIntro(){
+  detailEl.innerHTML =
+    '<p class="label">상세</p>' +
+    '<h2>박스를 클릭해 보세요</h2>' +
+    '<p class="d-sub">각 요소의 역할과 핵심 코드가 여기에 나타납니다.</p>' +
+    '<h3>핵심 규칙</h3>' +
+    '<p class="rule">서비스는 <b>자기 DB 만</b> 읽고 쓴다. 다른 서비스의 데이터가 필요하면 그 서비스에 <b>네트워크로 요청</b>한다.</p>' +
+    '<p class="rule">서비스는 <b>따로 배포하고 따로 늘린다.</b> 대신 여러 DB 를 한 트랜잭션으로 묶을 수 없어, 중간에 실패하면 <b>보상 처리</b>(이미 한 일을 되돌리는 작업)를 직접 해야 한다.</p>' +
+    '<p style="color:var(--muted);font-size:14px">점선 영역 하나가 서비스 경계이자 배포 단위입니다. 주문 서비스에서 메뉴 DB·결제 DB 로 가는 선이 없다는 점을 눈여겨보세요.</p>';
+}
+function showDetail(id){
+  var d = DETAILS[id];
+  var role = d.role.length > 1
+    ? '<ul>' + d.role.map(function(r){ return '<li>' + inline(r) + '</li>'; }).join('') + '</ul>'
+    : '<p>' + inline(d.role[0]) + '</p>';
+  detailEl.innerHTML =
+    '<p class="label">상세</p>' +
+    '<h2>' + esc(NAMES[id]) + '</h2>' +
+    '<p class="d-sub">' + esc(d.sub) + '</p>' +
+    '<h3>역할(책임)</h3>' + role +
+    '<h3>핵심 코드 예시</h3>' +
+    '<pre><code>' + highlight(d.code) + '</code></pre>' +
+    '<div class="know">' +
+      '<div><b>이 요소가 아는 것</b>' + inline(d.knows) + '</div>' +
+      '<div><b>이 요소가 모르는 것</b>' + inline(d.unknown) + '</div>' +
+    '</div>';
+}
+function selectNode(id){
+  if (selected) nodes[selected].classList.remove('selected');
+  selected = id;
+  nodes[id].classList.add('selected');
+  nodes[id].setAttribute('aria-pressed', 'true');
+  Object.keys(nodes).forEach(function(k){ if (k !== id) nodes[k].setAttribute('aria-pressed', 'false'); });
+  showDetail(id);
+  drawEdges();
+}
+Object.keys(nodes).forEach(function(id){
+  nodes[id].setAttribute('aria-pressed', 'false');
+  nodes[id].addEventListener('click', function(){ selectNode(id); });
+});
+
+/* ───────── 재생 엔진 ───────── */
+var orderSeq = 1000;
+var run = null;        // {steps, idx, menu, orderId, fail}
+var mode = 'idle';     // idle | auto | manual | done
+var timer = null, arriveTimer = null, pendingArrive = null, tokenEl = null;
+
+function speed(){ return parseInt(selSpeed.value, 10) || 800; }
+function selectedMenu(){
+  var r = document.querySelector('input[name="menu"]:checked');
+  return MENUS[r ? r.value : 'americano'];
+}
+function clearActive(){
+  Object.keys(nodes).forEach(function(k){ nodes[k].removeAttribute('data-active'); });
+}
+function removeToken(){
+  if (tokenEl && tokenEl.parentNode) tokenEl.parentNode.removeChild(tokenEl);
+  tokenEl = null;
+}
+function flushArrive(){
+  if (arriveTimer){ clearTimeout(arriveTimer); arriveTimer = null; }
+  if (pendingArrive){ var f = pendingArrive; pendingArrive = null; f(); }
+}
+function updateUi(){
+  btnOrder.disabled = (mode === 'auto');
+  if (!run){ progressEl.textContent = '대기 중'; return; }
+  var label = mode === 'auto' ? '자동 재생' : mode === 'manual' ? '수동' : mode === 'done' ? '완료' : '';
+  progressEl.textContent = run.orderId + ' · ' + Math.min(run.idx, run.steps.length) + ' / ' + run.steps.length + ' 단계 · ' + label;
+}
+function addLog(no, path, text, kind, isResult){
+  var empty = logEl.querySelector('.log-empty');
+  if (empty) logEl.removeChild(empty);
+  var li = document.createElement('li');
+  li.className = 'log-line' + (isResult ? ' result' : '');
+  li.dataset.kind = kind;
+  li.innerHTML = '<span class="log-no">' + esc(no) + '</span><span class="log-path">' + esc(path) + '</span><span class="log-text">' + inline(text) + '</span>';
+  logEl.appendChild(li);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function reset(){
+  if (timer){ clearTimeout(timer); timer = null; }
+  if (arriveTimer){ clearTimeout(arriveTimer); arriveTimer = null; }
+  pendingArrive = null;
+  removeToken();
+  clearActive();
+  activeEdge = null;
+  Array.prototype.forEach.call(document.querySelectorAll('.node-state'), function(el){
+    el.textContent = el.dataset['default']; el.classList.remove('changed');
+  });
+  logEl.innerHTML = '<li class="log-empty">아직 기록이 없습니다. <b>주문하기</b> 또는 <b>다음 단계</b>를 눌러 보세요.</li>';
+  run = null; mode = 'idle';
+  updateUi();
+  drawEdges();
+}
+function startRun(){
+  reset();
+  orderSeq += 1;
+  var menu = selectedMenu(), fail = chkFail.checked, orderId = 'ORD-' + orderSeq;
+  run = {steps:buildSteps(menu, orderId, fail), idx:0, menu:menu, orderId:orderId, fail:fail};
+}
+function playStep(){
+  flushArrive();
+  removeToken();
+  if (!run || run.idx >= run.steps.length) return false;
+  var st = run.steps[run.idx], n = run.idx + 1;
+  run.idx = n;
+  clearActive();
+  activeEdge = {from:st.from, to:st.to, kind:st.kind};
+  drawActiveEdge();
+  addLog((n < 10 ? '0' : '') + n, NAMES[st.from] + ' → ' + NAMES[st.to], st.text, st.kind, false);
+
+  var isLast = run.idx >= run.steps.length, theRun = run;
+  pendingArrive = function(){
+    removeToken();
+    nodes[st.to].setAttribute('data-active', st.kind);
+    if (st.effect){
+      var se = nodes[st.effect.node].querySelector('.node-state');
+      if (se){ se.textContent = st.effect.text; se.classList.add('changed'); }
+      drawEdges();
+    }
+    if (isLast && run === theRun){
+      var r = resultLine(theRun.menu, theRun.orderId, theRun.fail);
+      addLog('결과', theRun.fail ? '주문 실패' : '주문 완료', r.text, r.kind, true);
+      mode = 'done';
+      if (timer){ clearTimeout(timer); timer = null; }
+      updateUi();
+    }
+  };
+
+  if (reduceMotion.matches){
+    flushArrive();
+  } else {
+    var a = rectOf(st.from), b = rectOf(st.to), dur = Math.round(speed() * 0.6);
+    tokenEl = document.createElement('div');
+    tokenEl.className = 'token';
+    tokenEl.dataset.kind = st.kind;
+    tokenEl.textContent = st.token;
+    tokenEl.style.transitionDuration = '0ms';
+    tokenEl.style.transform = 'translate(' + a.cx + 'px,' + a.cy + 'px) translate(-50%,-50%)';
+    diagram.appendChild(tokenEl);
+    void tokenEl.offsetWidth; // 시작 위치를 먼저 그리게 한다
+    tokenEl.style.transitionDuration = dur + 'ms';
+    tokenEl.style.transform = 'translate(' + b.cx + 'px,' + b.cy + 'px) translate(-50%,-50%)';
+    arriveTimer = setTimeout(function(){ arriveTimer = null; flushArrive(); }, dur + 30);
+  }
+  updateUi();
+  return true;
+}
+function autoTick(){
+  timer = null;
+  if (mode !== 'auto') return;
+  if (!playStep()) return;
+  if (run && run.idx < run.steps.length) timer = setTimeout(autoTick, speed());
+}
+
+btnOrder.addEventListener('click', function(){
+  startRun();
+  mode = 'auto';
+  updateUi();
+  autoTick();
+});
+btnStep.addEventListener('click', function(){
+  if (timer){ clearTimeout(timer); timer = null; }
+  if (!run || mode === 'done' || mode === 'idle') startRun();
+  mode = 'manual';
+  playStep();
+  updateUi();
+});
+btnReset.addEventListener('click', reset);
+
+/* ───────── 초기화 ───────── */
+showIntro();
+drawEdges();
+window.addEventListener('resize', drawEdges);
+window.addEventListener('load', drawEdges);
+if (window.ResizeObserver){ new ResizeObserver(function(){ drawEdges(); }).observe(diagram); }
+if (document.fonts && document.fonts.ready && document.fonts.ready.then){ document.fonts.ready.then(drawEdges); }
+})();
+</script>
+</body>
+</html>

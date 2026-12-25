@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CQRS — 커피 주문 앱 아키텍처 시뮬레이터</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --request-bg:#e8f0f9; --response-bg:#e7f3ec; --event-bg:#f0eaf7; --error-bg:#f9e9e7;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--text); font-family:var(--font);
+  font-size:15px; line-height:1.6; padding:20px; word-break:keep-all;
+}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.3}
+h1 small{font-size:15px; font-weight:500; color:var(--muted); margin-left:6px}
+.lead{margin:0 0 14px; color:var(--muted); max-width:920px}
+.label{
+  font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.06em;
+  text-transform:uppercase; margin:0;
+}
+:focus-visible{outline:2px solid var(--request); outline-offset:2px}
+
+/* 컨트롤 바 */
+.controls{
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px 14px; margin-bottom:16px;
+}
+.seg{display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg label{position:relative; cursor:pointer; font-size:13.5px}
+.seg label + label{border-left:1px solid var(--border)}
+.seg input{position:absolute; opacity:0; inset:0; margin:0; cursor:pointer}
+.seg span{display:block; padding:6px 11px; white-space:nowrap}
+.seg input:checked + span{background:var(--surface-2); font-weight:600; color:var(--accent)}
+.seg input:focus-visible + span{outline:2px solid var(--request); outline-offset:-2px}
+.btns{display:inline-flex; gap:8px; flex-wrap:wrap}
+.btn{
+  font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer;
+  background:var(--surface); color:var(--text); border:1px solid var(--border); white-space:nowrap;
+}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn.primary{background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600}
+.btn.primary:hover:not(:disabled){background:#9c4824; border-color:#9c4824}
+.btn.query{border-color:var(--response); color:var(--response); font-weight:600}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.ctl-label{font-size:13px; color:var(--muted); margin-right:6px}
+.check{display:inline-flex; align-items:center; gap:6px; font-size:14px; cursor:pointer; white-space:nowrap}
+.check input{width:16px; height:16px; accent-color:var(--error); margin:0}
+
+/* 본문 2단 */
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:16px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+.panel{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px}
+.panel-head{display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 14px; margin-bottom:10px}
+.legend{display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--muted)}
+.legend i{display:inline-block; width:18px; height:0; border-top:3px solid; vertical-align:middle; margin-right:5px}
+.legend .l-request i{border-color:var(--request)}
+.legend .l-response i{border-color:var(--response)}
+.legend .l-event i{border-color:var(--event); border-top-style:dashed}
+.legend .l-error i{border-color:var(--error)}
+
+/* 다이어그램 */
+#diagram{position:relative; display:grid; grid-template-columns:minmax(86px,.62fr) minmax(0,3.4fr); gap:26px; align-items:stretch}
+#edges{position:absolute; left:0; top:0; z-index:1; pointer-events:none; overflow:visible}
+.sides{display:flex; flex-direction:column; min-width:0}
+.group{background:var(--surface-2); border:1px solid var(--border); border-radius:var(--radius); padding:8px 12px 14px}
+.group.q{padding-bottom:10px}
+.group-name{font-size:12px; font-weight:600; color:var(--muted); letter-spacing:.03em; margin-bottom:8px}
+.group-name b{color:var(--text)}
+.cols{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:26px; row-gap:34px}
+.cols.end{align-items:end}
+.cols.start{align-items:start}
+.sync{padding:22px 12px; border:1px solid transparent}
+.sync .cols{align-items:center}
+.sync-note{grid-column:1 / span 2; font-size:12px; color:var(--event); line-height:1.5; padding-right:6px}
+.sync-note b{font-weight:600}
+.cell{display:flex; flex-direction:column; gap:6px; min-width:0}
+
+.node{
+  position:relative; z-index:2; display:block; width:100%; min-width:0;
+  font:inherit; text-align:center; color:var(--text); cursor:pointer;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px 14px; line-height:1.35;
+}
+.node:hover{border-color:var(--muted)}
+.node .n-name{display:block; font-size:13px; font-weight:700; overflow-wrap:anywhere}
+.node .n-sub{display:block; font-size:11.5px; color:var(--muted); margin-top:2px}
+.node.selected, .node[class*="active-"]{border-width:2px; padding:9px 13px}
+.node.selected{border-color:var(--accent)}
+.node.active-request{border-color:var(--request); background:var(--request-bg)}
+.node.active-response{border-color:var(--response); background:var(--response-bg)}
+.node.active-event{border-color:var(--event); background:var(--event-bg)}
+.node.active-error{border-color:var(--error); background:var(--error-bg)}
+.node.client{height:100%; display:flex; flex-direction:column; justify-content:center; align-items:center; padding-left:8px; padding-right:8px}
+.node.client.selected, .node.client[class*="active-"]{padding-left:7px; padding-right:7px}
+.screen{
+  display:block; margin-top:10px; font-size:11px; line-height:1.4; color:var(--muted);
+  border:1px dashed var(--border); border-radius:6px; padding:4px 6px; background:var(--bg); width:100%;
+}
+.screen b{display:block; color:var(--text); font-weight:600; overflow-wrap:anywhere}
+.db-state{
+  position:relative; z-index:2; font-size:11px; line-height:1.4; text-align:center;
+  background:var(--surface); border:1px dashed var(--border); border-radius:6px; padding:3px 6px; color:var(--muted);
+}
+.db-state b{color:var(--text); font-weight:700}
+.db-state .st{display:block; font-family:var(--mono); font-size:10.5px}
+.db-state.stale{border-color:var(--event); border-style:solid; background:var(--event-bg); color:var(--event)}
+.db-state.stale b{color:var(--event)}
+.db-state.flash{border-color:var(--response); border-style:solid; background:var(--response-bg)}
+@media (max-width:1100px){
+  #diagram{gap:20px}
+  .cols{column-gap:18px}
+  .group,.sync{padding-left:9px; padding-right:9px}
+  .node{padding:9px 7px}
+  .node.selected, .node[class*="active-"]{padding:8px 6px}
+  .node .n-name{font-size:12px}
+  .node .n-sub{font-size:11px}
+}
+
+.token{
+  position:absolute; left:0; top:0; z-index:3; pointer-events:none;
+  font-family:var(--mono); font-size:10.5px; font-weight:600; color:#fff; white-space:nowrap;
+  padding:2px 8px; border-radius:999px; opacity:0; will-change:transform;
+}
+.token.request{background:var(--request)} .token.response{background:var(--response)}
+.token.event{background:var(--event)} .token.error{background:var(--error)}
+
+/* 상세 패널 */
+#detail h3{font-size:17px; margin:8px 0 2px; line-height:1.35; overflow-wrap:anywhere}
+#detail .d-side{font-size:12px; color:var(--muted); margin:0 0 10px}
+#detail h4{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.06em; margin:14px 0 4px}
+#detail ul{margin:0; padding-left:18px}
+#detail li{margin:2px 0}
+#detail p{margin:0 0 6px}
+.rule{background:var(--surface-2); border-radius:8px; padding:8px 12px; margin-top:8px; font-size:14px}
+.rule + .rule{margin-top:6px}
+pre{
+  margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px; padding:12px 14px;
+  overflow-x:auto; font-family:var(--mono); font-size:12.5px; line-height:1.55; tab-size:2;
+}
+pre code{font-family:inherit; white-space:pre}
+.tk-k{color:#e0a36a} .tk-s{color:#a8cf8e} .tk-c{color:#8a93a6; font-style:italic}
+.know{display:grid; grid-template-columns:auto 1fr; gap:4px 10px; margin-top:12px; font-size:14px}
+.know dt{font-weight:600; white-space:nowrap}
+.know dt.y{color:var(--response)} .know dt.n{color:var(--error)}
+.know dd{margin:0}
+
+/* 로그 */
+.log-wrap{margin-top:16px}
+#log{max-height:250px; overflow-y:auto; margin-top:8px; font-size:14px}
+.log-line{display:grid; grid-template-columns:30px minmax(170px,250px) 1fr; gap:10px; padding:4px 4px; border-top:1px solid var(--surface-2); align-items:baseline}
+.log-line:first-child{border-top:0}
+.log-no,.log-path{font-family:var(--mono); font-size:12.5px; font-weight:600}
+.log-line.request .log-no,.log-line.request .log-path{color:var(--request)}
+.log-line.response .log-no,.log-line.response .log-path{color:var(--response)}
+.log-line.event .log-no,.log-line.event .log-path{color:var(--event)}
+.log-line.error .log-no,.log-line.error .log-path{color:var(--error)}
+.log-line.result{grid-template-columns:30px 1fr; background:var(--surface-2); border-radius:6px; border-top:0; margin-top:4px; font-weight:600}
+.log-line.result.ok .log-no{color:var(--response)} .log-line.result.fail .log-no{color:var(--error)}
+.log-line.result .log-text{grid-column:2}
+.log-empty{color:var(--muted); padding:6px 4px}
+
+/* 요약 */
+.summary{display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px}
+@media (max-width:819px){ .summary{grid-template-columns:1fr} }
+.card h3{font-size:16px; margin:6px 0 4px; line-height:1.4}
+.card p{margin:0; color:#3a3731}
+.card.pro .label{color:var(--response)} .card.con .label{color:var(--error)}
+
+@media (prefers-reduced-motion: reduce){ .token{display:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>CQRS <small>명령과 조회의 책임 분리 · Command Query Responsibility Segregation</small></h1>
+  <p class="lead">상태를 <b>바꾸는 일(명령, Command)</b>과 상태를 <b>읽는 일(조회, Query)</b>을 서로 다른 모델·저장소로 나누고, 둘 사이는 이벤트로 나중에 맞추는 구조입니다.</p>
+</header>
+
+<section class="controls" aria-label="컨트롤">
+  <div class="seg" role="radiogroup" aria-label="메뉴 선택">
+    <label><input type="radio" name="menu" value="0" checked><span>아메리카노 4,500원</span></label>
+    <label><input type="radio" name="menu" value="1"><span>카페라떼 5,000원</span></label>
+    <label><input type="radio" name="menu" value="2"><span>바닐라라떼 5,500원</span></label>
+  </div>
+  <div class="btns">
+    <button class="btn primary" id="btn-order" type="button">주문하기</button>
+    <button class="btn query" id="btn-query" type="button" title="조회 경로만 따로 재생합니다">주문 현황 조회</button>
+    <button class="btn" id="btn-step" type="button">다음 단계</button>
+    <button class="btn" id="btn-reset" type="button">리셋</button>
+  </div>
+  <div>
+    <span class="ctl-label">속도</span>
+    <div class="seg" role="radiogroup" aria-label="속도">
+      <label><input type="radio" name="speed" value="1400"><span>느리게</span></label>
+      <label><input type="radio" name="speed" value="800" checked><span>보통</span></label>
+      <label><input type="radio" name="speed" value="400"><span>빠르게</span></label>
+    </div>
+  </div>
+  <label class="check"><input type="checkbox" id="chk-fail">결제 실패 시뮬레이션</label>
+</section>
+
+<div class="main">
+  <section class="panel">
+    <div class="panel-head">
+      <h2 class="label">다이어그램</h2>
+      <div class="legend" aria-label="범례">
+        <span class="l-request"><i></i>요청</span>
+        <span class="l-response"><i></i>응답</span>
+        <span class="l-event"><i></i>이벤트(비동기)</span>
+        <span class="l-error"><i></i>실패</span>
+      </div>
+    </div>
+
+    <div id="diagram">
+      <button class="node client" data-node="client" type="button">
+        <span class="n-name">클라이언트</span>
+        <span class="n-sub">주문 앱 화면</span>
+        <span class="screen">화면<b id="screen">대기 중</b></span>
+      </button>
+
+      <div class="sides">
+        <div class="group c">
+          <div class="group-name"><b>Command 측</b> · 쓰기 모델 (상태를 바꾼다)</div>
+          <div class="cols end">
+            <div class="cell"><button class="node" data-node="cmdApi" type="button"><span class="n-name">Command API</span><span class="n-sub">POST /orders</span></button></div>
+            <div class="cell"><button class="node" data-node="cmdHandler" type="button"><span class="n-name">PlaceOrder<wbr>Command<wbr>Handler</span><span class="n-sub">주문 명령 처리</span></button></div>
+            <div class="cell">
+              <div class="db-state" id="st-write">저장된 주문 <b>0건</b><span class="st">최근 없음</span></div>
+              <button class="node" data-node="writeDb" type="button"><span class="n-name">Write DB</span><span class="n-sub">주문 원본 저장</span></button>
+            </div>
+          </div>
+          <div class="cols" style="margin-top:34px">
+            <div class="cell"><button class="node" data-node="payment" type="button"><span class="n-name">Payment<wbr>Gateway</span><span class="n-sub">외부 결제 연동</span></button></div>
+            <div class="cell"><button class="node" data-node="order" type="button"><span class="n-name">Order</span><span class="n-sub">도메인 규칙</span></button></div>
+          </div>
+        </div>
+
+        <div class="sync">
+          <div class="cols">
+            <div class="sync-note"><b>동기화 (비동기)</b><br>쓰기 쪽 변경이 이벤트로 흘러와 읽기 쪽에 <b>조금 늦게</b> 반영됩니다 — 최종 일관성</div>
+            <div class="cell"><button class="node" data-node="projector" type="button"><span class="n-name">Projector</span><span class="n-sub">이벤트 → 읽기 뷰</span></button></div>
+          </div>
+        </div>
+
+        <div class="group q">
+          <div class="group-name"><b>Query 측</b> · 읽기 모델 (상태를 바꾸지 않는다)</div>
+          <div class="cols start">
+            <div class="cell"><button class="node" data-node="queryApi" type="button"><span class="n-name">Query API</span><span class="n-sub">GET /order-board</span></button></div>
+            <div class="cell"><button class="node" data-node="queryHandler" type="button"><span class="n-name">OrderQuery<wbr>Handler</span><span class="n-sub">현황 조회 처리</span></button></div>
+            <div class="cell">
+              <button class="node" data-node="readDb" type="button"><span class="n-name">Read DB</span><span class="n-sub">주문 현황 뷰</span></button>
+              <div class="db-state" id="st-read">현황 뷰 <b>0건</b><span class="st">최근 없음</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <svg id="edges" aria-hidden="true"></svg>
+      <div class="token" id="token"></div>
+    </div>
+  </section>
+
+  <aside class="panel" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="panel log-wrap">
+  <h2 class="label">단계별 로그</h2>
+  <div id="log" role="log" aria-label="단계별 로그"></div>
+</section>
+
+<section class="summary">
+  <article class="panel card pro">
+    <p class="label">장점</p>
+    <h3>조회가 몰리는 주문 현황판을 쓰기 모델과 무관하게 빠르게 만들고 따로 늘릴 수 있다</h3>
+    <p>매장 현황판과 손님 앱은 주문 한 건이 들어올 때마다 수십 번씩 현황을 읽습니다. Read DB 에는 화면에 그릴 모양 그대로 가공된 줄이 들어 있어 조인이나 계산 없이 바로 읽고, 조회 서버만 여러 대로 늘려도 주문·결제 규칙이 있는 쓰기 쪽은 건드릴 필요가 없습니다.</p>
+  </article>
+  <article class="panel card con">
+    <p class="label">이럴 땐 오버엔지니어링</p>
+    <h3>읽는 모양과 쓰는 모양이 똑같은 단순 CRUD 에 모델·저장소·동기화를 두 벌씩 만들 때</h3>
+    <p>메뉴 이름과 가격을 등록하고 그대로 목록으로 보여 주는 관리 화면이라면 표 하나로 충분합니다. 여기에 Write DB, Read DB, Projector 를 따로 두면 코드가 두 배가 되고, "방금 고쳤는데 목록에는 옛 가격이 보인다" 같은 지연 문제만 새로 떠안게 됩니다.</p>
+  </article>
+</section>
+
+<script>
+(function(){
+'use strict';
+
+/* ───────── 도메인 ───────── */
+var MENUS = [
+  {name:'아메리카노', price:4500},
+  {name:'카페라떼', price:5000},
+  {name:'바닐라라떼', price:5500}
+];
+function won(n){ return n.toLocaleString('ko-KR') + '원'; }
+
+var NODE_NAMES = {
+  client:'클라이언트', cmdApi:'Command API', cmdHandler:'PlaceOrderCommandHandler',
+  order:'Order', payment:'PaymentGateway', writeDb:'Write DB', projector:'Projector',
+  readDb:'Read DB', queryApi:'Query API', queryHandler:'OrderQueryHandler'
+};
+var LOG_NAMES = Object.assign({}, NODE_NAMES, {cmdHandler:'CommandHandler', queryHandler:'QueryHandler'});
+
+/* 정적 연결선: [from, to, 이벤트 여부] — 화살표는 "호출하는 쪽 → 호출되는 쪽" */
+var EDGES = [
+  ['client','cmdApi'], ['cmdApi','cmdHandler'], ['cmdHandler','order'], ['cmdHandler','payment'],
+  ['cmdHandler','writeDb'], ['writeDb','projector',true], ['projector','readDb',true],
+  ['client','queryApi'], ['queryApi','queryHandler'], ['queryHandler','readDb']
+];
+
+/* ───────── 앱 상태 (두 저장소는 주문을 거듭해도 유지) ───────── */
+var db = { write:[], read:[], seq:1001, screen:'대기 중' };
+
+/* ───────── 상세 패널 내용 ───────── */
+var DETAILS = {
+  client:{
+    side:'양쪽 모두의 출발점',
+    role:[
+      '주문 버튼을 누르면 Command API 로 <b>명령</b>을 보내고, 주문번호만 돌려받습니다.',
+      '화면에 그릴 주문 현황은 Query API 로 <b>따로 조회</b>합니다.',
+      '명령 직후의 조회 결과에는 방금 주문이 아직 없을 수도 있다는 점을 감안합니다.'
+    ],
+    code:[
+      "// 쓰기: 명령을 보내고 주문번호만 받는다",
+      "const { orderId } = await api.post('/orders', { menu: '아메리카노' });",
+      "showToast(orderId + ' 접수');",
+      "",
+      "// 읽기: 화면에 그릴 데이터는 조회 API 에서 따로 가져온다",
+      "const board = await api.get('/order-board');",
+      "renderBoard(board);"
+    ],
+    knows:'Command API 와 Query API 두 개의 주소',
+    unknown:'그 뒤에 저장소가 두 개이고 Projector 가 맞춰 준다는 사실'
+  },
+  cmdApi:{
+    side:'Command 측',
+    role:[
+      'HTTP 요청을 <b>PlaceOrderCommand</b>(명령 객체: "주문해 줘"라는 의도를 담은 데이터)로 바꿔 핸들러에 넘깁니다.',
+      '응답으로는 주문 내용이 아니라 <b>식별자(주문번호)</b>만 돌려줍니다.'
+    ],
+    code:[
+      "// POST /orders — 요청을 명령 객체로 바꿔 넘긴다",
+      "app.post('/orders', async (req, res) => {",
+      "  const command = new PlaceOrderCommand(req.body.menu);",
+      "  const orderId = await placeOrderHandler.handle(command);",
+      "  // 주문 내용이 아니라 식별자만 응답한다",
+      "  res.status(201).json({ orderId });",
+      "});"
+    ],
+    knows:'명령 객체의 모양과 PlaceOrderCommandHandler',
+    unknown:'Read DB, 조회 화면이 어떤 모양의 데이터를 원하는지'
+  },
+  cmdHandler:{
+    side:'Command 측',
+    role:[
+      '명령 하나를 처음부터 끝까지 처리합니다: Order 생성 → 결제 → 저장.',
+      '결제가 실패하면 예외로 <b>명령을 거부</b>하고, 아무것도 저장하지 않습니다.',
+      '반환값은 주문번호뿐입니다. 화면용 데이터를 만들어 주지 않습니다.'
+    ],
+    code:[
+      "class PlaceOrderCommandHandler {",
+      "  async handle(cmd: PlaceOrderCommand): Promise<string> {",
+      "    const order = Order.place(cmd.menu); // 도메인 규칙",
+      "    // 결제가 실패하면 여기서 예외 → 아래 줄은 실행되지 않는다",
+      "    await this.paymentGateway.pay(order.id, order.price);",
+      "    order.markPaid();",
+      "    await this.orderRepository.save(order, new OrderPaid(order));",
+      "    return order.id; // 명령은 식별자만 돌려준다",
+      "  }",
+      "}"
+    ],
+    knows:'Order 의 규칙, PaymentGateway, Write DB 저장소(OrderRepository)',
+    unknown:'Read DB 와 Projector — 누가 이벤트를 받아 무엇을 하는지'
+  },
+  order:{
+    side:'Command 측 · 도메인 모델',
+    role:[
+      '주문에 관한 <b>업무 규칙</b>을 지킵니다: 금액 계산, "결제대기 → 결제완료" 같은 상태 변화.',
+      '쓰기 모델에만 있습니다. 조회 쪽은 이 객체를 만들지 않고 가공된 표만 읽습니다.'
+    ],
+    code:[
+      "class Order {",
+      "  static place(menu: Menu): Order {",
+      "    return new Order(nextOrderId(), menu.name, menu.price, '결제대기');",
+      "  }",
+      "  markPaid() {",
+      "    // 규칙: 결제대기 상태에서만 결제완료가 될 수 있다",
+      "    if (this.status !== '결제대기') throw new Error('이미 처리된 주문');",
+      "    this.status = '결제완료';",
+      "  }",
+      "}"
+    ],
+    knows:'Menu, 가격, 주문 상태 규칙',
+    unknown:'API, 데이터베이스, 화면 — 바깥의 모든 것'
+  },
+  payment:{
+    side:'Command 측 · 외부 연동',
+    role:[
+      '외부 결제사에 승인을 요청하고 결과를 <b>Payment</b> 로 돌려줍니다.',
+      '거절되면 예외를 던져 핸들러가 명령을 거부하게 합니다.'
+    ],
+    code:[
+      "interface PaymentGateway {",
+      "  pay(orderId: string, amount: number): Promise<Payment>;",
+      "}",
+      "class CardPaymentGateway implements PaymentGateway {",
+      "  async pay(orderId: string, amount: number) {",
+      "    const res = await cardCompany.approve(orderId, amount);",
+      "    if (!res.ok) throw new PaymentFailed(res.reason); // 거절이면 예외",
+      "    return new Payment(orderId, amount, '승인');",
+      "  }",
+      "}"
+    ],
+    knows:'결제사 호출 방법, 주문번호와 금액',
+    unknown:'주문이 어디에 저장되고 어떻게 조회되는지'
+  },
+  writeDb:{
+    side:'Command 측 · 쓰기 저장소',
+    role:[
+      '주문의 <b>원본</b>을 보관합니다. 규칙 검사와 정확한 저장에 맞춘 모양입니다.',
+      '주문과 <b>OrderPaid 이벤트</b>를 한 묶음(트랜잭션)으로 기록하고, 기록된 이벤트는 잠시 뒤 Projector 로 전달됩니다.',
+      '화면 조회는 이 저장소로 오지 않습니다.'
+    ],
+    code:[
+      "class OrderRepository {   // 쓰기 모델 전용 저장소",
+      "  async save(order: Order, event: OrderPaid) {",
+      "    await writeDb.transaction(async (tx) => {",
+      "      await tx.insert('orders', order);",
+      "      await tx.insert('outbox', event); // 같은 묶음으로 이벤트도 기록",
+      "    });",
+      "  }",
+      "}",
+      "// outbox 에 쌓인 이벤트는 잠시 뒤 Projector 에게 전달된다"
+    ],
+    knows:'Order 원본과, 밖으로 내보낼 이벤트',
+    unknown:'읽기 화면의 모양, 이벤트를 누가 받는지'
+  },
+  projector:{
+    side:'동기화 · 비동기',
+    role:[
+      'Write 측에서 나온 이벤트를 받아 Read DB 의 <b>화면용 뷰</b>를 갱신합니다(이 작업을 프로젝션이라 부릅니다).',
+      '명령 응답이 나간 <b>뒤에</b> 따로 실행됩니다. 그래서 Read DB 는 잠깐 옛 값일 수 있고, 곧 따라잡습니다(최종 일관성).'
+    ],
+    code:[
+      "class OrderBoardProjector {",
+      "  // Write 측 이벤트를 받아 읽기용 뷰를 갱신한다",
+      "  async on(event: OrderPaid) {",
+      "    await readDb.upsert('order_board', {",
+      "      orderId: event.orderId,",
+      "      label: `${event.menu} · ${won(event.price)}`, // 화면 모양으로 미리 가공",
+      "      status: '결제완료',",
+      "    });",
+      "  }",
+      "}"
+    ],
+    knows:'이벤트의 모양과 Read DB 뷰의 모양',
+    unknown:'명령이 어떻게 검증·결제되었는지, 누가 조회하는지'
+  },
+  readDb:{
+    side:'Query 측 · 읽기 저장소',
+    role:[
+      '주문 현황 화면에 <b>그대로 뿌릴 수 있게 미리 가공된</b> 표를 보관합니다.',
+      '여기에 쓰는 것은 Projector 뿐이고, 조회 핸들러는 읽기만 합니다.',
+      '원본이 아니므로 지워져도 이벤트를 다시 반영해 새로 만들 수 있습니다.'
+    ],
+    code:[
+      "// 읽기 모델: 화면 한 줄 = 행 하나 (조인·계산 없음)",
+      "type OrderBoardRow = {",
+      "  orderId: string;  // 'ORD-1001'",
+      "  label: string;    // '아메리카노 · 4,500원'",
+      "  status: string;   // '결제완료'",
+      "};",
+      "// 조회는 이 표를 그대로 읽기만 한다",
+      "const rows = await readDb.select('order_board');"
+    ],
+    knows:'화면에 보여 줄 줄(row)의 모양',
+    unknown:'주문 규칙, 결제 — 이미 끝난 결과만 받는다'
+  },
+  queryApi:{
+    side:'Query 측',
+    role:[
+      '주문 현황을 달라는 HTTP 요청을 <b>조회 객체</b>로 바꿔 조회 핸들러에 넘깁니다.',
+      '몇 번을 호출해도 <b>상태가 바뀌지 않습니다</b>. 그래서 캐시하거나 서버를 늘리기 쉽습니다.'
+    ],
+    code:[
+      "// GET /order-board — 조회 전용, 상태를 바꾸지 않는다",
+      "app.get('/order-board', async (req, res) => {",
+      "  const query = new GetOrderBoardQuery();",
+      "  const board = await orderQueryHandler.handle(query);",
+      "  res.json(board);",
+      "});"
+    ],
+    knows:'조회 객체의 모양과 OrderQueryHandler',
+    unknown:'Command 측 전체 — 핸들러, Order, Write DB'
+  },
+  queryHandler:{
+    side:'Query 측',
+    role:[
+      'Read DB 의 가공된 표를 읽어 <b>그대로</b> 돌려줍니다.',
+      'Order 도메인 객체를 만들지 않고, 규칙 검사도 하지 않습니다. 읽기에만 맞춰 단순하고 빠릅니다.'
+    ],
+    code:[
+      "class OrderQueryHandler {",
+      "  async handle(q: GetOrderBoardQuery): Promise<OrderBoardRow[]> {",
+      "    // Order 도메인 객체도 Write DB 도 쓰지 않는다",
+      "    return this.readDb.select('order_board', {",
+      "      orderBy: 'orderId desc',",
+      "      limit: 20,",
+      "    });",
+      "  }",
+      "}"
+    ],
+    knows:'Read DB 의 표와 화면이 원하는 모양',
+    unknown:'Write DB, Order 의 규칙, PaymentGateway'
+  }
+};
+
+/* ───────── DOM ───────── */
+var $ = function(s){ return document.querySelector(s); };
+var diagram = $('#diagram'), svg = $('#edges'), token = $('#token');
+var logEl = $('#log'), detail = $('#detail');
+var btnOrder = $('#btn-order'), btnQuery = $('#btn-query'), btnStep = $('#btn-step'), btnReset = $('#btn-reset');
+var chkFail = $('#chk-fail');
+var stWrite = $('#st-write'), stRead = $('#st-read'), screenEl = $('#screen');
+var nodes = {};
+document.querySelectorAll('.node[data-node]').forEach(function(n){ nodes[n.dataset.node] = n; });
+var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+/* 간단한 문법 색칠: 이스케이프한 뒤 주석·문자열·키워드를 한 번의 정규식으로 감싼다 */
+var HL = /(\/\/[^\n]*)|('(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|\b(class|interface|implements|type|const|static|async|await|return|new|if|throw|this)\b/g;
+function highlight(lines){
+  return esc(lines.join('\n')).replace(HL, function(m, c, s, k){
+    if (c) return '<span class="tk-c">' + c + '</span>';
+    if (s) return '<span class="tk-s">' + s + '</span>';
+    return '<span class="tk-k">' + k + '</span>';
+  });
+}
+
+/* ───────── 상세 패널 ───────── */
+var selected = null;
+function renderIntro(){
+  detail.innerHTML =
+    '<h2 class="label">상세</h2>' +
+    '<h3>박스를 클릭해 보세요</h3>' +
+    '<p>다이어그램의 구성 요소를 누르면 역할과 핵심 코드가 여기에 나옵니다.</p>' +
+    '<h4>CQRS 의 핵심 규칙</h4>' +
+    '<div class="rule"><b>명령(Command)</b>은 상태를 바꾸고, 데이터를 돌려주지 않습니다(주문번호 같은 식별자 정도만). <b>조회(Query)</b>는 데이터를 돌려주고, 상태를 바꾸지 않습니다.</div>' +
+    '<div class="rule">쓰기 모델과 읽기 모델은 저장소도 모양도 따로이며, 이벤트로 <b>조금 늦게</b> 맞춰집니다(최종 일관성).</div>' +
+    '<p style="margin-top:10px;color:var(--muted);font-size:14px">‘주문 현황 조회’ 버튼은 아래쪽 Query 경로만 재생합니다. Command 측 박스는 하나도 켜지지 않습니다.</p>';
+}
+function renderDetail(id){
+  var d = DETAILS[id];
+  detail.innerHTML =
+    '<h2 class="label">상세</h2>' +
+    '<h3>' + esc(NODE_NAMES[id]) + '</h3>' +
+    '<p class="d-side">' + esc(d.side) + '</p>' +
+    '<h4>역할(책임)</h4><ul>' + d.role.map(function(r){ return '<li>' + r + '</li>'; }).join('') + '</ul>' +
+    '<h4>핵심 코드 예시</h4><pre><code>' + highlight(d.code) + '</code></pre>' +
+    '<dl class="know"><dt class="y">아는 것</dt><dd>' + esc(d.knows) + '</dd>' +
+    '<dt class="n">모르는 것</dt><dd>' + esc(d.unknown) + '</dd></dl>';
+}
+function selectNode(id){
+  if (selected) nodes[selected].classList.remove('selected');
+  selected = id;
+  nodes[id].classList.add('selected');
+  nodes[id].setAttribute('aria-pressed','true');
+  Object.keys(nodes).forEach(function(k){ if (k !== id) nodes[k].setAttribute('aria-pressed','false'); });
+  renderDetail(id);
+  drawEdges();
+}
+Object.keys(nodes).forEach(function(id){
+  nodes[id].setAttribute('aria-pressed','false');
+  nodes[id].addEventListener('click', function(){ selectNode(id); });
+});
+
+/* ───────── 저장소 상태 표시 ───────── */
+function last(arr){ return arr.length ? arr[arr.length-1] : null; }
+function renderDb(flash){
+  var w = last(db.write), r = last(db.read);
+  stWrite.innerHTML = '저장된 주문 <b>' + db.write.length + '건</b><span class="st">' + (w ? '최근 ' + w.id : '최근 없음') + '</span>';
+  var stale = db.read.length !== db.write.length;
+  stRead.innerHTML = '현황 뷰 <b>' + db.read.length + '건</b><span class="st">' +
+    (stale ? '반영 대기 · 옛 값' : (r ? '최근 ' + r.id : '최근 없음')) + '</span>';
+  stRead.classList.toggle('stale', stale);
+  stWrite.classList.toggle('flash', flash === 'write');
+  stRead.classList.toggle('flash', flash === 'read' && !stale);
+  screenEl.textContent = db.screen;
+}
+function boardText(){
+  var r = last(db.read);
+  if (!r) return '주문 현황 0건(빈 목록)';
+  return '주문 현황 ' + db.read.length + '건 (최근: ' + r.id + ' ' + r.menu + ' · ' + won(r.price) + ' 결제완료)';
+}
+
+/* ───────── 흐름 정의 ───────── */
+function queryRoute(note){
+  return [
+    {from:'client', to:'queryApi', kind:'request', label:'GET', text:'GET /order-board — 주문 현황을 조회한다.' + (note || '')},
+    {from:'queryApi', to:'queryHandler', kind:'request', label:'Query', text:'GetOrderBoardQuery(조회 객체)로 바꿔 조회 핸들러에 넘긴다.'},
+    {from:'queryHandler', to:'readDb', kind:'request', label:'select', text:'Read DB 의 order_board 뷰를 그대로 읽는다. Order 객체도 Write DB 도 쓰지 않는다.'},
+    {from:'readDb', to:'queryHandler', kind:'response', label:function(){ return db.read.length + '건'; }, text:function(){ return '미리 가공된 행 ' + db.read.length + '건을 돌려준다(조인·계산 없음).'; }},
+    {from:'queryHandler', to:'queryApi', kind:'response', label:function(){ return db.read.length + '건'; }, text:'읽은 행을 화면용 응답(DTO)으로 그대로 전달한다.'},
+    {from:'queryApi', to:'client', kind:'response', label:function(){ return db.read.length + '건'; },
+      text:function(){ return '200 OK — ' + boardText() + '. 상태는 아무것도 바뀌지 않았다.'; },
+      effect:function(){ db.screen = '현황 ' + db.read.length + '건 표시'; }}
+  ];
+}
+
+function buildOrderFlow(menu, fail){
+  var id = 'ORD-' + db.seq++;
+  var price = won(menu.price);
+  var steps = [
+    {from:'client', to:'cmdApi', kind:'request', label:'POST', text:'POST /orders { menu: "' + menu.name + '" } — 주문 명령을 보낸다.'},
+    {from:'cmdApi', to:'cmdHandler', kind:'request', label:'PlaceOrder', text:'요청을 PlaceOrderCommand(' + menu.name + ') 명령 객체로 바꿔 핸들러에 넘긴다.'},
+    {from:'cmdHandler', to:'order', kind:'request', label:'place', text:'Order.place(' + menu.name + ') — 도메인 규칙으로 주문을 만든다.'},
+    {from:'order', to:'cmdHandler', kind:'response', label:id, text:'Order(' + id + ', ' + menu.name + ', ' + price + ', 결제대기) 를 돌려준다.'},
+    {from:'cmdHandler', to:'payment', kind:'request', label:'pay ' + price, text:'pay(' + id + ', ' + price + ') — 결제 승인을 요청한다.'}
+  ];
+  if (!fail){
+    steps = steps.concat([
+      {from:'payment', to:'cmdHandler', kind:'response', label:'승인', text:'Payment(' + price + ' 승인) 을 돌려준다. 주문 상태를 결제완료로 바꾼다.'},
+      {from:'cmdHandler', to:'writeDb', kind:'request', label:'save', text:'OrderRepository.save — ' + id + ' 주문과 OrderPaid 이벤트를 한 묶음으로 기록한다. (Read DB 는 아직 모른다)',
+        effect:function(){ db.write.push({id:id, menu:menu.name, price:menu.price}); return 'write'; }},
+      {from:'writeDb', to:'cmdHandler', kind:'response', label:'저장됨', text:'저장 완료. 이 순간 Write DB 는 새 주문을 알지만 Read DB 는 옛 값 그대로다.'},
+      {from:'cmdHandler', to:'cmdApi', kind:'response', label:id, text:'주문번호 ' + id + ' 만 반환한다. 명령은 화면용 데이터를 돌려주지 않는다.'},
+      {from:'cmdApi', to:'client', kind:'response', label:id, text:'201 Created { orderId: "' + id + '" } — 명령 경로는 여기서 끝.',
+        effect:function(){ db.screen = id + ' 접수'; }},
+      {from:'writeDb', to:'projector', kind:'event', label:'OrderPaid', text:'OrderPaid { ' + id + ', ' + menu.name + ', ' + price + ' } 이벤트가 비동기로 전달된다(명령 응답과 무관하게).'},
+      {from:'projector', to:'readDb', kind:'event', label:'upsert', text:'order_board 뷰에 "' + id + ' · ' + menu.name + ' · ' + price + ' · 결제완료" 한 줄을 써 넣는다. 이제 Read DB 가 따라잡았다.',
+        effect:function(){ db.read.push({id:id, menu:menu.name, price:menu.price}); return 'read'; }}
+    ]).concat(queryRoute(' 이번에는 조회 경로다.'));
+    return {steps:steps, result:function(){
+      return {ok:true, text:'주문 완료 — ' + id + ' · ' + menu.name + ' · ' + price + ' 결제완료. 명령으로 Write DB 에 저장 → OrderPaid 이벤트로 Read DB 반영 → 조회로 현황 ' + db.read.length + '건 확인.'};
+    }};
+  }
+  steps = steps.concat([
+    {from:'payment', to:'cmdHandler', kind:'error', label:'거절', text:'PaymentFailed(잔액 부족) 예외 — ' + price + ' 결제가 거절되었다.'},
+    {from:'cmdHandler', to:'cmdApi', kind:'error', label:'명령 거부', text:'명령을 거부한다. save 를 호출하지 않았으므로 Write DB 에 저장도, OrderPaid 이벤트도 없다.'},
+    {from:'cmdApi', to:'client', kind:'error', label:'402', text:'402 Payment Required { reason: "잔액 부족" } — 주문번호 없이 실패를 알린다.',
+      effect:function(){ db.screen = '결제 실패 안내'; }}
+  ]).concat(queryRoute(' 실패한 주문이 보이는지 확인해 본다.'));
+  return {steps:steps, result:function(){
+    return {ok:false, text:'주문 실패 — 결제 거절(잔액 부족). ' + id + '(' + menu.name + ' ' + price + ') 명령은 거부되어 Write DB 미저장 · 이벤트 없음 · Read DB 변화 없음. 조회 결과도 ' + db.read.length + '건 그대로이고 이 주문은 없다.'};
+  }};
+}
+
+function buildQueryFlow(){
+  return {steps:queryRoute(), result:function(){
+    return {ok:true, text:'조회 완료 — ' + boardText() + '. Command 측 박스와 Write DB 는 한 번도 거치지 않았고, 상태 변화도 없다.'};
+  }};
+}
+
+/* ───────── 연결선 그리기 ───────── */
+var NS = 'http://www.w3.org/2000/svg';
+function rectOf(id){
+  var r = nodes[id].getBoundingClientRect(), d = diagram.getBoundingClientRect();
+  return {x:r.left-d.left, y:r.top-d.top, w:r.width, h:r.height, cx:r.left-d.left+r.width/2, cy:r.top-d.top+r.height/2};
+}
+/* 두 박스의 기준점: 클라이언트는 세로로 긴 박스라 상대 박스 높이에 맞춰 수평선이 되게 한다 */
+function anchors(a, b){
+  var A = rectOf(a), B = rectOf(b);
+  var pa = {x:A.cx, y:A.cy}, pb = {x:B.cx, y:B.cy};
+  if (a === 'client') pa.y = B.cy;
+  if (b === 'client') pb.y = A.cy;
+  return {A:A, B:B, pa:pa, pb:pb};
+}
+function exitPoint(p, q, R, pad){
+  var dx = q.x-p.x, dy = q.y-p.y;
+  var tx = dx > 0 ? (R.x+R.w+pad-p.x)/dx : dx < 0 ? (R.x-pad-p.x)/dx : Infinity;
+  var ty = dy > 0 ? (R.y+R.h+pad-p.y)/dy : dy < 0 ? (R.y-pad-p.y)/dy : Infinity;
+  var t = Math.min(tx, ty, 1);
+  return {x:p.x+dx*t, y:p.y+dy*t};
+}
+function segment(a, b){
+  var g = anchors(a, b);
+  return {p1:exitPoint(g.pa, g.pb, g.A, 3), p2:exitPoint(g.pb, g.pa, g.B, 5)};
+}
+function el(name, attrs){
+  var e = document.createElementNS(NS, name);
+  for (var k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+var COLORS = {base:'#b3ad9e', baseEvent:'#b9a3d6', request:'#2563a8', response:'#2e7d4f', event:'#7a4fb0', error:'#c0392b'};
+var activeEdge = null;   // {from,to,kind}
+function drawEdges(){
+  var w = diagram.offsetWidth, h = diagram.offsetHeight;
+  svg.setAttribute('width', w); svg.setAttribute('height', h);
+  svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  var defs = el('defs', {});
+  Object.keys(COLORS).forEach(function(k){
+    var m = el('marker', {id:'arr-'+k, viewBox:'0 0 10 10', refX:'9', refY:'5', markerWidth:'8', markerHeight:'8', markerUnits:'userSpaceOnUse', orient:'auto'});
+    m.appendChild(el('path', {d:'M0,1 L10,5 L0,9 z', fill:COLORS[k]}));
+    defs.appendChild(m);
+  });
+  svg.appendChild(defs);
+  EDGES.forEach(function(e){
+    var s = segment(e[0], e[1]), key = e[2] ? 'baseEvent' : 'base';
+    var attrs = {x1:s.p1.x, y1:s.p1.y, x2:s.p2.x, y2:s.p2.y, stroke:COLORS[key], 'stroke-width':'1.5', 'marker-end':'url(#arr-'+key+')'};
+    if (e[2]) attrs['stroke-dasharray'] = '5 4';
+    svg.appendChild(el('line', attrs));
+  });
+  if (activeEdge){
+    var s2 = segment(activeEdge.from, activeEdge.to), k2 = activeEdge.kind;
+    var a2 = {x1:s2.p1.x, y1:s2.p1.y, x2:s2.p2.x, y2:s2.p2.y, stroke:COLORS[k2], 'stroke-width':'2.5', 'marker-end':'url(#arr-'+k2+')'};
+    if (k2 === 'event') a2['stroke-dasharray'] = '6 4';
+    svg.appendChild(el('line', a2));
+  }
+}
+
+/* ───────── 재생 엔진 ───────── */
+var S = {flow:null, idx:0, playing:false, busy:false, timer:null, gen:0, snapshot:null, logNo:0};
+
+function speed(){ return +document.querySelector('input[name="speed"]:checked').value; }
+function val(v){ return typeof v === 'function' ? v() : v; }
+
+function clearActive(){
+  Object.keys(nodes).forEach(function(k){
+    nodes[k].classList.remove('active-request','active-response','active-event','active-error');
+  });
+}
+function addLog(kind, path, text, extra){
+  var empty = logEl.querySelector('.log-empty'); if (empty) empty.remove();
+  var line = document.createElement('div');
+  line.className = 'log-line ' + kind + (extra ? ' ' + extra : '');
+  var no = document.createElement('span'); no.className = 'log-no';
+  var tx = document.createElement('span'); tx.className = 'log-text'; tx.textContent = text;
+  if (path){
+    S.logNo++; no.textContent = (S.logNo < 10 ? '0' : '') + S.logNo;
+    var p = document.createElement('span'); p.className = 'log-path'; p.textContent = path;
+    line.appendChild(no); line.appendChild(p); line.appendChild(tx);
+  } else {
+    no.textContent = '■'; line.appendChild(no); line.appendChild(tx);
+  }
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function emptyLog(){
+  logEl.innerHTML = '<div class="log-empty">‘주문하기’를 누르면 명령 → 이벤트 → 조회 순서로 흐름이 기록됩니다. ‘주문 현황 조회’는 조회 경로만 재생합니다.</div>';
+}
+function updateButtons(){
+  btnOrder.disabled = S.playing;
+  btnQuery.disabled = S.playing;
+}
+function hideToken(){ token.style.transition = 'none'; token.style.opacity = '0'; }
+
+function moveToken(step, done){
+  var dur = Math.round(speed() * 0.6), gen = S.gen;
+  if (reduceMotion && reduceMotion.matches){ setTimeout(function(){ if (gen === S.gen) done(); }, 0); return; }
+  var g = anchors(step.from, step.to);
+  token.className = 'token ' + step.kind;
+  token.textContent = val(step.label) || '';
+  token.style.transition = 'none';
+  token.style.transform = 'translate(' + g.pa.x + 'px,' + g.pa.y + 'px) translate(-50%,-50%)';
+  token.style.opacity = '1';
+  void token.offsetWidth;
+  token.style.transition = 'transform ' + dur + 'ms cubic-bezier(.45,.05,.35,1)';
+  token.style.transform = 'translate(' + g.pb.x + 'px,' + g.pb.y + 'px) translate(-50%,-50%)';
+  setTimeout(function(){
+    if (gen !== S.gen) return;
+    token.style.transition = 'opacity 160ms'; token.style.opacity = '0';
+    done();
+  }, dur);
+}
+
+function advance(){
+  if (S.busy || !S.flow || S.idx >= S.flow.steps.length) return;
+  var step = S.flow.steps[S.idx], gen = S.gen;
+  S.busy = true;
+  clearActive();
+  activeEdge = {from:step.from, to:step.to, kind:step.kind};
+  drawEdges();
+  moveToken(step, function(){
+    var flash = step.effect ? step.effect() : null;
+    renderDb(flash);
+    nodes[step.to].classList.add('active-' + step.kind);
+    addLog(step.kind, LOG_NAMES[step.from] + ' → ' + LOG_NAMES[step.to], val(step.text));
+    S.idx++; S.busy = false;
+    if (S.idx >= S.flow.steps.length){ finish(); return; }
+    if (S.playing){
+      var rest = (reduceMotion && reduceMotion.matches) ? speed() : Math.round(speed() * 0.4);
+      S.timer = setTimeout(function(){ if (gen === S.gen && S.playing) advance(); }, rest);
+    }
+  });
+}
+function finish(){
+  var r = S.flow.result();
+  addLog(r.ok ? 'response' : 'error', '', r.text, 'result ' + (r.ok ? 'ok' : 'fail'));
+  S.playing = false; S.snapshot = null;
+  updateButtons();
+}
+function flowActive(){ return !!S.flow && S.idx < S.flow.steps.length; }
+
+function reset(){
+  S.gen++;
+  clearTimeout(S.timer);
+  /* 끝나지 않은 흐름을 버릴 때는 두 저장소를 흐름 시작 전으로 되돌린다 */
+  if (S.snapshot && flowActive()){
+    db.write = S.snapshot.write; db.read = S.snapshot.read; db.seq = S.snapshot.seq; db.screen = S.snapshot.screen;
+  }
+  S.flow = null; S.idx = 0; S.playing = false; S.busy = false; S.snapshot = null; S.logNo = 0;
+  activeEdge = null;
+  clearActive(); hideToken(); emptyLog();
+  db.screen = '대기 중';
+  renderDb(); drawEdges(); updateButtons();
+}
+function start(type, auto){
+  reset();
+  S.snapshot = {write:db.write.slice(), read:db.read.slice(), seq:db.seq, screen:db.screen};
+  if (type === 'query') S.flow = buildQueryFlow();
+  else {
+    var menu = MENUS[+document.querySelector('input[name="menu"]:checked').value];
+    S.flow = buildOrderFlow(menu, chkFail.checked);
+  }
+  S.playing = auto;
+  updateButtons();
+  advance();
+}
+
+btnOrder.addEventListener('click', function(){ start('order', true); });
+btnQuery.addEventListener('click', function(){ start('query', true); });
+btnStep.addEventListener('click', function(){
+  if (S.playing){ S.playing = false; clearTimeout(S.timer); updateButtons(); return; }
+  if (!flowActive()){ start('order', false); return; }
+  advance();
+});
+btnReset.addEventListener('click', reset);
+
+/* ───────── 초기화 ───────── */
+renderIntro();
+reset();
+window.addEventListener('resize', drawEdges);
+if (window.ResizeObserver) new ResizeObserver(drawEdges).observe(diagram);
+window.addEventListener('load', drawEdges);
+})();
+</script>
+</body>
+</html>

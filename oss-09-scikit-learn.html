@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scikit-learn — estimator API 내부 구조</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+h1 .en{color:var(--muted);font-weight:600}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12.5px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.9em}
+p code,li code,td code,.pr code,.sum code,.note code,.kn code,.log-line code,.badge code{background:var(--surface-2);padding:0 4px;border-radius:4px}
+a{color:var(--request)}
+.badge{display:inline-block;font-size:12px;line-height:1.5;background:var(--surface-2);border-radius:6px;padding:1px 7px;white-space:nowrap}
+.tag{display:inline-block;font-size:11px;line-height:1.5;border:1px solid var(--border);border-radius:5px;padding:0 5px;color:var(--muted);white-space:nowrap;vertical-align:1px}
+.tag.interp{border-color:var(--accent);color:var(--accent)}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+@media (max-width:1150px){ .principles{grid-template-columns:repeat(3,minmax(0,1fr))} }
+@media (max-width:700px){ .principles{grid-template-columns:minmax(0,1fr)} }
+.pr{border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13.5px;line-height:1.5}
+.pr b{display:block;font-size:14px;margin-bottom:2px}
+.pr .where{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+.pr.lit{border:2px solid var(--accent);padding:7px 9px;background:#fbf1ec}
+.conv{margin:10px 0 0;font-size:13.5px;color:var(--text)}
+.conv + .conv{margin-top:4px}
+
+/* 컨트롤 */
+.controls{display:grid;gap:10px;margin-bottom:14px}
+.crow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.ctl-label{font-size:13px;color:var(--muted);white-space:nowrap}
+.seg{display:inline-flex;flex-wrap:wrap;gap:0}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;white-space:nowrap}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#fbf1ec;color:var(--accent);font-weight:600;position:relative;z-index:1}
+.seg.off button{color:var(--muted)}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap}
+.btn:hover:not(:disabled),.seg button:hover{border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{color:var(--muted);cursor:default}
+.scn{display:grid;grid-template-columns:minmax(0,58fr) minmax(0,42fr);gap:12px;align-items:stretch}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+#scenario-code pre{margin:0;min-height:100%;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;white-space:pre}
+#scenario-principle{font-size:13.5px}
+#scenario-principle .t{font-size:12px;color:var(--muted);margin-bottom:4px}
+#scenario-principle ul{margin:0;padding:0;list-style:none;display:grid;gap:4px}
+#scenario-principle .badge{background:#fbf1ec;color:var(--accent);font-weight:600;margin-right:4px}
+#scenario-principle .x{margin-top:6px;font-size:12.5px;color:var(--muted)}
+
+/* 본문 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;padding:12px}
+.bands{display:grid;gap:12px}
+.band{display:grid;grid-template-columns:60px minmax(0,1fr);gap:14px;padding:10px 12px 10px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:12px}
+.band-label{font-size:12px;font-weight:700;color:var(--text);line-height:1.35;align-self:center;min-width:0;overflow-wrap:anywhere}
+.band-label span{display:block;font-weight:400;color:var(--muted);font-size:11px;margin-top:2px}
+.band-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:20px;row-gap:32px}
+.node{position:relative;z-index:2;font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 10px;cursor:pointer;min-height:62px;display:flex;flex-direction:column;justify-content:center;min-width:0}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:12.5px;line-height:1.3;letter-spacing:-.01em;overflow-wrap:anywhere}
+.node .sb{font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:2px;overflow-wrap:anywhere}
+.node.val{border-style:dashed;background:#faf8f3}
+.node.dim{opacity:.38}
+.node.selected{border:2px solid var(--accent);padding:9px 9px}
+.node.active{border-width:2px;border-style:solid;padding:9px 9px;opacity:1}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ebf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+#wires{position:absolute;left:0;top:0;z-index:1;pointer-events:none;overflow:visible}
+#wires .faint{fill:none;stroke:#c2bbaa;stroke-width:1.5}
+#wires .hot{fill:none;stroke-width:2.5}
+#token{position:absolute;left:0;top:0;z-index:3;transform:translate(-50%,-50%);min-width:20px;height:20px;padding:0 6px;border-radius:10px;color:#fff;font-family:var(--mono);font-size:11.5px;line-height:20px;text-align:center;pointer-events:none;display:none}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{display:grid;gap:2px;font-size:11.5px;color:var(--muted);line-height:1.4;align-content:center;padding-left:4px}
+.legend div{display:flex;align-items:center;gap:7px}
+.sw{flex:none;width:20px;height:3px;border-radius:2px}
+
+/* 상태 패널 */
+#state .head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;align-items:baseline}
+#state-note{font-size:13px;color:var(--muted);margin:0 0 8px;min-height:21px}
+#state table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px}
+#state th{font-size:12px;font-weight:600;color:var(--muted);text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)}
+#state td{padding:6px 8px;border-bottom:1px solid var(--surface-2);vertical-align:top}
+#state th:nth-child(1){width:21%} #state th:nth-child(2){width:30%} #state th:nth-child(3){width:28%} #state th:nth-child(4){width:21%}
+#state th,#state td{overflow-wrap:anywhere}
+#state .obj{font-family:var(--mono);font-size:12px;font-weight:600;overflow-wrap:anywhere}
+#state .obj span{display:block;font-family:var(--font);font-weight:400;color:var(--muted);font-size:11.5px}
+.chip{display:inline-block;font-family:var(--mono);font-size:11.5px;line-height:1.5;background:var(--surface-2);border:1px solid transparent;border-radius:6px;padding:0 6px;margin:0 4px 4px 0;overflow-wrap:anywhere}
+.chip.attr{background:#eaf4ee}
+.chip.new{border-color:var(--accent);background:#fbf1ec;font-weight:600}
+.chip.none{background:none;color:var(--muted);font-family:var(--font);padding:0}
+.fit-ok{color:var(--response);font-weight:600;font-size:12.5px}
+.fit-no{color:var(--error);font-weight:600;font-size:12.5px}
+.fit-sub{display:block;font-weight:400;color:var(--muted);font-size:11.5px}
+tr.rownew td{background:#fdf8f4}
+#state .empty{color:var(--muted);font-size:13.5px}
+#viz{margin-top:10px}
+#viz .cap{font-size:12.5px;color:var(--muted);margin-bottom:6px}
+.folds{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.fold{border:1px solid var(--border);border-radius:8px;padding:5px 8px;font-size:12px;line-height:1.4;background:var(--surface)}
+.fold b{display:block;font-size:12px}
+.fold.seen{background:#eaf1f9;border-color:var(--request)}
+.fold.valb{border-style:dashed}
+.fold.leak{background:#fbecea;border:2px solid var(--error);padding:4px 7px}
+.fold small{color:var(--muted);font-size:11.5px}
+.fold.leak small{color:var(--error);font-weight:600}
+
+/* 상세 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35;overflow-wrap:anywhere}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px}
+#detail ul{margin:0;padding-left:18px}
+#detail li{margin-bottom:6px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6}
+#detail pre code{font-family:inherit;font-size:inherit;white-space:pre}
+.tk-c{color:#8b93a5}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:14px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+.note{margin-top:12px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 8px 8px 0;font-size:13.5px}
+
+/* 로그 */
+.below{display:grid;gap:16px;margin-top:16px}
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:26px 250px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.log-line .ft{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.log-line.request .ft{color:var(--request)} .log-line.response .ft{color:var(--response)} .log-line.event .ft{color:var(--event)} .log-line.error .ft{color:var(--error)}
+.log-line.result{grid-template-columns:26px minmax(0,1fr);font-weight:600;border-bottom:0}
+.log-line.result.bad{color:var(--error)}
+@media (max-width:700px){ .log-line{grid-template-columns:26px minmax(0,1fr)} .log-line .ft{grid-column:2} .log-line .tx{grid-column:2} }
+
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+@media (max-width:819px){ .two{grid-template-columns:minmax(0,1fr)} }
+.sum h2{font-size:15px;margin:0 0 4px}
+.sum p{margin:0;font-size:14px}
+.sum p + p{margin-top:6px}
+.refs{margin:0;padding-left:18px;font-size:13.5px}
+.refs li{margin-bottom:3px;overflow-wrap:anywhere}
+@media (prefers-reduced-motion: reduce){ #token{display:none !important} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>scikit-learn <span class="en">— estimator API 내부 구조</span></h1>
+  <p class="lead">모든 알고리즘이 "생성자는 저장만, <code>fit</code> 이 학습, 결과는 <code>_</code> 접미 속성"이라는 하나의 규약을 따르기 때문에, 서로를 모르는 객체들이 Pipeline·GridSearchCV 안에서 조립된다.</p>
+  <p class="ver">scikit-learn 1.10.0 (PyPI 2026-12-09 릴리스) 기준 · 아래 흐름과 값은 1.10.0 소스와 실제 실행 결과로 확인했다. 1.10 부터 <code>LogisticRegression</code> 의 <code>C</code> 는 deprecated 이고 <code>alpha</code>(= 1/C)를 쓴다.</p>
+</header>
+
+<section id="context" class="panel" aria-label="설계 철학">
+  <p class="label">설계 철학 — API 논문(Buitinck et al., 2013)의 5원칙</p>
+  <div class="principles">
+    <div class="pr" data-pr="consistency"><b>Consistency <span class="tag">공식</span></b>기본 객체든 합성 객체든 모두 같은 소수의 메서드(<code>fit</code> · <code>predict</code> · <code>transform</code>)를 같은 방식으로 내놓는다.<span class="where">보이는 곳: 시나리오 2 · 4</span></div>
+    <div class="pr" data-pr="inspection"><b>Inspection <span class="tag">공식</span></b>생성자 인자와 학습으로 얻은 값이 공개 속성으로 그대로 드러난다. 학습된 값은 이름이 <code>_</code> 로 끝난다.<span class="where">보이는 곳: 시나리오 1 · 3 · 5</span></div>
+    <div class="pr" data-pr="nonprolif"><b>Non-proliferation of classes <span class="tag">공식</span></b>클래스로 만드는 것은 학습 알고리즘뿐. 데이터는 NumPy 배열·SciPy 희소 행렬, 하이퍼파라미터는 일반 숫자·문자열이다.<span class="where">보이는 곳: 시나리오 1 · 3</span></div>
+    <div class="pr" data-pr="composition"><b>Composition <span class="tag">공식</span></b>많은 작업은 변환의 연쇄·조합으로 표현된다. 메타 알고리즘은 새로 짜지 않고 기존 블록을 조립해 만든다.<span class="where">보이는 곳: 시나리오 2 · 3 · 5</span></div>
+    <div class="pr" data-pr="defaults"><b>Sensible defaults <span class="tag">공식</span></b>사용자가 정해야 하는 인자에는 라이브러리가 쓸 만한 기본값을 준다. 인자 없이 만들어도 기준선 모델이 된다.<span class="where">보이는 곳: 시나리오 1 · 3</span></div>
+  </div>
+  <p class="conv"><span class="tag">공식</span> 원칙을 떠받치는 규약(논문 · 개발자 가이드): 생성자는 실제 데이터를 보지 않고 인자를 속성에 붙이기만 한다 — <code>__init__</code> 에는 로직도 입력 검증도 두지 않는다. 추정기를 복사하면(<code>clone</code>) 생성자 인자만 옮겨진 미학습 객체가 나온다.</p>
+  <p class="conv"><span class="tag interp">해석</span> 이 규약이 있어서 메타 추정기는 상대가 무슨 알고리즘인지 몰라도 <code>get_params</code> 로 읽고, <code>clone</code> 으로 복제하고, <code>set_params</code> 로 바꿔 다시 <code>fit</code> 할 수 있다. 아래 다이어그램의 맨 아래 띠(공통 기반)가 모든 시나리오에 등장하는 이유다.</p>
+</section>
+
+<section class="controls" aria-label="컨트롤">
+  <div class="crow">
+    <span class="ctl-label">시나리오</span>
+    <div id="scenario" class="seg">
+      <button type="button" data-scenario="clone">1 생성 → clone → fit</button>
+      <button type="button" data-scenario="pipeline">2 Pipeline</button>
+      <button type="button" data-scenario="grid">3 GridSearchCV</button>
+      <button type="button" data-scenario="duck">4 duck typing</button>
+      <button type="button" data-scenario="fail">5 실패 두 가지</button>
+    </div>
+    <span class="ctl-label">Pipeline 단계 (시나리오 2)</span>
+    <div id="phase" class="seg">
+      <button type="button" data-toggle="phase" data-value="fit">fit</button>
+      <button type="button" data-toggle="phase" data-value="predict">predict</button>
+    </div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"><pre></pre></div>
+    <div id="scenario-principle" class="panel"></div>
+  </div>
+  <div class="crow">
+    <button type="button" id="btn-order" class="btn primary">실행</button>
+    <button type="button" id="btn-step" class="btn">다음 단계</button>
+    <button type="button" id="btn-reset" class="btn">리셋</button>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="ctl-label">속도</span>
+    <div id="speed" class="seg">
+      <button type="button" data-speed="slow">느리게</button>
+      <button type="button" data-speed="normal">보통</button>
+      <button type="button" data-speed="fast">빠르게</button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <label class="check" id="fail-wrap"><input type="checkbox" id="chk-fail"> <span id="fail-label">실패 변형</span></label>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" class="panel" aria-label="다이어그램">
+      <div class="bands">
+        <div class="band">
+          <div class="band-label">사용자 쪽<span>코드와 데이터</span></div>
+          <div class="band-grid">
+            <button type="button" class="node" data-node="user" data-row="1"><span class="nm">사용자 스크립트</span><span class="sb">생성 → fit → predict</span></button>
+            <button type="button" class="node" data-node="duck" data-row="1"><span class="nm">MajorityClassifier</span><span class="sb">직접 만든 클래스 · 상속 없음</span></button>
+            <button type="button" class="node val" data-node="data" data-row="1"><span class="nm">X, y</span><span class="sb">ndarray · DataFrame — 전용 클래스 없음</span></button>
+          </div>
+        </div>
+        <div class="band">
+          <div class="band-label">메타 추정기<span>남을 감싸고 자신도 추정기</span></div>
+          <div class="band-grid">
+            <button type="button" class="node" data-node="grid" data-row="2"><span class="nm">GridSearchCV</span><span class="sb">후보 × fold 만큼 복제·학습</span></button>
+            <button type="button" class="node" data-node="pipe" data-row="2"><span class="nm">Pipeline</span><span class="sb">steps 를 순서대로 호출</span></button>
+            <button type="button" class="node" data-node="ct" data-row="2"><span class="nm">ColumnTransformer</span><span class="sb">열별로 나눠 변환 후 hstack</span></button>
+          </div>
+        </div>
+        <div class="band">
+          <div class="band-label">추정기<span>알고리즘 = 클래스</span></div>
+          <div class="band-grid">
+            <button type="button" class="node" data-node="lr" data-row="3"><span class="nm">LogisticRegression</span><span class="sb">predictor · coef_</span></button>
+            <button type="button" class="node" data-node="scaler" data-row="3"><span class="nm">StandardScaler</span><span class="sb">transformer · mean_, scale_</span></button>
+            <button type="button" class="node" data-node="ohe" data-row="3"><span class="nm">OneHotEncoder</span><span class="sb">transformer · categories_</span></button>
+          </div>
+        </div>
+        <div class="band">
+          <div class="band-label">공통 기반<span>sklearn.base · utils</span></div>
+          <div class="band-grid">
+            <button type="button" class="node" data-node="params" data-row="4"><span class="nm">get_params / set_params</span><span class="sb">BaseEstimator · __init__ 시그니처</span></button>
+            <button type="button" class="node" data-node="clone" data-row="4"><span class="nm">clone()</span><span class="sb">생성자 인자만 복사</span></button>
+            <button type="button" class="node" data-node="validate" data-row="4"><span class="nm">_validate_params</span><span class="sb">값 검증은 fit 직전에</span></button>
+            <button type="button" class="node" data-node="fitted" data-row="5"><span class="nm">check_is_fitted</span><span class="sb">`_` 접미 속성이 있나</span></button>
+            <button type="button" class="node" data-node="tags" data-row="5"><span class="nm">get_tags</span><span class="sb">__sklearn_tags__() 호출</span></button>
+            <div class="legend" aria-label="범례">
+              <div><span class="sw" style="background:var(--request)"></span>요청 (호출)</div>
+              <div><span class="sw" style="background:var(--response)"></span>응답 (반환)</div>
+              <div><span class="sw" style="background:var(--error)"></span>실패 · 누수</div>
+              <div><span class="sw" style="background:var(--event)"></span>반복 (병렬 가능)</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <svg id="wires" aria-hidden="true"></svg>
+      <div id="token" aria-hidden="true"></div>
+    </section>
+
+    <section id="state" class="panel" aria-label="내부 상태">
+      <div class="head"><p class="label">내부 상태 — <code>__init__</code> 인자 vs <code>_</code> 접미 속성</p></div>
+      <p id="state-note"></p>
+      <div id="state-body"></div>
+      <div id="viz" hidden></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-live="polite"></aside>
+</div>
+
+<div class="below">
+  <section class="panel" aria-label="단계별 로그">
+    <p class="label">단계별 로그</p>
+    <div id="log"></div>
+  </section>
+
+  <div class="two">
+    <section class="panel sum">
+      <p class="label">장점</p>
+      <h2>어떤 추정기든 어떤 메타 추정기에 그대로 꽂힌다</h2>
+      <p>GridSearchCV 는 LogisticRegression 도, 그것을 감싼 Pipeline 도, 직접 만든 클래스도 구분하지 않는다. <code>get_params</code> 로 읽고 <code>clone</code> 으로 복제해 <code>fit</code> 을 부를 뿐이다. 알고리즘을 하나 추가해도 교차 검증·탐색·전처리 조립 코드를 다시 쓸 필요가 없다.</p>
+    </section>
+    <section class="panel sum">
+      <p class="label">이 철학의 대가</p>
+      <h2>오류는 늦게 드러나고, 규약 밖의 것은 조용히 샌다</h2>
+      <p>생성자가 아무것도 검증하지 않으므로 잘못된 값(<code>alpha=-5</code>)은 <code>fit</code> 시점에야 터지고(시나리오 1 실패 변형), 오타 난 중첩 키도 <code>set_params</code> 를 부를 때에야 ValueError 가 난다. 객체 사이로는 일반 배열만 흐르고 "어느 행으로 학습했는가"는 어디에도 기록되지 않아, Pipeline 밖에서 한 전처리의 누수를 라이브러리가 막아 줄 방법이 없다(시나리오 5).</p>
+      <p>학습 과정 자체는 <code>fit</code> 한 번에 감춰져 있어서, 배치 단위로 끼어들거나 루프를 바꾸는 일은 이 API 의 범위 밖이다.</p>
+    </section>
+  </div>
+
+  <section class="panel sum">
+    <p class="label">철학이 다른 라이브러리</p>
+    <p><b>PyTorch <code>nn.Module</code></b> — scikit-learn 은 학습 루프를 <code>fit</code> 안에 넣고 사용자는 하이퍼파라미터만 고른다. PyTorch 는 모듈이 <code>forward</code> 만 정의하고 루프(순전파 → loss → backward → optimizer step)는 사용자가 직접 쓴다. 자유도는 PyTorch 가, 조립 가능성과 한 줄 교차 검증은 scikit-learn 이 가져간다. <a href="oss-06-pytorch-nn-module.html" target="_blank">oss-06-pytorch-nn-module.html</a></p>
+    <p><b>XGBoost</b> — 네이티브 API 는 전용 데이터 클래스 <code>DMatrix</code> 와 파라미터 dict 를 <code>xgb.train</code> 에 넘기는 방식으로, "데이터는 그냥 배열"이라는 원칙과 반대편에 있다(성능을 위해 데이터를 미리 자기 형식으로 바꾼다). 같은 라이브러리가 scikit-learn 규약을 따르는 래퍼도 따로 제공한다. <a href="oss-10-xgboost.html" target="_blank">oss-10-xgboost.html</a></p>
+    <p><b>Optuna</b> — GridSearchCV 는 탐색 공간을 dict 로 먼저 선언하고 돌린다(define-and-run). Optuna 는 objective 함수가 실행되는 도중에 탐색 공간이 정해진다(define-by-run). <a href="oss-13-optuna.html" target="_blank">oss-13-optuna.html</a></p>
+  </section>
+
+  <section class="panel">
+    <p class="label">참고 출처 (확인한 것)</p>
+    <ul class="refs">
+      <li><a href="https://arxiv.org/abs/1309.0238" target="_blank" rel="noopener">Buitinck et al. (2013), API design for machine learning software: experiences from the scikit-learn project</a> — 5원칙, "생성자는 데이터를 보지 않는다", 인터페이스로 정의(상속 아님)</li>
+      <li><a href="https://scikit-learn.org/stable/developers/develop.html" target="_blank" rel="noopener">Developing scikit-learn estimators (1.10.0 문서)</a> — <code>__init__</code> 규칙, <code>_</code> 접미 속성, clone, duck typing, check_is_fitted</li>
+      <li><a href="https://github.com/scikit-learn/scikit-learn/blob/1.10.0/sklearn/base.py" target="_blank" rel="noopener">sklearn/base.py @1.10.0</a> — clone, get_params/set_params, _fit_context</li>
+      <li><a href="https://github.com/scikit-learn/scikit-learn/blob/1.10.0/sklearn/pipeline.py" target="_blank" rel="noopener">sklearn/pipeline.py @1.10.0</a> — _validate_steps, _fit, predict, __sklearn_is_fitted__</li>
+      <li><a href="https://github.com/scikit-learn/scikit-learn/blob/1.10.0/sklearn/model_selection/_search.py" target="_blank" rel="noopener">sklearn/model_selection/_search.py @1.10.0</a> — BaseSearchCV.fit 의 clone · refit</li>
+      <li><a href="https://github.com/scikit-learn/scikit-learn/blob/1.10.0/sklearn/utils/validation.py" target="_blank" rel="noopener">sklearn/utils/validation.py @1.10.0</a> — check_is_fitted, _is_fitted (get_tags 는 utils/_tags.py)</li>
+      <li><a href="https://scikit-learn.org/stable/common_pitfalls.html" target="_blank" rel="noopener">Common pitfalls and recommended practices</a> — 전처리 데이터 누수와 Pipeline</li>
+      <li><a href="https://scikit-learn.org/stable/whats_new/v1.10.html" target="_blank" rel="noopener">Release notes 1.10</a> — LogisticRegression 의 C → alpha (alpha = 1/C)</li>
+    </ul>
+  </section>
+</div>
+
+<script>
+(function(){
+'use strict';
+function $(s){ return document.querySelector(s); }
+function $$(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); }
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+/* `코드` → <code>, 나머지는 이스케이프 */
+function rich(s){ return esc(s).replace(/`([^`]+)`/g,'<code>$1</code>'); }
+function hl(src){ return src.split('\n').map(function(l){ var i=l.indexOf('#'); return i<0?esc(l):esc(l.slice(0,i))+'<span class="tk-c">'+esc(l.slice(i))+'</span>'; }).join('\n'); }
+
+/* ───────── 박스 설명 ───────── */
+var NODES = {
+  user:{ name:'사용자 스크립트', kind:'사용자 쪽', short:'user',
+    role:'추정기를 만들고 `fit` 과 `predict` 를 부르는 쪽이다. 학습 루프를 쓰지 않고, 하이퍼파라미터를 생성자 인자로 고르기만 한다. 객체를 만든 시점에는 어떤 계산도 일어나지 않았다는 점이 뒤의 모든 구조의 출발점이다.',
+    code:['from sklearn.base import clone','from sklearn.linear_model import LogisticRegression','','est = LogisticRegression(alpha=0.1)   # 저장만, 데이터 없음','new = clone(est).set_params(alpha=1.0)','new.fit(X, y)                        # 학습은 여기서만','new.coef_                            # 결과는 `_` 접미 속성'],
+    knows:'어떤 알고리즘을 어떤 인자로 쓸지, 그리고 fit / predict 라는 공통 메서드 이름.',
+    unknown:'fit 안의 최적화 절차. 반복·수렴 판단은 추정기 내부에 있다.' },
+  duck:{ name:'MajorityClassifier (직접 만든 클래스)', kind:'사용자 쪽 · scikit-learn 클래스를 상속하지 않음', short:'MajorityClassifier',
+    role:'가장 흔한 클래스를 외워 두는 장난감 분류기다. scikit-learn 은 `isinstance` 가 아니라 "그 메서드가 있는가"로 추정기를 판단하므로 상속 없이도 Pipeline 의 마지막 단계가 된다. 다만 1.10.0 에서는 `fit` / `predict` 만으로는 `Pipeline.fit` 까지만 되고, `Pipeline.predict` 는 `__sklearn_tags__` 를, GridSearchCV 로 이 클래스의 인자를 탐색하려면 `get_params` / `set_params` 와 `score`(또는 `scoring=` 지정)를 더 요구한다(실행으로 확인).',
+    code:['class MajorityClassifier:              # 상속 없음','    def fit(self, X, y):','        self.majority_ = np.bincount(y).argmax()','        return self                    # 규약: self 를 돌려준다','    def predict(self, X):','        return np.full(len(X), self.majority_)','    def __sklearn_tags__(self):        # 1.10: predict 경로에 필요','        return Tags(estimator_type=None,','                    target_tags=TargetTags(required=True))'],
+    knows:'자기 학습 결과(`majority_`)와 규약상 맡은 메서드.',
+    unknown:'자기가 Pipeline 안에 있는지, 앞 단계에서 스케일링이 있었는지.' },
+  data:{ name:'X, y — 데이터', kind:'사용자 쪽 · 값(클래스가 아님)', short:'X, y',
+    role:'scikit-learn 에는 Dataset 같은 전용 데이터 클래스가 없다. 추정기 사이를 오가는 것은 NumPy 배열·SciPy 희소 행렬(그리고 pandas DataFrame 같은 배열 유사 객체)뿐이다. 그래서 어떤 단계의 출력이든 다음 단계의 입력이 될 수 있지만, "이 행이 검증용이었다" 같은 정보는 배열에 실리지 않는다.',
+    code:['import numpy as np','X = np.random.randn(100, 3)        # 그냥 ndarray','y = (X[:, 0] > 0).astype(int)','','# fit 안에서 일어나는 일 (단순화)','X, y = validate_data(self, X, y)   # 배열로 변환·검사','# validate_data 가 n_features_in_ 도 기록한다'],
+    knows:'shape 과 dtype, 값.',
+    unknown:'자신이 train 인지 validation 인지, 이미 어떤 변환을 거쳤는지.' },
+  grid:{ name:'GridSearchCV', kind:'메타 추정기', short:'GridSearchCV',
+    role:'추정기 하나와 인자 격자를 받아 "후보 × fold" 만큼 복제본을 학습·채점하고, 가장 좋은 인자로 전체 데이터에 다시 학습(refit)한다. 자신도 `fit` / `predict` 를 가진 추정기라서 다른 메타 추정기 안에 또 들어갈 수 있다. 받은 원본 추정기는 한 번도 학습시키지 않는다 — 항상 `clone` 한 사본만 쓴다.',
+    code:['# BaseSearchCV.fit 단순화 (model_selection/_search.py)','base = clone(self.estimator)','for params in ParameterGrid(self.param_grid):','    for train, test in cv.split(X, y):','        _fit_and_score(clone(base), X, y, train=train,','                       test=test, parameters=params)','self.best_params_ = results["params"][self.best_index_]','self.best_estimator_ = clone(base).set_params(**self.best_params_)','self.best_estimator_.fit(X, y)     # refit=True 일 때'],
+    knows:'감싼 객체가 get_params / set_params / fit 을 가진다는 것, 인자 이름(문자열)과 후보 값.',
+    unknown:'감싼 객체가 선형 모델인지 Pipeline 인지, 인자의 의미.' },
+  pipe:{ name:'Pipeline', kind:'메타 추정기', short:'Pipeline',
+    role:'(이름, 추정기) 목록을 순서대로 호출한다. 중간 단계는 `fit_transform`, 마지막 단계는 `fit` 만 부르고, 예측 때는 중간 단계의 `transform` 을 거쳐 마지막 단계의 `predict` 를 부른다. Pipeline 자신은 `_` 접미 속성을 만들지 않고, "학습됐는가"는 마지막 단계에 물어본다(`__sklearn_is_fitted__`).',
+    code:['# Pipeline.fit / predict 단순화 (pipeline.py)','def fit(self, X, y):','    for name, t in self.steps[:-1]:','        X = t.fit_transform(X, y)    # 중간 단계: 학습 + 변환','    self.steps[-1][1].fit(X, y)      # 마지막 단계: 학습만','    return self','def predict(self, X):','    check_is_fitted(self)','    for name, t in self.steps[:-1]: X = t.transform(X)','    return self.steps[-1][1].predict(X)'],
+    knows:'단계의 순서와 이름, 각 단계가 fit / transform / predict 중 무엇을 가졌는지(hasattr).',
+    unknown:'각 단계가 무슨 계산을 하는지. 단계의 클래스도 확인하지 않는다.' },
+  ct:{ name:'ColumnTransformer', kind:'메타 추정기 (transformer)', short:'ColumnTransformer',
+    role:'열 묶음마다 다른 transformer 를 적용하고 결과를 가로로 이어 붙인다. Pipeline 입장에서는 `fit_transform` / `transform` 을 가진 한 단계일 뿐이어서, 안에서 분기가 일어나는지 알지 못한다. 넘겨받은 transformer 를 `clone` 해서 학습시키고 학습된 사본을 `transformers_` 에 둔다(원본은 미학습 그대로).',
+    code:['# ColumnTransformer.fit_transform 단순화','Xs, fitted = [], []','for name, trans, cols in self.transformers:','    t = clone(trans)               # 원본은 건드리지 않는다','    Xs.append(t.fit_transform(X[cols], y))','    fitted.append((name, t, cols))','self.transformers_ = fitted        # 학습된 사본들','return self._hstack(Xs)            # 열 방향으로 다시 붙임'],
+    knows:'어느 열을 어느 transformer 에 보낼지.',
+    unknown:'자기 뒤에 어떤 모델이 오는지.' },
+  lr:{ name:'LogisticRegression', kind:'추정기 (predictor)', short:'LogisticRegression',
+    role:'알고리즘 하나가 클래스 하나다. `__init__` 은 받은 값을 같은 이름의 속성에 대입만 하고, 값이 올바른지조차 보지 않는다. 검증·데이터 확인·최적화는 모두 `fit` 에서 일어나고 결과는 `coef_`, `intercept_`, `classes_` 처럼 `_` 로 끝나는 속성에 남는다. 1.10.0 의 인자 13개는 모두 기본값이 있다.',
+    code:['# LogisticRegression 단순화 (linear_model/_logistic.py)','def __init__(self, *, alpha=1.0, C="deprecated", ...):','    self.alpha = alpha             # 대입뿐. 검증·데이터 없음','    self.C = C','@_fit_context(prefer_skip_nested_validation=True)  # 검증은 여기','def fit(self, X, y, sample_weight=None):','    X, y = validate_data(self, X, y, ...)','    ...                            # solver 가 최적화','    self.coef_, self.intercept_ = ...','    return self'],
+    knows:'자기 하이퍼파라미터와, fit 이후의 계수.',
+    unknown:'자기가 복제본인지, 몇 번째 fold 인지, 앞에서 어떤 전처리가 있었는지.' },
+  scaler:{ name:'StandardScaler', kind:'추정기 (transformer)', short:'StandardScaler',
+    role:'열마다 평균과 표준편차를 `fit` 에서 계산해 `mean_`, `scale_` 에 저장하고, `transform` 은 저장된 값으로만 변환한다. 그래서 "어느 행으로 fit 했는가"가 곧 누수 여부를 결정한다. 지도 학습 단계와 섞일 수 있도록 `fit(X, y=None)` 처럼 `y` 자리를 받아 둔다.',
+    code:['# StandardScaler 단순화','def fit(self, X, y=None):          # y 는 받기만 하고 무시','    self.mean_ = X.mean(axis=0)','    self.scale_ = X.std(axis=0)','    return self','def transform(self, X):','    check_is_fitted(self)','    return (X - self.mean_) / self.scale_   # fit 때 값 그대로'],
+    knows:'fit 때 본 행들의 평균·표준편차.',
+    unknown:'그 행들 중에 나중에 검증용으로 쓰일 행이 섞여 있었는지.' },
+  ohe:{ name:'OneHotEncoder', kind:'추정기 (transformer)', short:'OneHotEncoder',
+    role:'범주형 열의 고유 값을 `fit` 에서 찾아 `categories_` 에 저장하고, `transform` 에서 그 목록 기준으로 0/1 열을 만든다. StandardScaler 와 계산은 전혀 다르지만 메서드 모양이 같아서 ColumnTransformer 가 둘을 똑같이 다룬다.',
+    code:['enc = OneHotEncoder(handle_unknown="ignore")','enc.fit(df[["city"]])','enc.categories_      # [array([\'A\', \'B\', \'C\'], dtype=object)]','enc.transform(df[["city"]]).shape     # (6, 3) 희소 행렬','# 학습 때 없던 값 "D" → 모두 0 인 행 (ignore 일 때)','enc.transform(pd.DataFrame({"city": ["D"]})).toarray()'],
+    knows:'fit 때 본 범주 목록.',
+    unknown:'옆 갈래(num)에서 무슨 변환이 일어나는지.' },
+  params:{ name:'get_params / set_params', kind:'공통 기반 · BaseEstimator', short:'get/set_params',
+    role:'`get_params` 는 `__init__` 의 시그니처에서 인자 이름을 읽어 같은 이름의 속성 값을 dict 로 돌려준다. 그래서 "생성자 인자 = 같은 이름의 속성"이라는 규약이 깨지면 동작하지 않는다. `set_params` 는 `단계이름__인자` 형태의 키를 `__` 에서 잘라 안쪽 객체의 `set_params` 로 넘긴다. Pipeline 은 이 둘을 재정의해 단계 이름을 키로 내놓는다.',
+    code:['# BaseEstimator 단순화 (base.py)','def get_params(self, deep=True):','    names = inspect.signature(self.__init__).parameters','    return {n: getattr(self, n) for n in names}  # + 중첩 "a__b"','def set_params(self, **params):','    for key, value in params.items():','        key, delim, sub = key.partition("__")','        if delim: getattr(self, key).set_params(**{sub: value})','        else:     setattr(self, key, value)','    return self'],
+    knows:'생성자 시그니처에 적힌 인자 이름.',
+    unknown:'값이 올바른지(검증하지 않음), 학습된 속성.' },
+  clone:{ name:'clone()', kind:'공통 기반 · sklearn.base', short:'clone',
+    role:'추정기의 클래스와 `get_params(deep=False)` 결과만으로 생성자를 다시 불러 새 객체를 만든다. 학습된 `_` 속성은 따라오지 않으므로 결과는 항상 미학습이다. 생성자가 받은 값을 바꿔 저장했다면 복제 직후의 검사(`param1 is not param2`)에서 RuntimeError 가 난다 — "생성자는 저장만"을 코드로 강제하는 지점이다.',
+    code:['# clone 단순화 (base.py: _clone_parametrized)','def clone(estimator):','    klass = estimator.__class__','    params = estimator.get_params(deep=False)','    for name, p in params.items():','        params[name] = clone(p, safe=False)  # 중첩 추정기도 복제','    new = klass(**params)                    # 생성자만 다시 호출','    # 생성자가 값을 바꿨으면 RuntimeError','    return new                               # `_` 속성은 없다'],
+    knows:'get_params 가 돌려주는 것.',
+    unknown:'추정기가 무슨 알고리즘인지, 학습된 상태.' },
+  validate:{ name:'_validate_params (_fit_context)', kind:'공통 기반 · sklearn.base', short:'_validate_params',
+    role:'하이퍼파라미터 값 검증은 생성자가 아니라 `fit` 을 감싼 `_fit_context` 데코레이터에서 일어난다. 개발자 가이드가 밝힌 이유: 생성자에서 검증하면 `set_params` 에서도 똑같이 검증해야 하고, GridSearchCV 는 `set_params` 로 값을 바꾼다. 검증을 fit 한 곳에 두면 어떤 경로로 값이 들어왔든 한 번만 확인하면 된다.',
+    code:['# _fit_context 데코레이터 단순화 (base.py)','def wrapper(estimator, *args, **kwargs):','    if not get_config()["skip_parameter_validation"]:','        estimator._validate_params()    # fit 직전에만 검증','    return fit_method(estimator, *args, **kwargs)','','LogisticRegression(alpha=-5)            # 통과','LogisticRegression(alpha=-5).fit(X, y)  # InvalidParameterError'],
+    knows:'클래스에 선언된 인자별 허용 범위.',
+    unknown:'데이터. 인자 값만 본다.' },
+  fitted:{ name:'check_is_fitted', kind:'공통 기반 · sklearn.utils.validation', short:'check_is_fitted',
+    role:'"학습됐는가"를 따로 적어 두는 플래그는 없다. 기본 동작은 객체의 속성 중 이름이 `_` 로 끝나는 것이 하나라도 있는지 보는 것이다(이름 규약이 곧 상태). 객체가 `__sklearn_is_fitted__` 를 구현했으면 그 결과를 쓴다 — Pipeline 은 이것으로 마지막 단계에 위임한다.',
+    code:['# check_is_fitted 단순화 (utils/validation.py)','def check_is_fitted(estimator):','    tags = get_tags(estimator)','    if not tags.requires_fit:','        return','    if hasattr(estimator, "__sklearn_is_fitted__"):','        ok = estimator.__sklearn_is_fitted__()   # Pipeline 은 이쪽','    else:                                        # 이름 규칙만 본다','        ok = any(v.endswith("_") for v in vars(estimator))','    if not ok: raise NotFittedError(...)'],
+    knows:'속성 이름의 끝 글자.',
+    unknown:'그 속성 값이 올바른 학습 결과인지.' },
+  tags:{ name:'get_tags', kind:'공통 기반 · sklearn.utils (1.6 에서 추가)', short:'get_tags',
+    role:'추정기의 성질(분류기인가, y 가 필요한가, fit 이 필요한가)을 `__sklearn_tags__()` 메서드에 물어본다. 클래스를 검사하지 않고 메서드를 그냥 호출하므로 duck typing 이지만, 메서드가 없으면 "BaseEstimator 를 상속하라"는 AttributeError 를 낸다. 현재 버전에서 상속 없는 클래스가 넘어야 하는 문턱이 여기다.',
+    code:['# get_tags 단순화 (utils/_tags.py)','def get_tags(estimator):','    try:','        return estimator.__sklearn_tags__()   # isinstance 검사 없음','    except AttributeError:','        raise AttributeError("... Make sure to inherit "','                             "from `BaseEstimator` ...")'],
+    knows:'`__sklearn_tags__` 라는 메서드 이름.',
+    unknown:'추정기의 클래스 계층.' }
+};
+
+/* ───────── 원칙 ───────── */
+var PR = { consistency:'Consistency', inspection:'Inspection', nonprolif:'Non-proliferation of classes', composition:'Composition', defaults:'Sensible defaults' };
+
+var LR_DEF = '나머지 12개는 기본값';
+var FOLDS_TRAIN = { cap:'', blocks:[] };
+function folds(cap, seen, leak){ /* seen: scaler.fit 이 본 fold 번호 목록, fold 1 이 검증용 */
+  return { cap:cap, blocks:[1,2,3,4,5].map(function(k){ return { k:k, val:k===1, seen:seen.indexOf(k)>=0, leak:!!leak && k===1 }; }) };
+}
+
+/* ───────── 시나리오 ───────── */
+/* step: [from, to, kind, text, {st:{row:{n,s,p,a,f}}, note, viz}] */
+var SCEN = {
+  clone:{
+    failLabel:'잘못된 값 (alpha=-5)',
+    principles:function(fail){ return fail ? [
+        ['inspection','잘못된 값도 그대로 저장되어 `get_params()` 로 읽힌다.'],
+        ['nonprolif','하이퍼파라미터는 일반 숫자라서 생성 시점에 막을 타입이 없다.']
+      ] : [
+        ['inspection','인자는 `est.alpha`, 학습 결과는 `new.coef_` — 둘 다 공개 속성.'],
+        ['nonprolif','인자가 일반 값이라 `get_params` → 생성자 재호출만으로 복제된다.'],
+        ['defaults','인자 13개 중 1개만 줬고 나머지는 기본값으로 채워졌다.']
+      ]; },
+    extra:function(fail){ return fail ? '생성자가 조용히 통과시키는 것이 버그가 아니라 설계다: 검증은 fit 한 곳에서만 한다.' : '핵심: 생성자는 저장만 하고 데이터를 보지 않는다. 그래서 clone 이 가능하다.'; },
+    code:function(fail){ return fail ?
+      'est = LogisticRegression(alpha=-5)   # 에러 없음 — 저장만 한다\nest.get_params()["alpha"]            # -5\nest.fit(X, y)                        # 여기서 InvalidParameterError' :
+      'est = LogisticRegression(alpha=0.1)        # 저장만. 1.10: C 대신 alpha(=1/C)\nnew = clone(est).set_params(alpha=1.0)     # 미학습 복제본의 값만 교체\nnew.fit(X, y).coef_                        # 처음으로 데이터를 본다'; },
+    steps:function(fail){
+      if(fail) return [
+        ['user','lr','request','`LogisticRegression(alpha=-5)` — `__init__` 은 `self.alpha = alpha` 대입만 한다. 음수여도 통과.',{st:{est:{n:'est',s:'LogisticRegression',p:['alpha=-5',LR_DEF],a:[]}},note:'생성자는 값을 검사하지 않았다. 객체에는 -5 가 그대로 들어 있다.'}],
+        ['lr','user','response','미학습 객체 `est` 반환. 예외 없음.',{}],
+        ['user','params','request','`est.get_params()["alpha"]` — 시그니처의 이름으로 `getattr` 한 값.',{}],
+        ['params','user','response','`-5` 그대로 읽힌다 (Inspection).',{}],
+        ['user','lr','request','`est.fit(X, y)` — 이제야 학습을 시도한다.',{}],
+        ['lr','validate','request','`_fit_context` 가 fit 본문보다 먼저 `est._validate_params()` 를 부른다.',{}],
+        ['validate','lr','error','InvalidParameterError: The \'alpha\' parameter of LogisticRegression must be a float in the range [0.0, inf). Got -5 instead.',{note:'검증은 fit 직전에야 일어났다. `_` 속성은 하나도 만들어지지 않았다.'}],
+        ['lr','user','error','예외가 사용자에게 전달된다. 데이터는 아직 한 번도 읽지 않았다.',{}]
+      ];
+      return [
+        ['user','lr','request','`LogisticRegression(alpha=0.1)` — `__init__` 은 `self.alpha = alpha` 같은 대입만 한다. 데이터도 검증도 없다.',{st:{est:{n:'est',s:'LogisticRegression',p:['alpha=0.1',LR_DEF],a:[]}},note:'est 가 생겼다. 생성자 인자만 있고 `_` 속성은 없다.'}],
+        ['lr','user','response','미학습 객체 `est` 반환. 13개 인자 중 12개는 기본값으로 채워졌다 (Sensible defaults).',{}],
+        ['user','clone','request','`clone(est)` — 학습 전 사본을 달라.',{}],
+        ['clone','params','request','`est.get_params(deep=False)` — `__init__` 시그니처에서 인자 이름을 읽는다.',{}],
+        ['params','clone','response','`{"alpha": 0.1, "tol": 0.0001, ...}` 13개. 전부 일반 값(숫자·문자열·None)이다.',{}],
+        ['clone','lr','request','`klass(**params)` — 생성자를 다시 호출해 새 객체를 만든다. 생성자가 값을 바꾸지 않았는지 `is` 로 확인.',{st:{nw:{n:'new',s:'clone(est) 의 결과',p:['alpha=0.1',LR_DEF],a:[]}},note:'new 는 est 와 다른 객체다. 복사된 것은 생성자 인자뿐.'}],
+        ['clone','user','response','새 객체 반환. 미학습 상태다.',{}],
+        ['user','params','request','`new.set_params(alpha=1.0)` — `setattr(new, "alpha", 1.0)` 후 `self` 반환. 검증은 여기서도 하지 않는다.',{st:{nw:{p:['alpha=1.0',LR_DEF]}},note:'new 의 alpha 만 바뀌었다. est 는 0.1 그대로.'}],
+        ['user','lr','request','`new.fit(X, y)` — 학습 시작.',{}],
+        ['lr','validate','request','`_fit_context` → `new._validate_params()`: alpha 가 [0, inf) 안인지 지금 처음 확인한다.',{}],
+        ['validate','lr','response','통과.',{}],
+        ['lr','data','request','`validate_data(self, X, y)` — X 가 2차원 수치 배열인지 확인. 생성 이후 처음으로 데이터를 본다.',{}],
+        ['data','lr','response','X (100, 3) float64, y (100,). 이제 solver 가 계수를 최적화한다.',{st:{nw:{a:['coef_ (1, 3)','intercept_','classes_','n_iter_','n_features_in_=3','solver_']}},note:'fit 이 `_` 접미 속성을 만들었다. 이 속성들의 존재가 곧 "학습됨"이다.'}],
+        ['lr','user','response','`fit` 은 `self` 를 돌려주므로 `.coef_` 를 이어서 읽는다 → shape (1, 3).',{}]
+      ];
+    },
+    result:function(fail){ return fail ? '실패: InvalidParameterError — 생성 시점이 아니라 fit 직전에 발생. est 는 alpha=-5 를 가진 미학습 객체로 남았다.' : '완료: new 만 coef_ 를 가진다. est 는 alpha=0.1 인 미학습 객체 그대로 — 생성자가 저장만 하기 때문에 가능한 복제였다.'; }
+  },
+
+  pipeline:{
+    principles:function(fail,phase){ return phase==='predict' ? [
+        ['consistency','모든 중간 단계에 `transform`, 마지막 단계에 `predict` — 메서드 이름만으로 흐른다.'],
+        ['composition','분기(ColumnTransformer)도 Pipeline 에게는 한 단계다.']
+      ] : [
+        ['composition','ColumnTransformer 가 Pipeline 의 한 단계로 들어가고, 그 Pipeline 도 추정기다.'],
+        ['consistency','어느 단계든 `fit_transform(X, y)` / `fit(X, y)` 로 호출된다.'],
+        ['nonprolif','`clf__alpha` — 중첩된 인자도 문자열 키와 숫자 값이면 충분하다.']
+      ]; },
+    extra:function(fail,phase){ return phase==='predict' ? 'predict 동안에는 `_` 속성이 하나도 바뀌지 않는다. fit 때 저장한 값을 읽기만 한다.' : 'Pipeline 은 단계를 제자리에서 학습시키고, ColumnTransformer 는 받은 transformer 를 복제해서 학습시킨다(실행으로 확인).'; },
+    code:function(fail,phase){ return 'pre = ColumnTransformer([("num", StandardScaler(), ["age", "income"]),\n                         ("cat", OneHotEncoder(), ["city"])])\npipe = Pipeline([("pre", pre), ("clf", LogisticRegression())])\npipe.set_params(clf__alpha=1.0)\n' + (phase==='predict' ? 'pipe.fit(df, y).predict(df_new)   # ← 지금은 predict 구간' : 'pipe.fit(df, y)                   # ← 지금은 fit 구간'); },
+    init:function(fail,phase){
+      if(phase!=='predict') return {};
+      return {
+        pipe:{n:'pipe',s:'Pipeline',p:['steps=[pre, clf]','memory=None'],a:[],f:'ok:마지막 단계에 위임'},
+        pre:{n:'pre',s:'ColumnTransformer',p:['transformers=[num, cat]','remainder="drop"'],a:['transformers_','n_features_in_=3','feature_names_in_','output_indices_','sparse_output_']},
+        sc1:{n:'num 복제본',s:'pre.transformers_ 안',p:['with_mean=True','with_std=True'],a:['mean_=[37.0, 59.83]','scale_']},
+        oh1:{n:'cat 복제본',s:'pre.transformers_ 안',p:['handle_unknown="error"'],a:['categories_=[A, B, C]']},
+        clf:{n:'clf',s:'LogisticRegression',p:['alpha=1.0',LR_DEF],a:['coef_ (1, 5)','intercept_','classes_']}
+      };
+    },
+    initNote:function(fail,phase){ return phase==='predict' ? 'fit 이 끝난 상태에서 시작한다. 아래 값은 predict 동안 바뀌지 않는다.' : ''; },
+    steps:function(fail,phase){
+      if(phase==='predict') return [
+        ['user','pipe','request','`pipe.predict(df_new)` — 새 데이터 2행.',{}],
+        ['pipe','fitted','request','`check_is_fitted(self)` → Pipeline 은 `__sklearn_is_fitted__` 로 마지막 단계에 위임한다.',{}],
+        ['fitted','lr','request','`check_is_fitted(clf)` — clf 의 속성 중 `_` 로 끝나는 것이 있는가.',{}],
+        ['lr','fitted','response','`coef_` 등이 있다 → 학습됨.',{}],
+        ['fitted','pipe','response','통과. Pipeline 자신은 `_` 속성이 없어도 된다.',{}],
+        ['pipe','ct','request','중간 단계에는 `transform(X)` 만 부른다. fit 은 부르지 않는다.',{}],
+        ['ct','scaler','request','num 복제본 `.transform(df_new[["age","income"]])` — 저장된 `mean_`, `scale_` 로 계산.',{}],
+        ['scaler','ct','response','(2, 2) 배열.',{}],
+        ['ct','ohe','request','cat 복제본 `.transform(df_new[["city"]])` — 저장된 `categories_` 기준.',{}],
+        ['ohe','ct','response','(2, 3) 희소 행렬.',{}],
+        ['ct','pipe','response','hstack → Xt (2, 5). fit 때와 같은 열 구성이다.',{}],
+        ['pipe','lr','request','마지막 단계 `clf.predict(Xt)`.',{}],
+        ['lr','pipe','response','`y_pred` (2,) ndarray.',{}],
+        ['pipe','user','response','예측 반환. 새 데이터의 평균·범주는 어디에도 반영되지 않았다.',{note:'predict 전 구간에서 상태 패널의 값은 하나도 바뀌지 않았다.'}]
+      ];
+      return [
+        ['user','pipe','request','`Pipeline([("pre", pre), ("clf", LogisticRegression())])` — `self.steps` 에 목록을 저장만 한다.',{st:{
+          pipe:{n:'pipe',s:'Pipeline',p:['steps=[pre, clf]','memory=None'],a:[]},
+          pre:{n:'pre',s:'ColumnTransformer',p:['transformers=[num, cat]','remainder="drop"'],a:[]},
+          sc0:{n:'num 원본',s:'StandardScaler()',p:['with_mean=True','with_std=True'],a:[]},
+          clf:{n:'clf',s:'LogisticRegression',p:['alpha=1.0 (기본값)',LR_DEF],a:[]}
+        },note:'객체 네 개가 중첩되어 있지만 아직 아무도 데이터를 보지 않았다.'}],
+        ['user','pipe','request','`pipe.set_params(clf__alpha=1.0)` — 중첩된 인자를 문자열 키로 지정.',{}],
+        ['pipe','params','request','`get_params(deep=True)` 로 유효한 키를 모으고, `"clf__alpha".partition("__")` → 단계 `clf`, 인자 `alpha`.',{}],
+        ['params','lr','request','`clf.set_params(alpha=1.0)` → `setattr`. Pipeline 은 alpha 의 의미를 모른다.',{st:{clf:{p:['alpha=1.0',LR_DEF]}},note:'clf 의 alpha 가 (명시적으로) 설정됐다. 여전히 `_` 속성은 없다.'}],
+        ['user','pipe','request','`pipe.fit(df, y)` — df 는 6행 3열 DataFrame.',{}],
+        ['pipe','ct','request','`_validate_steps` 후, 마지막을 뺀 단계마다 `fit_transform(X, y)` 를 부른다. 여기서는 `pre` 하나.',{}],
+        ['ct','data','request','열 선택: `["age","income"]` 과 `["city"]` 로 나눈다.',{}],
+        ['data','ct','response','(6, 2) 수치 열, (6, 1) 범주 열.',{}],
+        ['ct','scaler','request','`clone(StandardScaler())` 한 사본에 `fit_transform` — 원본은 학습시키지 않는다.',{st:{sc1:{n:'num 복제본',s:'pre.transformers_ 안',p:['with_mean=True','with_std=True'],a:['mean_=[37.0, 59.83]','scale_']}},note:'학습된 것은 복제본이다. "num 원본" 행은 미학습 그대로.'}],
+        ['scaler','ct','response','(6, 2) 배열.',{}],
+        ['ct','ohe','request','`clone(OneHotEncoder())` 한 사본에 `fit_transform`.',{st:{oh1:{n:'cat 복제본',s:'pre.transformers_ 안',p:['handle_unknown="error"'],a:['categories_=[A, B, C]']}}}],
+        ['ohe','ct','response','(6, 3) 희소 행렬.',{}],
+        ['ct','pipe','response','hstack → Xt (6, 5). 학습된 사본들은 `pre.transformers_` 에 남는다.',{st:{pre:{a:['transformers_','n_features_in_=3','feature_names_in_','output_indices_','sparse_output_']}}}],
+        ['pipe','lr','request','마지막 단계는 `clf.fit(Xt, y)` 만 부른다. clf 는 Xt 가 어디서 왔는지 모른다.',{}],
+        ['lr','pipe','response','`coef_` (1, 5) 저장 후 `self` 반환. Pipeline 은 clf 를 복제하지 않고 제자리에서 학습시켰다.',{st:{clf:{a:['coef_ (1, 5)','intercept_','classes_']}}}],
+        ['pipe','user','response','`self` 반환. Pipeline 자신에게는 `_` 속성이 생기지 않는다 — 학습 여부는 마지막 단계에 묻는다.',{st:{pipe:{f:'ok:마지막 단계에 위임'}},note:'pipe 의 `_` 속성은 여전히 비어 있지만 check_is_fitted 는 통과한다.'}]
+      ];
+    },
+    result:function(fail,phase){ return phase==='predict' ? '완료: y_pred (2,) 반환. transform → transform → predict 만 호출됐고 학습된 속성은 그대로다.' : '완료: Xt (6, 5) 로 clf 가 학습됐다. 분기는 ColumnTransformer 한 단계 안에서 끝났고, Pipeline 은 fit_transform 과 fit 두 메서드만 불렀다.'; }
+  },
+
+  grid:{
+    principles:function(){ return [
+      ['composition','GridSearchCV 는 Pipeline 을 감싸고, 자신도 `fit` / `predict` 를 가진다.'],
+      ['nonprolif','탐색 공간은 `{"clf__alpha": [...]}` — 문자열 키와 숫자 목록인 dict.'],
+      ['defaults','`cv` 를 안 줬다 → 5-fold. `refit=True` 가 기본이라 끝나면 바로 예측할 수 있다.'],
+      ['inspection','결과는 `cv_results_`, `best_params_`, `best_estimator_` 로 남는다.']
+    ]; },
+    extra:function(){ return '시나리오 1의 clone 이 없으면 불가능한 구조다: 원본은 한 번도 학습되지 않고, 복제본 16개가 학습된다.'; },
+    code:function(){ return 'pipe = Pipeline([("scale", StandardScaler()),\n                 ("clf", LogisticRegression())])\ngs = GridSearchCV(pipe, {"clf__alpha": [0.1, 1.0, 10.0]})\ngs.fit(X, y)                     # cv 를 안 줬다 → 5-fold\ngs.best_params_, gs.best_score_'; },
+    steps:function(){ return [
+      ['user','grid','request','`GridSearchCV(pipe, param_grid)` — `estimator`, `param_grid` 를 저장만 한다. `cv=None`, `refit=True` 는 기본값.',{st:{
+        gs:{n:'gs',s:'GridSearchCV',p:['estimator=pipe','param_grid={clf__alpha: [0.1, 1.0, 10.0]}','cv=None','refit=True'],a:[]},
+        pipe:{n:'pipe (원본)',s:'Pipeline',p:['steps=[scale, clf]','clf__alpha=1.0'],a:[]}
+      },note:'메타 추정기도 생성자에서는 저장만 한다.'}],
+      ['user','grid','request','`gs.fit(X, y)` — X 는 (100, 3).',{}],
+      ['grid','data','request','`check_cv(None, y, classifier=…)` → 5-fold(분류면 StratifiedKFold). 행 인덱스만 나눈다.',{viz:folds('fold 분할 (5개 중 첫 번째 조합): 1번 묶음이 검증용',[],false)}],
+      ['data','grid','response','(train 인덱스, test 인덱스) 5쌍. 후보 3개 × 5 fold = 15번 학습할 계획.',{}],
+      ['grid','clone','request','`base_estimator = clone(self.estimator)` — 사용자가 준 원본을 건드리지 않기 위해.',{}],
+      ['clone','params','request','`pipe.get_params(deep=False)` → `steps` 목록. 목록 안의 추정기도 재귀적으로 clone.',{}],
+      ['params','clone','response','`{"steps": [...], "memory": None, ...}`.',{}],
+      ['clone','pipe','request','`Pipeline(**params)` — 새 미학습 Pipeline. 안의 scale, clf 도 새 객체.',{}],
+      ['clone','grid','response','후보·fold 조합마다 `clone(base_estimator)` 를 하나씩 만든다 (총 15개).',{st:{c1:{n:'복제본 #1',s:'후보 1 · fold 1',p:['steps=[scale, clf]','clf__alpha=1.0'],a:[]}},note:'복제본 #1 이 생겼다. 원본 pipe 와는 다른 객체다.'}],
+      ['grid','params','request','`_fit_and_score`: `복제본.set_params(clf__alpha=0.1)`.',{}],
+      ['params','lr','request','복제본 안의 clf 에 `setattr("alpha", 0.1)`. 값이 일반 숫자라서 가능한 일.',{st:{c1:{p:['steps=[scale, clf]','clf__alpha=0.1']}}}],
+      ['grid','pipe','request','`복제본.fit(X_train, y_train)` — train 인덱스의 80행만 넘긴다.',{}],
+      ['pipe','scaler','request','`scale.fit_transform(X_train)` — train 행만으로 `mean_` 계산. 검증 행은 보지 않았다.',{viz:folds('복제본 #1 의 scaler 가 mean_ 계산에 쓴 행',[2,3,4,5],false),st:{c1:{a:['scale.mean_ (train 80행)']}},note:'전처리가 Pipeline 안에 있어서 fold 마다 train 행만으로 다시 학습된다.'}],
+      ['scaler','pipe','response','Xt_train.',{}],
+      ['pipe','lr','request','`clf.fit(Xt_train, y_train)`.',{st:{c1:{a:['scale.mean_ (train 80행)','clf.coef_']}}}],
+      ['pipe','grid','response','`scorer(복제본, X_test, y_test)` 로 점수를 기록하고 복제본은 버린다.',{}],
+      ['grid','pipe','event','나머지 14개 조합도 같은 경로. 서로 독립된 복제본이라 `n_jobs` 로 병렬 실행할 수 있다.',{st:{gs:{a:['cv_results_ (dict)','n_splits_=5','scorer_']},c1:{n:'복제본 #1…#15',s:'채점 후 폐기'}},note:'cv_results_["mean_test_score"] = [0.92, 0.92, 0.94] (예시 데이터 실행값).'}],
+      ['grid','clone','request','refit: `best_estimator_ = clone(base_estimator).set_params(**best_params_)`.',{st:{gs:{a:['cv_results_ (dict)','n_splits_=5','scorer_','best_index_=2','best_params_={clf__alpha: 10.0}','best_score_=0.94']}}}],
+      ['clone','grid','response','16번째 복제본. `clf__alpha=10.0`.',{st:{be:{n:'best_estimator_',s:'16번째 복제본',p:['steps=[scale, clf]','clf__alpha=10.0'],a:[]}}}],
+      ['grid','pipe','request','`best_estimator_.fit(X, y)` — 이번에는 전체 100행.',{viz:folds('best_estimator_ 의 scaler 가 mean_ 계산에 쓴 행 (refit: 전체, 검증 없음)',[1,2,3,4,5],false)}],
+      ['pipe','grid','response','학습 완료.',{st:{be:{a:['scale.mean_ (전체 100행)','clf.coef_']},gs:{a:['cv_results_ (dict)','n_splits_=5','scorer_','best_index_=2','best_params_={clf__alpha: 10.0}','best_score_=0.94','best_estimator_','refit_time_']}}}],
+      ['grid','user','response','`self` 반환. `gs.predict` 는 `best_estimator_.predict` 로 위임된다.',{note:'원본 pipe 는 끝까지 미학습이고 alpha 도 1.0 그대로다.'}]
+    ]; },
+    result:function(){ return '완료: best_params_ = {clf__alpha: 10.0}, best_score_ = 0.94 (예시 실행값). 학습 16회는 모두 복제본에서 일어났고 원본 pipe 는 미학습 그대로다.'; }
+  },
+
+  duck:{
+    failLabel:'__sklearn_tags__ 없이',
+    principles:function(fail){ return fail ? [
+        ['consistency','인터페이스 검사는 메서드 존재 여부다. 다만 요구되는 메서드가 fit/predict 만은 아니다.']
+      ] : [
+        ['consistency','Pipeline 은 `isinstance` 가 아니라 `hasattr(est, "fit")` 로 단계를 받아들인다.'],
+        ['inspection','직접 만든 클래스도 `majority_` 라는 이름 규칙만 지키면 "학습됨"으로 인식된다.']
+      ]; },
+    extra:function(fail){ return fail ? '1.10.0 실행 결과: fit/predict 만 있으면 Pipeline.fit 은 되지만 Pipeline.predict 에서 AttributeError.' : '1.10.0 실행으로 확인한 조건: Pipeline.predict 까지는 `__sklearn_tags__` 가, GridSearchCV 로 이 클래스의 인자를 탐색하려면 `get_params`/`set_params` 와 `score`(또는 `scoring=` 지정)가 더 필요하다. BaseEstimator 와 ClassifierMixin 을 상속하면 전부 따라온다.'; },
+    code:function(fail){ return 'class MajorityClassifier:            # BaseEstimator 상속 없음\n    def fit(self, X, y): ...         # self.majority_ 저장, return self\n    def predict(self, X): ...\n' + (fail ? '    # __sklearn_tags__ 없음\n' : '    def __sklearn_tags__(self): ...  # Tags(...) 반환\n') + 'make_pipeline(StandardScaler(), MajorityClassifier()).fit(X, y).predict(X)'; },
+    steps:function(fail){
+      var head = [
+        ['user','duck','request','`MajorityClassifier()` — scikit-learn 의 어떤 클래스도 상속하지 않았다.',{st:{mc:{n:'clf',s:'MajorityClassifier',p:['(인자 없음)'],a:[]}},note:'상속이 없으니 get_params / set_params 도 없다.'}],
+        ['user','pipe','request','`make_pipeline(StandardScaler(), clf)` — 단계 목록을 가진 Pipeline 을 만든다. 저장만.',{st:{pipe:{n:'pipe',s:'Pipeline',p:['steps=[scaler, clf]'],a:[]},sc:{n:'scaler',s:'StandardScaler',p:['with_mean=True','with_std=True'],a:[]}}}],
+        ['user','pipe','request','`pipe.fit(X, y)`.',{}],
+        ['pipe','duck','request','`_validate_steps`: 마지막 단계는 `hasattr(est, "fit")` 만 확인한다. 클래스는 보지 않는다.',{}],
+        ['duck','pipe','response','`fit` 이 있다 → 통과.',{}],
+        ['pipe','scaler','request','첫 단계 `scaler.fit_transform(X, y)`.',{st:{sc:{a:['mean_','scale_']}}}],
+        ['scaler','pipe','response','Xt (100, 3).',{}],
+        ['pipe','duck','request','`clf.fit(Xt, y)` — 내장 추정기와 똑같이 호출된다.',{st:{mc:{a:['majority_=1']}},note:'직접 만든 클래스에 `_` 접미 속성이 생겼다.'}],
+        ['duck','pipe','response','`self` 반환. `pipe.fit` 완료.',{st:{pipe:{f:'ok:마지막 단계에 위임'}}}],
+        ['user','pipe','request','`pipe.predict(X)`.',{}],
+        ['pipe','fitted','request','`check_is_fitted(self)` → 마지막 단계 `clf` 를 검사하러 간다.',{}],
+        ['fitted','tags','request','`get_tags(clf)` — `requires_fit` 태그를 먼저 읽는다.',{}]
+      ];
+      if(fail) return head.concat([
+        ['tags','duck','request','`clf.__sklearn_tags__()` 호출 시도.',{}],
+        ['duck','tags','error','AttributeError: \'MajorityClassifier\' object has no attribute \'__sklearn_tags__\'.',{st:{mc:{f:'no:AttributeError (태그 없음)'},pipe:{f:'no:AttributeError'}},note:'fit 은 성공해 majority_ 가 있는데도 predict 경로의 검사에서 막혔다.'}],
+        ['tags','fitted','error','get_tags 가 메시지를 덧붙여 다시 던진다: "… Make sure to inherit from `BaseEstimator` …".',{}],
+        ['fitted','pipe','error','NotFittedError 가 아니라서 Pipeline 의 `except NotFittedError` 에 걸리지 않고 그대로 올라간다.',{}],
+        ['pipe','user','error','`pipe.predict` 실패. 학습은 됐지만 예측은 못 한다.',{}]
+      ]);
+      return head.concat([
+        ['tags','duck','request','`clf.__sklearn_tags__()` 를 그냥 호출한다 (duck typing).',{}],
+        ['duck','tags','response','`Tags(estimator_type=None, target_tags=TargetTags(required=True))` — `requires_fit` 은 기본 True.',{}],
+        ['tags','fitted','response','fit 이 필요한 추정기다 → 속성을 확인한다.',{}],
+        ['fitted','duck','request','`vars(clf)` 에 `_` 로 끝나는 이름이 있는가.',{}],
+        ['duck','fitted','response','`majority_` 가 있다 → 학습됨.',{}],
+        ['fitted','pipe','response','통과.',{}],
+        ['pipe','scaler','request','첫 단계 `scaler.transform(X)`.',{}],
+        ['scaler','pipe','response','Xt.',{}],
+        ['pipe','duck','request','`clf.predict(Xt)`.',{}],
+        ['duck','pipe','response','`np.full(100, 1)`.',{}],
+        ['pipe','user','response','예측 반환. Pipeline 은 끝까지 clf 의 클래스를 묻지 않았다.',{note:'단, `clone(clf)` 는 TypeError(get_params 없음), 이 Pipeline 을 GridSearchCV 에 넣으면 `score` 메서드가 없어 먼저 TypeError 가 나고, `scoring="accuracy"` 를 줘도 clf 인자를 바꾸는 순간 AttributeError(set_params 없음)다. 탐색에 쓰려면 `score`(또는 `scoring=` 지정)와 `get_params`/`set_params` 가 필요하다.'}]
+      ]);
+    },
+    result:function(fail){ return fail ? '실패: AttributeError — fit/predict 만으로는 1.10.0 의 Pipeline.predict 를 통과하지 못한다. __sklearn_tags__ 를 구현하거나 BaseEstimator 를 상속해야 한다.' : '완료: 상속 없는 클래스가 Pipeline 의 마지막 단계로 fit · predict 됐다. 조건은 fit, predict, __sklearn_tags__ 세 메서드였다.'; }
+  },
+
+  fail:{
+    principles:function(){ return [
+      ['inspection','"학습됨"은 플래그가 아니라 `_` 접미 속성의 존재다. 없으면 NotFittedError.'],
+      ['composition','누수의 해법이 곧 조립이다: scaler 를 Pipeline 안에 넣으면 fold 마다 train 행만으로 fit 된다.']
+    ]; },
+    extra:function(){ return '첫 번째 실패는 예외로 알려 준다. 두 번째는 예외가 없다 — 배열에는 "이 행은 검증용"이라는 정보가 실리지 않기 때문이다.'; },
+    code:function(){ return 'LogisticRegression().predict(X)             # ① NotFittedError\n\nX_s = StandardScaler().fit_transform(X)     # ② Pipeline 밖: 전체 행으로 mean_ 계산\nGridSearchCV(LogisticRegression(), grid).fit(X_s, y)   # 예외 없이 끝난다'; },
+    steps:function(){ return [
+      ['user','lr','request','① `LogisticRegression().predict(X)` — 만들자마자 예측을 시도한다.',{st:{lr:{n:'LogisticRegression()',s:'방금 생성',p:['alpha=1.0',LR_DEF],a:[]}},note:'생성자 인자는 다 있지만 `_` 속성이 하나도 없다.'}],
+      ['lr','fitted','request','`predict` → `decision_function` → `check_is_fitted(self)`.',{}],
+      ['fitted','tags','request','`get_tags(self).requires_fit` 확인.',{}],
+      ['tags','fitted','response','True — fit 이 필요한 추정기다.',{}],
+      ['fitted','lr','error','`vars(self)` 에 `_` 로 끝나는 속성이 없다 → NotFittedError.',{st:{lr:{f:'no:NotFittedError'}}}],
+      ['lr','user','error','"This LogisticRegression instance is not fitted yet. Call \'fit\' with appropriate arguments before using this estimator."',{note:'첫 번째 실패는 여기서 끝. 이름 규약 하나로 미학습 사용을 잡아냈다.'}],
+      ['user','scaler','request','② `StandardScaler().fit_transform(X)` — 교차 검증보다 먼저, Pipeline 밖에서 스케일링.',{st:{sc:{n:'StandardScaler()',s:'Pipeline 밖',p:['with_mean=True','with_std=True'],a:[]}}}],
+      ['scaler','data','request','전체 100행으로 `mean_`, `scale_` 을 계산한다. 어떤 행이 나중에 검증용이 될지 scaler 는 모른다.',{st:{sc:{a:['mean_ (전체 100행)','scale_ (전체 100행)']}},viz:folds('Pipeline 밖 scaler 가 mean_ 계산에 쓴 행',[1,2,3,4,5],false),note:'이 시점에는 아직 fold 가 없으니 문제가 보이지 않는다.'}],
+      ['data','user','response','`X_s` — 그냥 (100, 3) ndarray. "전체 행의 통계로 스케일됨"이라는 사실은 배열에 남지 않는다.',{}],
+      ['user','grid','request','`GridSearchCV(LogisticRegression(), grid).fit(X_s, y)`.',{st:{gs:{n:'gs',s:'GridSearchCV',p:['estimator=LogisticRegression()','cv=None'],a:[]}}}],
+      ['grid','data','error','fold 분할: 1번 묶음을 검증용으로 뗀다. 그런데 X_s 의 모든 행은 이미 1번 묶음을 포함한 통계로 변환돼 있다 → 누수. 예외는 없다.',{viz:folds('검증용 1번 묶음은 이미 scaler 의 mean_ 계산에 들어갔다',[1,2,3,4,5],true),note:'검증 fold 의 정보가 학습 쪽 입력에 섞였다. GridSearchCV 는 이를 알 방법이 없다.'}],
+      ['grid','clone','request','`clone(LogisticRegression())` — 모델은 fold 마다 새로 만들지만, 스케일링은 이미 끝난 뒤다.',{}],
+      ['clone','grid','response','미학습 복제본.',{}],
+      ['grid','lr','request','`복제본.fit(X_s[train], y[train])`.',{}],
+      ['lr','grid','error','`score(X_s[test], y[test])` — 검증 행을 미리 본 전처리 위에서 잰 점수라 낙관적으로 치우칠 수 있다.',{st:{gs:{a:['cv_results_','best_score_ (누수 포함)']}}}],
+      ['grid','user','error','정상 종료. 경고도 예외도 없다. 고치려면 scaler 를 Pipeline 에 넣어 GridSearchCV 에 넘긴다(시나리오 3의 13단계).',{}]
+    ]; },
+    result:function(){ return '결과: ① NotFittedError 로 즉시 실패. ② 예외 없이 끝났지만 best_score_ 는 검증 행이 전처리에 샌 값이다 — 조용한 실패.'; }
+  }
+};
+var ORDER = ['clone','pipeline','grid','duck','fail'];
+
+/* ───────── 상태 ───────── */
+var cur = 'clone', phase = 'fit', fail = false;
+var steps = [], idx = 0, timer = null, playing = false, speed = 'normal';
+var SPEED = { slow:1400, normal:800, fast:400 };
+var selected = null, stState = {}, stOrder = [], lastViz = null;
+var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+var diagram = $('#diagram'), wires = $('#wires'), token = $('#token');
+var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset'), chkFail = $('#chk-fail');
+var logEl = $('#log'), detail = $('#detail');
+function nodeEl(id){ return diagram.querySelector('.node[data-node="'+id+'"]'); }
+
+/* ───────── 배선 ───────── */
+function R(id){
+  var d = diagram.getBoundingClientRect(), r = nodeEl(id).getBoundingClientRect();
+  return { l:r.left-d.left, t:r.top-d.top, r:r.right-d.left, b:r.bottom-d.top, cx:(r.left+r.right)/2-d.left, cy:(r.top+r.bottom)/2-d.top, row:+nodeEl(id).getAttribute('data-row') };
+}
+function rowNodes(row){ return $$('.node[data-row="'+row+'"]').map(function(n){ return R(n.getAttribute('data-node')); }).sort(function(a,b){ return a.l-b.l; }); }
+function gapY(row){ /* row 와 row+1 사이 */
+  var a = rowNodes(row), b = rowNodes(row+1);
+  var bot = Math.max.apply(null, a.map(function(x){ return x.b; }));
+  if(!b.length) return bot + 14;
+  var top = Math.min.apply(null, b.map(function(x){ return x.t; }));
+  return (bot+top)/2;
+}
+function gutters(){
+  var n = rowNodes(2), g = [n[0].l-8];
+  for(var i=0;i<n.length-1;i++) g.push((n[i].r+n[i+1].l)/2);
+  g.push(n[n.length-1].r+8);
+  return g;
+}
+function route(a, b){
+  var A = R(a), B = R(b);
+  if(A.row > B.row || (A.row===B.row && A.l > B.l)) return route(b, a).reverse();
+  if(A.row === B.row){
+    var between = rowNodes(A.row).filter(function(x){ return x.l > A.l+1 && x.l < B.l-1; });
+    if(!between.length) return [[A.r, A.cy],[B.l, B.cy]];
+    var y = gapY(A.row);
+    return [[A.cx, A.b],[A.cx, y],[B.cx, y],[B.cx, B.b]];
+  }
+  if(B.row - A.row === 1){
+    if(Math.abs(A.cx-B.cx) < 4) return [[A.cx, A.b],[B.cx, B.t]];
+    var ym = gapY(A.row);
+    return [[A.cx, A.b],[A.cx, ym],[B.cx, ym],[B.cx, B.t]];
+  }
+  var y1 = gapY(A.row), y2 = gapY(B.row-1), mid = (A.cx+B.cx)/2, gs = gutters(), g = gs[0], best = 1e9;
+  gs.forEach(function(x){ var d = Math.abs(x-mid) + (Math.abs(x-A.cx)<1?1e6:0); if(d < best){ best = d; g = x; } });
+  return [[A.cx, A.b],[A.cx, y1],[g, y1],[g, y2],[B.cx, y2],[B.cx, B.t]];
+}
+function svgEl(tag, attrs){ var e = document.createElementNS('http://www.w3.org/2000/svg', tag); for(var k in attrs) e.setAttribute(k, attrs[k]); wires.appendChild(e); return e; }
+function ptsStr(p){ return p.map(function(q){ return q[0].toFixed(1)+','+q[1].toFixed(1); }).join(' '); }
+var COLOR = { request:'var(--request)', response:'var(--response)', event:'var(--event)', error:'var(--error)' };
+function draw(){
+  var d = diagram.getBoundingClientRect();
+  wires.setAttribute('width', d.width); wires.setAttribute('height', d.height);
+  while(wires.firstChild) wires.removeChild(wires.firstChild);
+  var seen = {};
+  steps.forEach(function(s){
+    if(s.from === s.to) return;
+    var key = [s.from, s.to].sort().join('|'); if(seen[key]) return; seen[key] = 1;
+    svgEl('polyline', { 'class':'faint', points:ptsStr(route(s.from, s.to)) });
+  });
+  var a = idx > 0 ? steps[idx-1] : null;
+  if(a && a.from !== a.to){
+    var p = route(a.from, a.to), n = p.length, e = p[n-1], q = p[n-2];
+    var dx = e[0]-q[0], dy = e[1]-q[1], L = Math.sqrt(dx*dx+dy*dy) || 1; dx/=L; dy/=L;
+    var tip = e, base = [e[0]-dx*9, e[1]-dy*9];
+    var line = p.slice(0, n-1).concat([[e[0]-dx*6, e[1]-dy*6]]);
+    svgEl('polyline', { 'class':'hot', points:ptsStr(line), stroke:COLOR[a.kind] });
+    svgEl('polygon', { points:ptsStr([tip,[base[0]-dy*5, base[1]+dx*5],[base[0]+dy*5, base[1]-dx*5]]), fill:COLOR[a.kind] });
+  }
+}
+
+/* ───────── 토큰 ───────── */
+var animId = 0;
+function along(p, t){
+  var lens = [], tot = 0, i;
+  for(i=0;i<p.length-1;i++){ var l = Math.hypot(p[i+1][0]-p[i][0], p[i+1][1]-p[i][1]); lens.push(l); tot += l; }
+  var d = t*tot;
+  for(i=0;i<lens.length;i++){ if(d <= lens[i] || i === lens.length-1){ var f = lens[i] ? Math.min(1, d/lens[i]) : 1; return [p[i][0]+(p[i+1][0]-p[i][0])*f, p[i][1]+(p[i+1][1]-p[i][1])*f]; } d -= lens[i]; }
+  return p[p.length-1];
+}
+function animate(s, n){
+  var my = ++animId;
+  if(reduced || s.from === s.to){ token.style.display = 'none'; return; }
+  var p = route(s.from, s.to), dur = SPEED[speed]*0.75, t0 = null;
+  token.className = s.kind; token.textContent = n; token.style.display = 'block';
+  function put(q){ token.style.left = q[0]+'px'; token.style.top = q[1]+'px'; }
+  put(p[0]);
+  function frame(ts){
+    if(my !== animId) return;
+    if(t0 === null) t0 = ts;
+    var t = Math.min(1, (ts-t0)/dur);
+    put(along(p, t));
+    if(t < 1) requestAnimationFrame(frame); else token.style.display = 'none';
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ───────── 상태 패널 ───────── */
+function applyPatch(patch, mark){
+  Object.keys(patch).forEach(function(id){
+    var p = patch[id], row = stState[id];
+    if(!row){ row = stState[id] = { n:'', s:'', p:[], a:[], f:null, np:{}, na:{}, fresh:false }; stOrder.push(id); if(mark) row.fresh = true; }
+    if(p.n !== undefined) row.n = p.n;
+    if(p.s !== undefined) row.s = p.s;
+    if(p.f !== undefined) row.f = p.f;
+    if(p.p){ if(mark) p.p.forEach(function(x){ if(row.p.indexOf(x) < 0) row.np[x] = 1; }); row.p = p.p.slice(); }
+    if(p.a){ if(mark) p.a.forEach(function(x){ if(row.a.indexOf(x) < 0) row.na[x] = 1; }); row.a = p.a.slice(); }
+    if(mark && p.f !== undefined) row.nf = true;
+  });
+}
+function clearMarks(){ stOrder.forEach(function(id){ var r = stState[id]; r.np = {}; r.na = {}; r.fresh = false; r.nf = false; }); }
+function chips(list, marks, cls){
+  if(!list.length) return '<span class="chip none">없음</span>';
+  return list.map(function(x){ return '<span class="chip '+cls+(marks[x]?' new':'')+'">'+esc(x)+'</span>'; }).join('');
+}
+function renderState(note){
+  $('#state-note').innerHTML = rich(note || '');
+  var body = $('#state-body');
+  if(!stOrder.length){ body.innerHTML = '<p class="empty">아직 만들어진 객체가 없다. 실행하면 객체마다 "생성자가 저장한 것"과 "fit 이 만든 것"이 나뉘어 표시된다.</p>'; }
+  else {
+    var h = '<table><thead><tr><th>객체</th><th><code>__init__</code> 인자 (get_params)</th><th><code>_</code> 접미 속성 (fit 이 만든 것)</th><th>check_is_fitted</th></tr></thead><tbody>';
+    stOrder.forEach(function(id){
+      var r = stState[id], f;
+      if(r.f){ var k = r.f.split(':'); f = '<span class="'+(k[0]==='ok'?'fit-ok':'fit-no')+'">'+(k[0]==='ok'?'통과':'실패')+'<span class="fit-sub">'+esc(k[1])+'</span></span>'; }
+      else f = r.a.length ? '<span class="fit-ok">통과</span>' : '<span class="fit-no">NotFittedError</span>';
+      h += '<tr'+(r.fresh?' class="rownew"':'')+'><td class="obj">'+esc(r.n)+'<span>'+esc(r.s)+'</span></td><td>'+chips(r.p, r.np, '')+'</td><td>'+chips(r.a, r.na, 'attr')+'</td><td>'+f+'</td></tr>';
+    });
+    body.innerHTML = h + '</tbody></table>';
+  }
+  var v = $('#viz');
+  if(!lastViz){ v.hidden = true; v.innerHTML = ''; }
+  else {
+    v.hidden = false;
+    v.innerHTML = '<div class="cap">'+esc(lastViz.cap)+'</div><div class="folds">' + lastViz.blocks.map(function(b){
+      var cls = 'fold' + (b.val?' valb':'') + (b.leak?' leak':(b.seen?' seen':''));
+      return '<div class="'+cls+'"><b>묶음 '+b.k+'</b>'+(b.val?'검증용':'train')+'<br><small>'+(b.leak?'mean_ 에 포함 — 누수':(b.seen?'mean_ 에 포함':'보지 않음'))+'</small></div>';
+    }).join('') + '</div>';
+  }
+}
+
+/* ───────── 로그 ───────── */
+function emptyLog(){ logEl.innerHTML = '<div class="empty">아직 실행 전이다. "실행" 또는 "다음 단계"를 누르면 호출이 한 줄씩 쌓인다.</div>'; }
+function addLog(s, n){
+  if(n === 1) logEl.innerHTML = '';
+  var d = document.createElement('div'); d.className = 'log-line ' + s.kind;
+  d.innerHTML = '<span class="no">'+n+'</span><span class="ft">'+esc(NODES[s.from].short)+' → '+esc(NODES[s.to].short)+'</span><span class="tx">'+rich(s.text)+'</span>';
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+}
+function addResult(){
+  var sc = SCEN[cur], bad = (cur === 'fail') || fail;
+  var d = document.createElement('div'); d.className = 'log-line result' + (bad?' bad':'');
+  d.innerHTML = '<span class="no">■</span><span class="tx">'+rich(sc.result(fail, phase))+'</span>';
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+}
+
+/* ───────── 실행 ───────── */
+function clearActive(){ $$('.node.active').forEach(function(n){ n.classList.remove('active'); n.removeAttribute('data-kind'); }); }
+function runStep(){
+  if(idx >= steps.length) return;
+  var s = steps[idx]; idx++;
+  clearActive(); clearMarks();
+  var to = nodeEl(s.to); to.classList.add('active'); to.setAttribute('data-kind', s.kind);
+  if(s.x.st) applyPatch(s.x.st, true);
+  if(s.x.viz !== undefined) lastViz = s.x.viz;
+  if(s.x.note !== undefined) curNote = s.x.note;
+  renderState(curNote);
+  addLog(s, idx);
+  draw();
+  animate(s, idx);
+  if(idx >= steps.length) addResult();
+}
+var curNote = '';
+function stopTimer(){ if(timer){ clearTimeout(timer); timer = null; } }
+function finishPlay(){ playing = false; stopTimer(); btnOrder.disabled = false; }
+function tick(){
+  runStep();
+  if(idx >= steps.length){ finishPlay(); return; }
+  timer = setTimeout(tick, SPEED[speed]);
+}
+function reset(){
+  stopTimer(); playing = false; btnOrder.disabled = false; animId++;
+  idx = 0; token.style.display = 'none'; clearActive();
+  stState = {}; stOrder = []; lastViz = null;
+  var sc = SCEN[cur];
+  if(sc.init) applyPatch(sc.init(fail, phase), false);
+  curNote = sc.initNote ? sc.initNote(fail, phase) : '';
+  renderState(curNote);
+  emptyLog(); draw();
+}
+btnOrder.addEventListener('click', function(){ reset(); playing = true; btnOrder.disabled = true; tick(); });
+btnStep.addEventListener('click', function(){
+  if(playing){ finishPlay(); }
+  if(idx >= steps.length) reset();
+  runStep();
+});
+btnReset.addEventListener('click', reset);
+
+/* ───────── 시나리오 적용 ───────── */
+function build(){
+  var sc = SCEN[cur];
+  steps = sc.steps(fail, phase).map(function(a){ return { from:a[0], to:a[1], kind:a[2], text:a[3], x:a[4] || {} }; });
+  $('#scenario-code pre').innerHTML = hl(sc.code(fail, phase));
+  var prs = sc.principles(fail, phase), lit = {};
+  $('#scenario-principle').innerHTML = '<div class="t">이 시나리오가 보여 주는 원칙</div><ul>' + prs.map(function(p){ lit[p[0]] = 1; return '<li><span class="badge">'+PR[p[0]]+'</span>'+rich(p[1])+'</li>'; }).join('') + '</ul><div class="x">'+rich(sc.extra(fail, phase))+'</div>';
+  $$('.pr').forEach(function(e){ e.classList.toggle('lit', !!lit[e.getAttribute('data-pr')]); });
+  var used = {}; steps.forEach(function(s){ used[s.from] = used[s.to] = 1; });
+  $$('.node').forEach(function(n){ n.classList.toggle('dim', !used[n.getAttribute('data-node')]); });
+  $$('#scenario [data-scenario]').forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute('data-scenario') === cur ? 'true' : 'false'); });
+  $$('#phase [data-toggle]').forEach(function(b){ b.setAttribute('aria-pressed', (cur === 'pipeline' && b.getAttribute('data-value') === phase) ? 'true' : 'false'); });
+  $('#phase').classList.toggle('off', cur !== 'pipeline');
+  chkFail.disabled = !sc.failLabel; chkFail.checked = fail;
+  $('#fail-label').textContent = sc.failLabel ? '실패 변형: ' + sc.failLabel : '실패 변형 없음' + (cur === 'fail' ? ' (시나리오 자체가 실패)' : '');
+  $('#fail-wrap').classList.toggle('off', !sc.failLabel);
+  btnOrder.textContent = cur === 'pipeline' ? (phase === 'predict' ? 'predict() 호출' : 'fit() 호출') : (cur === 'grid' ? 'gs.fit() 호출' : '실행');
+  reset();
+}
+$$('#scenario [data-scenario]').forEach(function(b){ b.addEventListener('click', function(){ cur = b.getAttribute('data-scenario'); fail = false; build(); }); });
+$$('#phase [data-toggle]').forEach(function(b){ b.addEventListener('click', function(){ cur = 'pipeline'; fail = false; phase = b.getAttribute('data-value'); build(); }); });
+chkFail.addEventListener('change', function(){ fail = chkFail.checked && !!SCEN[cur].failLabel; build(); });
+$$('#speed [data-speed]').forEach(function(b){ b.addEventListener('click', function(){ speed = b.getAttribute('data-speed'); setSpeed(); }); });
+function setSpeed(){ $$('#speed [data-speed]').forEach(function(b){ b.setAttribute('aria-pressed', b.getAttribute('data-speed') === speed ? 'true' : 'false'); }); }
+
+/* ───────── 상세 패널 ───────── */
+function renderIntro(){
+  detail.innerHTML = '<p class="label">상세</p><h2>박스를 클릭해 보세요</h2><p class="kind-tag">역할 · 내부 구현을 단순화한 코드 · 아는 것 / 모르는 것</p>' +
+    '<h3>핵심 규칙</h3><ul>' +
+    '<li><b>생성자는 저장만 한다.</b> ' + rich('`__init__` 은 받은 인자를 같은 이름의 속성에 대입할 뿐, 검증도 계산도 하지 않고 데이터를 보지 않는다.') + '</li>' +
+    '<li><b>학습된 것은 이름으로 구분한다.</b> ' + rich('`fit` 이 만든 값은 `coef_` 처럼 `_` 로 끝난다. "학습됐는가"는 그런 속성이 있는지로 판단한다.') + '</li>' +
+    '<li><b>메타 추정기는 상대의 클래스를 모른다.</b> ' + rich('`get_params` · `set_params` · `clone` · `fit` 이라는 이름만 안다. 맨 아래 띠(공통 기반)가 모든 박스를 잇는 유일한 접점이다.') + '</li>' +
+    '</ul><div class="note">' + rich('상태 패널의 가운데 두 열을 비교해 보자. 왼쪽 열은 객체를 만든 순간 채워지고, 오른쪽 열은 `fit` 이 지나간 객체에만 생긴다. `clone` 은 왼쪽 열만 옮긴다.') + '</div>';
+}
+function renderDetail(){
+  if(!selected){ renderIntro(); return; }
+  var n = NODES[selected];
+  detail.innerHTML = '<p class="label">상세</p><h2>'+esc(n.name)+'</h2><p class="kind-tag">'+esc(n.kind)+'</p>' +
+    '<h3>역할 (책임)</h3><p>'+rich(n.role)+'</p>' +
+    '<h3>핵심 코드</h3><pre><code>'+hl(n.code.join('\n'))+'</code></pre>' +
+    '<dl class="kn"><dt>아는 것</dt><dd>'+rich(n.knows)+'</dd><dt>모르는 것</dt><dd>'+rich(n.unknown)+'</dd></dl>';
+}
+$$('.node').forEach(function(n){
+  n.addEventListener('click', function(){
+    var id = n.getAttribute('data-node');
+    selected = (selected === id) ? id : id;
+    $$('.node').forEach(function(m){ m.classList.toggle('selected', m === n); });
+    renderDetail();
+  });
+});
+
+window.addEventListener('resize', draw);
+setSpeed(); renderIntro(); build();
+if(document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+})();
+</script>
+</body>
+</html>

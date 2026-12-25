@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ray Core — 함수는 Task, 클래스는 Actor</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg); color:var(--text); font-family:var(--font); font-size:15px; line-height:1.6; padding:20px; overflow-x:hidden}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.35}
+h1 .en{font-weight:600; color:var(--muted); font-size:17px; margin-left:6px}
+.lead{margin:0 0 4px; color:var(--muted); max-width:980px}
+.ver{margin:0 0 14px; font-size:12px; color:var(--muted)}
+.label{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.04em; margin:0 0 8px}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+code{font-family:var(--mono); font-size:.9em; background:var(--surface-2); border-radius:4px; padding:0 4px; overflow-wrap:anywhere}
+a{color:var(--request)}
+
+.panel{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px}
+.badge{display:inline-block; font-size:12px; background:var(--surface-2); border-radius:6px; padding:1px 8px; line-height:1.6; white-space:nowrap}
+.tag{display:inline-block; font-size:11px; border:1px solid var(--border); border-radius:6px; padding:0 6px; color:var(--muted); margin-left:6px; white-space:nowrap; vertical-align:1px}
+.tag.official{color:var(--response); border-color:var(--response)}
+.tag.interp{color:var(--event); border-color:var(--event)}
+
+/* ---------- 설계 철학 ---------- */
+#context{margin-bottom:14px}
+.principles{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px}
+@media (max-width:1000px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.principle{border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:#faf8f3; font-size:13.5px; line-height:1.5}
+.principle b{display:block; font-size:14px; margin-bottom:2px}
+.principle .src{display:block; font-size:11.5px; color:var(--muted); margin-top:4px}
+.principle.lit{border-color:var(--accent); background:#fbf0ea}
+
+/* ---------- 컨트롤 ---------- */
+.controls{margin-bottom:14px; display:flex; flex-direction:column; gap:10px}
+.row{display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px}
+.cap{font-size:13px; color:var(--muted); font-weight:600}
+.seg{display:inline-flex; flex-wrap:wrap; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg button{font:inherit; font-size:13.5px; padding:5px 11px; border:0; background:var(--surface); color:var(--text); cursor:pointer; white-space:nowrap; border-left:1px solid var(--border); margin-left:-1px}
+.seg button[aria-pressed="true"]{background:#f6e3d9; box-shadow:inset 0 0 0 2px var(--accent); font-weight:600}
+.seg button:hover{background:var(--surface-2)}
+.btn{font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer; background:var(--surface); color:var(--text); border:1px solid var(--border)}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.check{display:flex; align-items:center; gap:6px; font-size:13.5px; cursor:pointer}
+.check input{width:16px; height:16px; accent-color:var(--error); margin:0}
+.check.off{color:var(--muted); cursor:not-allowed}
+.scn{display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); gap:12px; align-items:start}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+#scenario-principle{font-size:13.5px}
+#scenario-principle .badge{background:#f6e3d9; color:#8a3f1f; font-weight:600; margin:0 4px 4px 0}
+#scenario-principle .prims{font-size:12px; color:var(--muted); margin-top:6px}
+#scenario-principle .prims .badge{background:transparent; border:1px dashed var(--border); color:var(--muted); font-weight:400; opacity:.6; margin:0 0 0 4px}
+#scenario-principle .prims .badge.on{background:var(--surface-2); border-style:solid; color:inherit; font-weight:600; opacity:1}
+#scenario-principle p{margin:4px 0 0; color:var(--muted)}
+pre{margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px; padding:10px 12px; overflow-x:auto; font:12.5px/1.55 var(--mono); tab-size:2}
+pre code{font:inherit; white-space:pre; background:none; padding:0}
+.c-c{color:#9aa3b5; font-style:italic}
+
+/* ---------- 본문 ---------- */
+.main{display:grid; grid-template-columns:minmax(0,1.63fr) minmax(0,1fr); gap:14px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+#diagram{position:relative; z-index:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px}
+#edges{position:absolute; left:0; top:0; width:100%; height:100%; z-index:1; pointer-events:none; overflow:visible}
+#edges line{stroke:#b9b2a2; stroke-width:1.25}
+#edges line.act{stroke-width:2.25}
+.top{display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:16px; margin-bottom:46px}
+.nodes{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.38fr); gap:16px}
+.group{position:relative; background:var(--surface-2); border:1px dashed #c4bdac; border-radius:var(--radius); padding:8px}
+.group-label{font-size:11.5px; color:var(--muted); font-weight:700; line-height:1.35}
+.group-label small{font-weight:400; font-size:11px; margin-left:4px}
+.top .group-label{margin-bottom:6px}
+.nodes .group-label{margin-top:6px}
+.g-proc{background:#fbf2e9; border-color:#d6a98e}
+.g-proc .group-label{color:#8a4423}
+.pair{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+.gA{display:grid; grid-template-columns:16px minmax(0,1fr) minmax(0,1fr); gap:40px 8px}
+.gA .n-store{grid-column:1 / span 3}
+.gA .group-label,.gB .group-label{grid-column:1 / -1; margin-top:-32px}
+.gB{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:40px 8px}
+.gB .n-store{grid-column:1 / span 3}
+.node{position:relative; z-index:2; display:block; width:100%; min-width:0; font:inherit; color:var(--text); text-align:center; cursor:pointer;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:10px 8px; line-height:1.3; overflow-wrap:anywhere;}
+.node:hover{border-color:var(--muted)}
+.node .nm{display:block; font-size:13px; font-weight:700}
+.node .sb{display:block; font-size:11px; color:var(--muted); margin-top:2px}
+.node.dim{opacity:.4}
+.node.selected{border:2px solid var(--accent); padding:9px 7px}
+.node.active{border-width:2px; border-style:solid; padding:9px 7px}
+.node.active.k-request{border-color:var(--request); background:#e8f0f9}
+.node.active.k-response{border-color:var(--response); background:#e6f3eb}
+.node.active.k-event{border-color:var(--event); background:#f0eaf8}
+.node.active.k-error{border-color:var(--error); background:#fbe9e7}
+.node.dead{border:2px dashed var(--error); padding:9px 7px; background:#f7ecea}
+.node.dead .nm{text-decoration:line-through; color:var(--error)}
+.node.reborn{border:2px solid var(--response); padding:9px 7px}
+.node .mk{display:none; font-size:10.5px; font-weight:700; margin-top:2px}
+.node.dead .mk.d{display:block; color:var(--error)}
+.node.reborn .mk.r{display:block; color:var(--response)}
+.legend{display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); margin-top:10px}
+.legend span{display:inline-flex; align-items:center; gap:5px; white-space:nowrap}
+.legend i{width:16px; height:4px; border-radius:2px; display:inline-block}
+.token{position:absolute; left:0; top:0; z-index:3; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; pointer-events:none; display:none; border:2px solid #fff}
+.token.k-request{background:var(--request)} .token.k-response{background:var(--response)}
+.token.k-event{background:var(--event)} .token.k-error{background:var(--error)}
+
+/* ---------- 상세 ---------- */
+#detail{min-width:0}
+#detail h2{font-size:17px; margin:0 0 2px; line-height:1.4}
+#detail .kind{display:inline-block; font-size:12px; background:var(--surface-2); border-radius:6px; padding:1px 8px; margin-bottom:8px}
+#detail h3{font-size:13px; color:var(--muted); margin:12px 0 4px; font-weight:600}
+#detail p{margin:0 0 6px; font-size:14px}
+#detail ul{margin:0; padding-left:18px; font-size:14px}
+#detail li{margin-bottom:6px}
+.kn{display:grid; grid-template-columns:auto 1fr; gap:4px 10px; margin:10px 0 0; font-size:13.5px}
+.kn dt{font-weight:700; white-space:nowrap}
+.kn dd{margin:0}
+.kn .yes{color:var(--response)} .kn .no{color:var(--error)}
+.hint{color:var(--muted)}
+
+/* ---------- 상태 ---------- */
+.block{margin-top:14px}
+#state .cells{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px}
+@media (max-width:819px){ #state .cells{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.cell{border:1px solid var(--border); border-radius:8px; padding:6px 9px; background:#faf8f3; min-width:0}
+.cell .k{display:block; font-size:11.5px; color:var(--muted); font-weight:600}
+.cell .v{display:block; font:12.5px/1.5 var(--mono); white-space:pre-line; overflow-wrap:anywhere}
+.cell.chg{border-color:var(--accent); background:#fbeade}
+.cell.chg .k::after{content:" · 방금 바뀜"; color:var(--accent)}
+
+/* ---------- 로그 ---------- */
+.log-head{display:flex; justify-content:space-between; align-items:baseline; gap:12px}
+#status{font-size:13px; color:var(--muted)}
+#log{max-height:240px; min-height:60px; overflow-y:auto; font-size:13.5px}
+#log:empty::before{content:"‘실행’ 또는 ‘다음 단계’를 누르면 호출이 지나가는 길이 한 줄씩 기록됩니다."; color:var(--muted)}
+.log-line{display:grid; grid-template-columns:26px minmax(0,190px) minmax(0,1fr); gap:10px; padding:4px 0; border-bottom:1px solid #f0ede6}
+.log-line .no,.log-line .path{font-family:var(--mono); font-size:12.5px; overflow-wrap:anywhere}
+.log-line.k-request .no,.log-line.k-request .path{color:var(--request)}
+.log-line.k-response .no,.log-line.k-response .path{color:var(--response)}
+.log-line.k-event .no,.log-line.k-event .path{color:var(--event)}
+.log-line.k-error .no,.log-line.k-error .path{color:var(--error)}
+.log-line.log-result{grid-template-columns:26px minmax(0,1fr); font-weight:600; border-bottom:0; padding-top:6px}
+.log-line.log-result.ok .txt{color:var(--response)}
+.log-line.log-result.fail .txt{color:var(--error)}
+@media (max-width:700px){ .log-line{grid-template-columns:26px minmax(0,1fr)} .log-line .txt{grid-column:2} }
+
+/* ---------- 카드 ---------- */
+.summary{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:14px}
+@media (max-width:700px){ .summary{grid-template-columns:minmax(0,1fr)} }
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px 16px}
+.card.pro{border-top:3px solid var(--response)}
+.card.con{border-top:3px solid var(--error)}
+.card h2{font-size:16px; margin:0 0 6px; line-height:1.4}
+.card p{margin:0 0 6px}
+.card p:last-child{margin-bottom:0}
+.card ul{margin:0; padding-left:18px; font-size:13.5px}
+.card li{margin-bottom:3px; overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Ray Core <span class="en">함수는 Task, 클래스는 Actor</span></h1>
+  <p class="lead">Python 함수와 클래스에 <code>@ray.remote</code>를 붙이면 그대로 분산 실행 단위가 됩니다. 결과는 불변 Object로 저장되고, 코드는 그 값을 가리키는 ObjectRef(future)만 주고받습니다.</p>
+  <p class="ver">Ray 2.61.0 기준 (2026-12 확인). 프로세스 사이의 내부 경로(worker 임대, owner 테이블)는 공식 Ray 2.0 아키텍처 문서를 따른 것이며 그림에서는 단순화했습니다.</p>
+</header>
+
+<section id="context" class="panel" aria-label="설계 철학">
+  <p class="label">설계 철학</p>
+  <div class="principles">
+    <div class="principle" data-p="p1"><b>함수 = Task, 클래스 = Actor</b>상태 없는 함수는 아무 worker에서나 도는 Task로, 상태를 가진 클래스는 전용 프로세스 하나인 Actor로 옮긴다.<span class="src">Ray Core 문서 "Tasks", "Actors"<span class="tag official">공식</span></span></div>
+    <div class="principle" data-p="p2"><b>소수의 범용 프리미티브</b>핵심 프리미티브는 Task, Actor, Object 셋이다. 병렬 전처리든 모델 서버든 용도별 전용 장치 없이 이 셋의 조합으로 만든다고 읽을 수 있다.<span class="src">"three essential primitives: tasks, actors, and objects"<span class="tag official">공식</span></span><span class="src">"셋만으로, 전용 장치 없이"는 문서 문구가 아니라 구조에서 읽은 것<span class="tag interp">해석</span></span></div>
+    <div class="principle" data-p="p3"><b>Object는 불변, ObjectRef는 future</b>값은 한 번 만들어지면 바뀌지 않고, 코드는 값 대신 참조를 넘긴다. 그래서 기다리지 않고 다음 호출을 이어 붙일 수 있다.<span class="src">"Remote objects are immutable", "an object ref (a future)"<span class="tag official">공식</span></span></div>
+    <div class="principle" data-p="p4"><b>상태 유무가 장애 복구를 가른다</b>Task는 다시 실행하면 되므로 자동 재시도가 기본이고, Actor는 쌓인 상태를 되살릴 수 없으므로 재시작하지 않는 것이 기본이다.<span class="src">기본값 max_retries=3 / max_restarts=0에서 읽음<span class="tag interp">해석</span></span></div>
+  </div>
+</section>
+
+<section class="controls panel" aria-label="시뮬레이터 조작">
+  <div class="row">
+    <span class="cap">시나리오</span>
+    <div id="scenario" class="seg">
+      <button type="button" data-scenario="task" aria-pressed="true">1 · Task</button>
+      <button type="button" data-scenario="compose" aria-pressed="false">2 · future 합성</button>
+      <button type="button" data-scenario="actor" aria-pressed="false">3 · Actor</button>
+      <button type="button" data-scenario="store" aria-pressed="false">4 · Object Store</button>
+      <button type="button" data-scenario="fault" aria-pressed="false">5 · 장애 복구</button>
+    </div>
+    <span class="cap">5번에서 죽는 대상</span>
+    <div id="unit" class="seg">
+      <button type="button" data-toggle="unit" data-value="task" aria-pressed="false">Task</button>
+      <button type="button" data-toggle="unit" data-value="actor" aria-pressed="false">Actor</button>
+      <button type="button" data-toggle="unit" data-value="object" aria-pressed="false">Object</button>
+    </div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"><pre><code></code></pre></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="row">
+    <button type="button" class="btn primary" id="btn-order">실행</button>
+    <button type="button" class="btn" id="btn-step">다음 단계</button>
+    <button type="button" class="btn" id="btn-reset">리셋</button>
+    <span class="cap">속도</span>
+    <div id="speed" class="seg">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+    <label class="check off" id="lbl-fail"><input type="checkbox" id="chk-fail" disabled><span id="fail-text">복구되지 않는 경우 (5번 시나리오 전용)</span></label>
+  </div>
+</section>
+
+<div class="main">
+  <section aria-label="구조 다이어그램">
+    <div id="diagram">
+      <svg id="edges" aria-hidden="true">
+        <defs>
+          <marker id="m-request" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#2563a8"/></marker>
+          <marker id="m-response" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#2e7d4f"/></marker>
+          <marker id="m-event" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#7a4fb0"/></marker>
+          <marker id="m-error" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#c0392b"/></marker>
+        </defs>
+        <g id="edge-lines"></g>
+      </svg>
+
+      <div class="top">
+        <div class="group g-proc">
+          <div class="group-label">driver 프로세스<small>Node A에서 실행 · 여기서 만든 ObjectRef의 owner</small></div>
+          <div class="pair">
+            <button type="button" class="node" data-node="driver"><span class="nm">driver 코드</span><span class="sb">평범한 Python 스크립트</span></button>
+            <button type="button" class="node" data-node="owner"><span class="nm">owner 테이블</span><span class="sb">ObjectRef 상태 · 위치 · lineage</span></button>
+          </div>
+        </div>
+        <div class="group">
+          <div class="group-label">제어 평면<small>head node</small></div>
+          <button type="button" class="node" data-node="gcs"><span class="nm">GCS</span><span class="sb">노드 목록 · actor 수명</span><span class="mk d">응답 없음</span></button>
+        </div>
+      </div>
+
+      <div class="nodes">
+        <div class="group gA">
+          <span></span>
+          <button type="button" class="node" data-node="rayletA"><span class="nm">raylet A</span><span class="sb">스케줄러 · 자원</span><span class="mk d">죽음</span></button>
+          <button type="button" class="node" data-node="workerA"><span class="nm">worker A</span><span class="sb">함수 실행용</span><span class="mk d">프로세스 죽음</span></button>
+          <button type="button" class="node n-store" data-node="storeA"><span class="nm">object store A</span><span class="sb">shared memory · 불변 object</span><span class="mk d">내용 사라짐</span></button>
+          <div class="group-label">Node A<small>CPU 4 · GPU 0</small></div>
+        </div>
+        <div class="group gB">
+          <button type="button" class="node" data-node="workerB"><span class="nm">worker B</span><span class="sb">함수 실행용</span><span class="mk d">프로세스 죽음</span></button>
+          <button type="button" class="node" data-node="rayletB"><span class="nm">raylet B</span><span class="sb">스케줄러 · 자원</span><span class="mk d">죽음</span></button>
+          <button type="button" class="node" data-node="actor"><span class="nm">actor 프로세스</span><span class="sb">Counter 전용 · self.n</span><span class="mk d">프로세스 죽음</span><span class="mk r">새 프로세스</span></button>
+          <button type="button" class="node n-store" data-node="storeB"><span class="nm">object store B</span><span class="sb">shared memory · 불변 object</span><span class="mk d">내용 사라짐</span></button>
+          <div class="group-label">Node B<small>CPU 4 · GPU 1</small></div>
+        </div>
+      </div>
+
+      <div class="legend" aria-label="범례">
+        <span><i style="background:var(--request)"></i>요청(호출)</span>
+        <span><i style="background:var(--response)"></i>응답(값·위치)</span>
+        <span><i style="background:var(--event)"></i>비동기 전송·통지</span>
+        <span><i style="background:var(--error)"></i>실패</span>
+        <span>흐린 박스 = 이 시나리오에서 쓰이지 않음</span>
+      </div>
+      <div class="token" id="token"></div>
+    </div>
+
+    <div id="state" class="panel block" aria-live="polite">
+      <p class="label">내부 상태 <span id="state-cap" style="font-weight:400"></span></p>
+      <div class="cells"></div>
+    </div>
+  </section>
+
+  <aside id="detail" class="panel" aria-live="polite"></aside>
+</div>
+
+<section class="panel block" aria-label="단계별 로그">
+  <div class="log-head"><p class="label">단계별 로그</p><span id="status"></span></div>
+  <div id="log"></div>
+</section>
+
+<section class="summary">
+  <div class="card pro">
+    <p class="label">장점</p>
+    <h2>익숙한 Python 코드가 그대로 분산 프로그램이 된다</h2>
+    <p>함수와 클래스라는 이미 아는 단위에 <code>@ray.remote</code>와 <code>.remote()</code>만 붙이면 됩니다. 같은 세 가지 프리미티브로 병렬 전처리, 하이퍼파라미터 탐색, 모델 서버처럼 성격이 다른 일을 한 클러스터에서 조합할 수 있고, ObjectRef를 넘기는 것만으로 의존 그래프가 만들어집니다.</p>
+  </div>
+  <div class="card con">
+    <p class="label">이 철학의 대가</p>
+    <h2>범용인 만큼, 장애 의미와 비용을 사용자가 알아야 한다</h2>
+    <p>Task와 Actor는 문법이 비슷하지만 죽었을 때의 동작이 다릅니다. Actor 상태는 직접 checkpoint해야 하고, ObjectRef는 owner가 죽으면 복구되지 않습니다. 불변 Object라 값을 고치려면 복사해야 하고, 기본 설정에서는 무복사 읽기가 NumPy 배열에 한정됩니다(읽기 전용 PyTorch 텐서용 옵션은 있으나 기본 꺼짐). 호출마다 직렬화와 스케줄링이 끼므로 아주 작은 함수를 수없이 부르면 전용 구조보다 느립니다(마지막 문장은 해석).</p>
+  </div>
+</section>
+
+<section class="card block">
+  <p class="label">철학이 다른 라이브러리</p>
+  <p><b>PyTorch DataLoader</b> — "배치를 만들어 학습 루프에 넘긴다"는 한 가지 일을 위해 전용 worker 프로세스와 전용 큐를 고정된 모양으로 둡니다. Ray는 반대로 용도를 모르는 범용 프리미티브만 두고 모양은 사용자가 조합합니다. → <a href="oss-07-pytorch-dataloader.html" target="_blank">oss-07-pytorch-dataloader.html</a></p>
+  <p><b>유비: PyTorch의 함수형 API와 nn.Module</b> — 상태 없는 함수(<code>F.relu</code>)와 상태를 가진 객체(<code>nn.Module</code>)를 나누는 축이 Ray의 Task와 Actor 구분과 같습니다. Ray는 그 축을 프로세스와 장애 복구 정책까지 끌고 갑니다. → <a href="oss-05-pytorch-functional-vs-module.html" target="_blank">oss-05-pytorch-functional-vs-module.html</a></p>
+</section>
+
+<section class="card block">
+  <p class="label">참고 출처 (확인한 것)</p>
+  <ul>
+    <li><a href="https://docs.ray.io/en/latest/ray-core/walkthrough.html" target="_blank" rel="noopener">Ray Core 개요</a>, <a href="https://docs.ray.io/en/latest/ray-core/key-concepts.html" target="_blank" rel="noopener">Key concepts</a> — 세 가지 프리미티브, Task·Actor·Object 정의</li>
+    <li><a href="https://docs.ray.io/en/latest/ray-core/tasks.html" target="_blank" rel="noopener">Tasks</a>, <a href="https://docs.ray.io/en/latest/ray-core/actors.html" target="_blank" rel="noopener">Actors</a>, <a href="https://docs.ray.io/en/latest/ray-core/actors/task-orders.html" target="_blank" rel="noopener">Actor task 실행 순서</a></li>
+    <li><a href="https://docs.ray.io/en/latest/ray-core/objects.html" target="_blank" rel="noopener">Objects</a>, <a href="https://docs.ray.io/en/latest/ray-core/objects/serialization.html" target="_blank" rel="noopener">Serialization</a> — 불변, NumPy zero-copy, 읽기 전용</li>
+    <li><a href="https://docs.ray.io/en/latest/ray-core/scheduling/index.html" target="_blank" rel="noopener">Scheduling</a> — 자원 기본값, feasible/available, 지역성</li>
+    <li>Fault tolerance: <a href="https://docs.ray.io/en/latest/ray-core/fault_tolerance/tasks.html" target="_blank" rel="noopener">Tasks</a>, <a href="https://docs.ray.io/en/latest/ray-core/fault_tolerance/actors.html" target="_blank" rel="noopener">Actors</a>, <a href="https://docs.ray.io/en/latest/ray-core/fault_tolerance/objects.html" target="_blank" rel="noopener">Objects</a>, <a href="https://docs.ray.io/en/latest/ray-core/fault_tolerance/gcs.html" target="_blank" rel="noopener">GCS</a>, <a href="https://docs.ray.io/en/latest/ray-core/fault_tolerance/nodes.html" target="_blank" rel="noopener">Nodes</a></li>
+    <li><a href="https://docs.google.com/document/d/1tBw9A4j62ruI5omIJbMxly-la5w4q_TjyJgJL_jN2fI/preview" target="_blank" rel="noopener">Ray 2.0 Architecture whitepaper</a> — ownership, worker 임대, GCS의 actor 관리, 작은 object의 inline 반환</li>
+    <li><a href="https://github.com/ray-project/ray/blob/ray-2.61.0/python/ray/_private/ray_constants.py" target="_blank" rel="noopener">ray_constants.py (ray-2.61.0)</a>, <a href="https://github.com/ray-project/ray/blob/ray-2.61.0/python/ray/actor.py" target="_blank" rel="noopener">actor.py</a> — 기본값 확인, <a href="https://github.com/ray-project/ray/releases" target="_blank" rel="noopener">릴리스 목록</a></li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const fmt=s=>esc(s).replace(/\[\[(.+?)\]\]/g,'<code>$1</code>');
+const hl=code=>esc(code).replace(/(^|\s)(#.*)$/gm,'$1<span class="c-c">$2</span>');
+
+const NAMES={driver:'driver 코드',owner:'owner 테이블',gcs:'GCS',rayletA:'raylet A',workerA:'worker A',storeA:'store A',rayletB:'raylet B',workerB:'worker B',actor:'actor',storeB:'store B'};
+
+const PRINC={
+  p1:'함수 = Task, 클래스 = Actor', p2:'소수의 범용 프리미티브',
+  p3:'Object는 불변, ObjectRef는 future', p4:'상태 유무가 장애 복구를 가른다'
+};
+
+/* ================= 박스 상세 ================= */
+const rayletCode=(n,gpu)=>`# 단순화: 노드마다 하나씩 있는 raylet의 스케줄러
+class Raylet${n}:
+    total     = {"CPU": 4, "GPU": ${gpu}}
+    available = {"CPU": 4, "GPU": ${gpu}}
+
+    def request_worker_lease(self, need):   # 예: {"CPU": 1}
+        if any(self.total[k] < v for k, v in need.items()):
+            return "infeasible"             # 이 노드로는 불가능
+        ...  # 여유가 있으면 자원을 잡고 worker 주소를 준다`;
+const workerCode=`@ray.remote(num_cpus=1, max_retries=3)   # 둘 다 기본값
+def f(x):
+    # x는 ObjectRef가 아니라 이미 풀린 값으로 들어온다
+    return x.mean()
+
+# worker 프로세스는 task가 끝나면 다른 함수에 재사용된다.
+# 함수 밖에 남는 상태가 없으니, 죽으면 다른 worker에서
+# 같은 명세로 다시 실행하면 된다.`;
+const storeCode=`ref = ray.put(np.zeros(10**7))   # shared memory에 한 번 기록
+a = ray.get(ref)                 # NumPy: 복사 없이 같은 메모리를 본다
+a.flags.writeable                # False, 읽기 전용
+b = a.copy()                     # 고치려면 프로세스 메모리로 복사
+b[0] = 1.0
+
+d = ray.get(ray.put({"k": [1, 2]}))   # dict는 역직렬화로 새 객체`;
+const DETAIL={
+  driver:{kind:'사용자 프로세스', name:'driver 코드',
+    role:'사용자가 실행한 최상위 Python 스크립트입니다. [[.remote()]]를 부르면 함수가 그 자리에서 실행되지 않고, 결과를 가리키는 ObjectRef만 즉시 돌아옵니다. 값이 실제로 필요한 곳에서만 [[ray.get]]으로 기다립니다.',
+    code:`import ray
+ray.init()
+
+@ray.remote            # 함수에 붙이면 Task
+def f(x):
+    return x * 2
+
+ref = f.remote(21)     # 즉시 ObjectRef(future)가 돌아온다
+print(ray.get(ref))    # 값이 필요할 때만 기다린다 → 42`,
+    yes:'자기 함수와 클래스, 손에 든 ObjectRef', no:'task가 어느 노드의 어떤 프로세스에서 도는지'},
+  owner:{kind:'driver 안의 Ray 라이브러리 (단순화)', name:'owner 테이블',
+    role:'task를 제출한 프로세스가 그 결과 ObjectRef의 owner가 됩니다. owner는 값의 상태, 값이 있는 노드, 그 값을 만든 task 명세(lineage)를 자기 프로세스 안에 기록하고, worker를 빌려 task를 직접 보냅니다. 이 메타데이터가 중앙 서버가 아니라 owner에 있기 때문에 owner가 죽으면 그 object는 복구할 수 없습니다.',
+    code:`# 단순화: owner 프로세스가 ObjectRef마다 들고 있는 기록
+owned = {
+    ref_y: {
+        "state": "PENDING",          # 끝나면 READY
+        "locations": [],             # 값이 있는 노드들
+        "lineage": ("f", (1,)),      # 값을 만든 task 명세
+        "retries_left": 3,           # max_retries 기본값
+    },
+}`,
+    yes:'자기가 만든 ref의 상태, 위치, 다시 만드는 방법', no:'다른 프로세스가 owner인 object의 메타데이터 (그 owner에게 물어야 한다)'},
+  gcs:{kind:'head node의 서버', name:'GCS (Global Control Service)',
+    role:'클러스터 수준의 메타데이터, 곧 노드 목록과 actor의 위치·수명을 관리합니다. actor 생성과 재시작은 GCS를 거치지만, 일반 task 제출과 actor 메서드 호출은 거치지 않습니다. 기본 설정에서는 데이터를 메모리에만 두므로 GCS가 죽으면 클러스터 전체가 실패합니다.',
+    code:`# 단순화: GCS가 가진 클러스터 수준의 표
+nodes  = {"A": "ALIVE", "B": "ALIVE"}
+actors = {
+    "Counter#1": {
+        "state": "ALIVE", "node": "B",
+        "max_restarts": 0,           # 기본값: 재시작 안 함
+        "num_restarts": 0,
+    },
+}`,
+    yes:'어떤 노드가 살아 있는지, actor가 어디 있고 몇 번 재시작했는지', no:'개별 task와 object (그것은 각 owner가 안다)'},
+  rayletA:{kind:'노드마다 하나', name:'raylet A',
+    role:'노드의 자원 장부를 들고 worker 프로세스를 빌려주는 스케줄러입니다. 자원은 [[num_cpus]]처럼 선언된 논리적 수량이며, 이 노드가 요구량을 가지고 있는지(feasible)와 지금 비어 있는지(available)를 따집니다. raylet이 죽으면 그 노드 전체가 죽은 것으로 처리됩니다.',
+    code:rayletCode('A',0), yes:'이 노드의 논리 자원과 worker 프로세스들', no:'함수가 무엇을 계산하는지, 결과가 누구에게 쓰이는지'},
+  rayletB:{kind:'노드마다 하나', name:'raylet B',
+    role:'Node B의 스케줄러입니다. 이 그림에서 GPU는 Node B에만 있으므로 [[num_gpus=1]]을 선언한 task는 이 raylet만 받아 줄 수 있습니다. actor 전용 프로세스를 띄우는 것도 raylet의 일입니다.',
+    code:rayletCode('B',1), yes:'이 노드의 논리 자원과 worker 프로세스들', no:'함수가 무엇을 계산하는지, 결과가 누구에게 쓰이는지'},
+  workerA:{kind:'stateless worker 프로세스', name:'worker A',
+    role:'[[@ray.remote]] 함수를 실행하는 프로세스입니다. 특정 함수에 묶여 있지 않고, task 하나가 끝나면 다른 task에 다시 빌려줍니다. 인자로 받은 ObjectRef는 실행 전에 값으로 풀리고, 결과가 크면 같은 노드의 object store에 넣습니다.',
+    code:workerCode, yes:'받은 task 명세와 풀린 인자 값', no:'이전에 실행한 task (기억하는 상태가 없다)'},
+  workerB:{kind:'stateless worker 프로세스', name:'worker B',
+    role:'worker A와 같은 종류의 프로세스가 다른 노드에 있는 것입니다. 어느 쪽에서 실행되든 결과가 같아야 하므로, Ray는 task가 시스템 장애로 죽으면 다른 worker에서 같은 명세를 다시 실행합니다.',
+    code:workerCode, yes:'받은 task 명세와 풀린 인자 값', no:'이전에 실행한 task (기억하는 상태가 없다)'},
+  actor:{kind:'actor 전용 worker 프로세스', name:'actor 프로세스 (Counter)',
+    role:'클래스 인스턴스 하나를 위해 띄운 전용 프로세스입니다. [[self.n]] 같은 상태는 이 프로세스 메모리에만 있고, 메서드 호출은 기본적으로 한 번에 하나씩 실행됩니다. 프로세스가 죽으면 상태도 사라지며, 재시작을 켜도 생성자만 다시 실행됩니다.',
+    code:`@ray.remote                      # 클래스에 붙이면 Actor
+class Counter:
+    def __init__(self):
+        self.n = 0               # 이 프로세스 메모리에만 있는 상태
+
+    def inc(self):
+        self.n += 1
+        return self.n
+# 기본값: max_restarts=0, max_task_retries=0`,
+    yes:'자기 상태(self.n)와 도착한 메서드 호출의 순서', no:'죽기 전의 상태 (직접 checkpoint하지 않았다면)'},
+  storeA:{kind:'노드마다 하나 · shared memory', name:'object store A',
+    role:'큰 값이 놓이는 노드별 공유 메모리입니다. 한 번 들어간 object는 불변이라, 같은 노드의 여러 프로세스가 같은 메모리를 읽어도 되고 다른 노드에 사본을 두어도 맞출 필요가 없습니다. 기본 설정에서 복사 없이 읽히는 것은 NumPy 배열이며(읽기 전용 PyTorch 텐서용 옵션은 기본 꺼짐), 그 밖의 Python 객체는 역직렬화하면서 새 객체가 됩니다.',
+    code:storeCode, yes:'object ID와 그 바이트', no:'누가 owner인지, 값을 어떻게 다시 만드는지'},
+  storeB:{kind:'노드마다 하나 · shared memory', name:'object store B',
+    role:'Node B의 object store입니다. 다른 노드의 worker가 값을 필요로 하면 store 사이에 사본이 네트워크로 전송됩니다. 노드가 죽으면 이 안의 사본도 함께 사라지고, 다른 사본이나 lineage가 없으면 값을 잃습니다.',
+    code:storeCode, yes:'object ID와 그 바이트', no:'누가 owner인지, 값을 어떻게 다시 만드는지'}
+};
+
+/* ================= 시나리오 ================= */
+const S=(from,to,kind,text,state,mark)=>({from,to,kind,text,state,mark});
+
+const FLOWS={
+task:{
+  princ:['p1','p2'], prims:['Task','Object'],
+  why:'함수 하나가 Task 하나가 됩니다. 전용 큐나 워커 풀 없이, 자원 선언과 큰 인자의 위치만으로 실행할 곳이 정해집니다.',
+  code:`@ray.remote(num_cpus=2)
+def f(x): return x.mean()
+
+ref = f.remote(x)      # 즉시 제출, ref 반환. x(80MB)는 Node B의 store에
+print(ray.get(ref))    # 결과를 기다릴 뿐, 실행은 이미 시작됐다`,
+  init:[['drv','driver 코드','시작 전'],['own','owner 테이블 (driver)','x → READY · 80MB · 위치 [Node B]'],['wB','worker B','대기'],
+        ['resA','Node A 자원','CPU 4/4 비어 있음'],['resB','Node B 자원','CPU 4/4 비어 있음'],['stB','object store B','x (80MB)']],
+  steps:[
+    S('driver','owner','request','[[f.remote(x)]] 호출. driver 안에서 함수가 실행되는 것이 아니라 task 명세(함수 f, 인자 x, 자원 CPU 2)가 만들어져 곧바로 제출된다. 결과를 가리킬 ObjectRef는 즉시 돌아오고, 아래 단계들은 driver가 기다리지 않아도 뒤에서 진행된다.',{drv:'ref를 받고 다음 줄로 진행',own:'x → READY · 80MB · 위치 [Node B]\nref → PENDING · lineage f(x)'}),
+    S('owner','rayletB','request','지역성: 큰 인자 x가 Node B의 object store에 있으므로, owner가 Node B의 raylet에 worker 임대를 요청한다. 요구 자원은 {CPU: 2}.'),
+    S('rayletB','workerB','request','raylet B가 자원 장부를 본다. CPU 2를 가진 노드이고(feasible) 지금 비어 있다(available). CPU 2를 잡고 worker B를 빌려준다.',{resB:'CPU 2/4 비어 있음 (f가 2 사용)',wB:'f에 임대됨'}),
+    S('rayletB','owner','response','임대한 worker B의 주소를 owner에게 돌려준다. 스케줄러의 일은 여기까지다.'),
+    S('owner','workerB','request','owner가 task 명세를 worker B에 직접 보낸다. GCS나 raylet을 거치지 않는다.'),
+    S('storeB','workerB','response','worker B가 인자를 푼다. x는 같은 노드의 shared memory에 있어 네트워크 전송 없이 읽는다. 함수 본문에는 ObjectRef가 아니라 값이 들어간다.',{wB:'f(x) 실행 중'}),
+    S('driver','owner','request','[[ray.get(ref)]] 호출. f는 이미 worker B에서 실행 중이다. get은 실행을 시작시키는 것이 아니라 결과가 준비될 때까지 기다릴 뿐이다.',{drv:'ray.get(ref)에서 대기'}),
+    S('workerB','owner','response','f 실행 끝. 결과가 작아서(기본 100KB 이하) object store를 거치지 않고 owner에게 바로 돌아간다. 임대가 끝나 CPU 2가 풀린다.',{own:'x → READY · 80MB · 위치 [Node B]\nref → READY · 값 0.0 (owner 프로세스 안)',resB:'CPU 4/4 비어 있음',wB:'대기 (다른 함수에 재사용 가능)'}),
+    S('owner','driver','response','[[ray.get(ref)]]가 0.0을 돌려준다.',{drv:'0.0 출력'})
+  ],
+  ok:true, result:'결과: 함수 하나가 Task 하나로 실행됐다. driver는 ObjectRef를 먼저 받았고 실행은 .remote() 직후 시작됐으며, 실행 위치는 자원 선언(CPU 2)과 큰 인자의 위치(Node B)로 정해졌다.'
+},
+compose:{
+  princ:['p3','p2'], prims:['Task','Object'],
+  why:'ObjectRef가 future라서 값을 기다리지 않고 다음 호출의 인자로 넘길 수 있습니다. 별도의 그래프 API 없이 Task와 Object만으로 의존 그래프가 만들어집니다.',
+  code:`# g는 @ray.remote(num_gpus=1), GPU는 Node B에만 있다
+y = f.remote(1)        # 즉시 제출. y는 80MB 배열이 될 ObjectRef
+z = g.remote(y)        # y를 get 하지 않고 넘긴다. g는 y가 준비되면 실행
+print(ray.get(z))      # driver가 기다리는 곳은 여기 한 번`,
+  init:[['drv','driver 코드','시작 전'],['own','owner 테이블 (driver)','(비어 있음)'],['net','driver를 지나간 y의 바이트','0'],
+        ['stA','object store A','(비어 있음)'],['stB','object store B','(비어 있음)'],['res','자원','Node A: CPU 4 · GPU 0\nNode B: CPU 4 · GPU 1']],
+  steps:[
+    S('driver','owner','request','[[y = f.remote(1)]]. ObjectRef y가 즉시 돌아온다. 값은 아직 없지만 f의 제출은 이 호출과 함께 시작된다.',{drv:'y를 받음',own:'y → PENDING · lineage f(1)'}),
+    S('owner','rayletA','request','f를 위해 worker 임대를 요청한다. 요구 자원은 기본값 {CPU: 1}. raylet A가 worker A를 빌려준다. driver는 이를 기다리지 않고 다음 줄로 간다.'),
+    S('owner','workerA','request','f의 명세를 worker A에 직접 보낸다. f(1) 실행 시작.'),
+    S('driver','owner','request','[[z = g.remote(y)]]. y를 get 하지 않고 ObjectRef 그대로 넘긴다. y가 아직 준비되지 않았으므로 owner는 "g는 y에 의존한다"고 적어 두고, g는 y가 준비될 때까지 어디에도 보내지 않는다.',{drv:'z를 받음',own:'y → PENDING · lineage f(1)\nz → PENDING · lineage g(y) · y를 기다림'}),
+    S('driver','owner','request','[[ray.get(z)]]. driver는 여기서 처음으로 기다린다. f는 이미 실행 중이고, get은 아무것도 시작시키지 않는다. 결과를 기다릴 뿐이다.',{drv:'ray.get(z)에서 대기'}),
+    S('workerA','storeA','response','f의 결과 y는 80MB라서 worker A가 같은 노드의 object store에 넣는다. 한 번 들어간 object는 바뀌지 않는다.',{stA:'y (80MB)'}),
+    S('workerA','owner','response','owner에게는 y의 위치(Node A)만 알린다. 80MB 값 자체는 driver로 가지 않는다.',{own:'y → READY · 위치 [Node A]\nz → PENDING · lineage g(y) · 의존성 충족'}),
+    S('owner','rayletB','request','y가 준비되어 이제 g를 스케줄한다. driver가 get을 불러서가 아니라 의존성이 채워졌기 때문이다. g는 {GPU: 1}을 선언했고 GPU는 Node B에만 있다. y가 Node A에 있어도 Node A는 infeasible이다. (단순화: raylet 사이에 요청이 넘겨지는 과정 생략)'),
+    S('storeA','storeB','event','g의 인자를 채우기 위해 y의 사본이 store A에서 store B로 네트워크 전송된다. driver는 이 경로에 없다. 불변이라 두 사본을 맞출 필요가 없다.',{stB:'y 사본 (80MB)',own:'y → READY · 위치 [Node A, Node B]\nz → PENDING · lineage g(y) · 의존성 충족'}),
+    S('owner','workerB','request','g의 명세를 worker B에 직접 보낸다.'),
+    S('storeB','workerB','response','worker B가 store B에서 y를 읽는다. g의 본문에는 ObjectRef가 아니라 배열 값이 들어간다.'),
+    S('workerB','owner','response','g의 결과 z는 작은 숫자라 owner에게 바로 돌아간다.',{own:'y → READY · 위치 [Node A, Node B]\nz → READY · 값 (owner 프로세스 안)'}),
+    S('owner','driver','response','[[ray.get(z)]]가 값을 돌려준다.',{drv:'z 값 출력',net:'여전히 0\ny는 store A → store B로만 이동'})
+  ],
+  ok:true, result:'결과: driver는 y를 한 번도 받지 않았다. ObjectRef를 넘기는 것만으로 f → g 순서와 데이터 이동이 정해졌고, 80MB는 store 사이로만 움직였다.'
+},
+actor:{
+  princ:['p1'], prims:['Actor','Object'],
+  why:'클래스 하나가 전용 프로세스 하나가 됩니다. 상태는 그 프로세스 안에 살고, 호출은 한 번에 하나씩 실행됩니다. Task와 달리 아무 worker에서나 돌 수 없습니다.',
+  code:`c = Counter.remote()                        # 전용 프로세스 + __init__
+refs = [c.inc.remote() for _ in range(3)]   # 기다리지 않고 3번 호출
+print(ray.get(refs))                        # [1, 2, 3]`,
+  init:[['drv','driver 코드','시작 전'],['gcs','GCS의 actor 표','(없음)'],['act','actor 프로세스','(없음)'],
+        ['own','owner 테이블 (driver)','(비어 있음)'],['q','actor에 도착해 기다리는 호출','(없음)'],['n','self.n','(없음)']],
+  steps:[
+    S('driver','owner','request','[[Counter.remote()]]. actor handle c가 즉시 돌아온다.',{drv:'handle c를 받음'}),
+    S('owner','gcs','request','actor를 GCS에 등록한다. Task 제출은 owner가 직접 하지만, actor의 수명은 GCS가 중앙에서 관리한다.',{gcs:'Counter#1 → PENDING\nmax_restarts=0 (기본값)'}),
+    S('gcs','rayletB','request','GCS가 actor를 놓을 노드를 정하고 그 raylet에 전용 worker를 요청한다. 기본 actor는 스케줄할 때 CPU 1이 필요하고 실행 중에는 0을 점유한다. (단순화)'),
+    S('rayletB','actor','request','Counter 전용 프로세스를 띄우고 [[__init__]]을 실행한다. self.n = 0이 이 프로세스 메모리에 생긴다.',{act:'Node B · 살아 있음',n:'0'}),
+    S('gcs','owner','response','actor의 주소를 호출자에게 알린다.',{gcs:'Counter#1 → ALIVE · Node B\nmax_restarts=0 (기본값)'}),
+    S('owner','actor','request','[[c.inc.remote()]] 세 번. 매번 ObjectRef를 즉시 받고, 호출은 GCS나 raylet을 거치지 않고 actor 프로세스로 직접 간다. 같은 호출자가 보낸 순서대로 쌓인다.',{own:'r1, r2, r3 → PENDING',q:'inc#1, inc#2, inc#3',drv:'ref 3개를 받음'}),
+    S('driver','owner','request','[[ray.get(refs)]]. 세 결과를 기다린다.',{drv:'ray.get(refs)에서 대기'}),
+    S('actor','owner','response','inc#1 실행: self.n 0 → 1, 1을 돌려준다. 기본 actor는 한 번에 메서드 하나만 실행한다.',{q:'inc#2, inc#3',n:'1',own:'r1 → READY(1) · r2, r3 → PENDING'}),
+    S('actor','owner','response','inc#2 실행: self.n 1 → 2. 앞 호출이 남긴 상태 위에서 실행된다.',{q:'inc#3',n:'2',own:'r1, r2 → READY(1, 2) · r3 → PENDING'}),
+    S('actor','owner','response','inc#3 실행: self.n 2 → 3.',{q:'(없음)',n:'3',own:'r1, r2, r3 → READY(1, 2, 3)'}),
+    S('owner','driver','response','[[ray.get(refs)]]가 [1, 2, 3]을 돌려준다.',{drv:'[1, 2, 3] 출력'})
+  ],
+  ok:true, result:'결과: 클래스 하나가 전용 프로세스 하나가 됐다. 세 호출은 제출 순서대로 하나씩 실행됐고 self.n은 actor 프로세스 메모리에만 있다.'
+},
+store:{
+  princ:['p3'], prims:['Task','Object'],
+  why:'Object가 불변이라서 같은 노드에서는 메모리를 공유하고, 다른 노드에는 사본을 두어도 됩니다. 다만 기본 설정에서 복사 없이 읽히는 것은 NumPy 배열뿐입니다(읽기 전용 PyTorch 텐서용 옵션은 기본 꺼짐).',
+  code:`ref = ray.put(np.zeros(10**7))        # 80MB를 Node A의 store에 기록
+a = ray.get(ref)                      # 복사 없음, 대신 읽기 전용
+r = [use.remote(ref) for _ in "AB"]   # worker A와 worker B가 읽는다
+d = ray.put({"k": list(range(10**6))})   # NumPy가 아닌 객체
+use.remote(d)`,
+  init:[['drv','driver 프로세스 메모리','arr 원본 (80MB)'],['stA','object store A','(비어 있음)'],['stB','object store B','(비어 있음)'],
+        ['cp','80MB 배열의 실제 사본 수','1 (driver의 원본)'],['wA','worker A 메모리','(없음)'],['wB','worker B 메모리','(없음)'],['own','owner 테이블 (driver)','(비어 있음)']],
+  steps:[
+    S('driver','storeA','request','[[ray.put(arr)]]. 배열이 직렬화되어(pickle protocol 5, 버퍼는 따로) Node A의 shared memory에 기록된다. 이 한 번은 복사다.',{stA:'arr (80MB, 읽기 전용)',cp:'2 (원본 + store A)'}),
+    S('driver','owner','event','ref의 owner는 ray.put을 호출한 driver다. 이 object를 만든 task가 없으므로 lineage도 없다. 잃어버리면 다시 만들 수 없다.',{own:'ref → READY · 위치 [Node A] · lineage 없음'}),
+    S('storeA','driver','response','[[a = ray.get(ref)]]. NumPy 배열은 shared memory를 그대로 가리키는 배열로 돌아온다. 복사가 없는 대신 읽기 전용이라 a에 쓰려면 먼저 [[a.copy()]]를 해야 한다.',{drv:'arr 원본 (80MB)\na → store A를 가리킴 (복사 없음)'}),
+    S('owner','workerA','request','[[use.remote(ref)]] 첫 번째가 worker A로 간다. (worker 임대 단계 생략)'),
+    S('storeA','workerA','response','같은 노드의 worker는 같은 shared memory를 읽는다. 80MB가 다시 복사되지 않는다.',{wA:'x → store A를 가리킴 (복사 없음)'}),
+    S('owner','workerB','request','두 번째는 Node B의 worker B로 갔다고 하자.'),
+    S('storeA','storeB','event','다른 노드와는 메모리를 공유할 수 없으므로 사본이 store B로 전송된다. 불변이라 사본끼리 맞출 일이 없다.',{stB:'arr 사본 (80MB, 읽기 전용)',cp:'3 (원본 + store A + store B)',own:'ref → READY · 위치 [Node A, Node B] · lineage 없음'}),
+    S('storeB','workerB','response','worker B는 자기 노드의 store B를 복사 없이 읽는다.',{wB:'x → store B를 가리킴 (복사 없음)'}),
+    S('driver','storeA','request','[[ray.put(dict)]]. NumPy가 아닌 Python 객체는 pickle된 바이트로 저장된다.',{stA:'arr (80MB, 읽기 전용)\nd (pickle 바이트)'}),
+    S('owner','workerA','request','[[use.remote(d)]]가 worker A로 간다.'),
+    S('storeA','workerA','response','dict와 list는 역직렬화하면서 worker 메모리에 새 Python 객체가 만들어진다. 기본 설정에서 무복사 읽기는 NumPy 배열에 한정된다(읽기 전용 PyTorch 텐서용 옵션은 기본 꺼짐).',{wA:'x → store A를 가리킴 (복사 없음)\nd → 새로 만든 Python 객체 (복사됨)'})
+  ],
+  ok:true, result:'결과: 80MB 배열은 노드마다 한 벌만 있고 그 노드의 프로세스들이 함께 읽었다. dict는 읽는 프로세스마다 새 객체가 됐다. 어느 쪽도 store 안의 값은 고칠 수 없다.'
+}
+};
+
+const FAULT={
+task:{
+ failLabel:'복구되지 않는 경우: 코드가 던진 예외',
+ ok:{
+  princ:['p4'], why:'Task는 함수 밖에 상태가 없으므로, 죽으면 owner가 보관한 같은 명세를 다른 worker에서 다시 실행하면 됩니다.',
+  code:`@ray.remote      # 기본값: max_retries=3, retry_exceptions=False
+def f(x): ...
+ref = f.remote(1)
+# 실행 중 worker B 프로세스가 죽는다 (시스템 장애)
+print(ray.get(ref))   # 재시도 뒤 정상 값`,
+  init:[['drv','driver 코드','시작 전'],['own','owner 테이블 (driver)','(비어 있음)'],['rt','남은 재시도','(해당 없음)'],
+        ['wB','worker B','대기'],['wA','worker A','대기'],['lost','잃은 것','없음']],
+  steps:[
+    S('driver','owner','request','[[f.remote(1)]]. owner가 task 명세를 보관한다. 이 명세가 재시도의 재료다.',{drv:'ref를 받음',own:'ref → PENDING · lineage f(1)',rt:'3 (max_retries 기본값)'}),
+    S('owner','workerB','request','명세를 worker B에 보내 f(1) 실행을 시작한다. (worker 임대 단계 생략)',{wB:'f(1) 실행 중'}),
+    S('driver','owner','request','[[ray.get(ref)]]에서 기다린다.',{drv:'ray.get(ref)에서 대기'}),
+    S('workerB','owner','error','worker B 프로세스가 실행 도중 죽었다. 프로세스 크래시나 머신 장애 같은 시스템 장애다. owner가 이를 알게 된다.',{wB:'죽음',lost:'f(1)의 계산 중이던 부분\n(함수 밖 상태는 원래 없었다)'},{workerB:'dead'}),
+    S('owner','rayletA','request','시스템 장애이므로 Ray가 자동으로 재시도한다. owner가 보관하던 같은 명세로 다른 worker를 빌린다.',{rt:'2'}),
+    S('owner','workerA','request','worker A에서 f(1)을 처음부터 다시 실행한다.',{wA:'f(1) 실행 중'}),
+    S('workerA','owner','response','f(1)이 끝나 결과가 owner에게 돌아간다.',{own:'ref → READY',wA:'대기'}),
+    S('owner','driver','response','[[ray.get(ref)]]가 정상 값을 돌려준다. driver 코드는 장애가 있었는지 알지 못한다.',{drv:'값 출력'})
+  ],
+  ok:true, result:'결과: 복구됨. Task는 상태가 없어서 다시 실행하는 것만으로 충분했다. 재시도는 기본 3회이고 -1이면 무한, 0이면 끈다.'
+ },
+ fail:{
+  princ:['p4'], why:'같은 Task라도 worker가 죽은 것(시스템 장애)과 코드가 예외를 던진 것(애플리케이션 장애)은 다르게 다룹니다.',
+  code:`@ray.remote      # 기본값: max_retries=3, retry_exceptions=False
+def f(x):
+    raise ValueError("bad input")   # 코드가 던진 예외
+ref = f.remote(1)
+print(ray.get(ref))   # 재시도 없이 예외가 올라온다`,
+  init:[['drv','driver 코드','시작 전'],['own','owner 테이블 (driver)','(비어 있음)'],['rt','남은 재시도','(해당 없음)'],
+        ['wB','worker B','대기'],['lost','잃은 것','없음']],
+  steps:[
+    S('driver','owner','request','[[f.remote(1)]]. owner가 task 명세를 보관한다.',{drv:'ref를 받음',own:'ref → PENDING · lineage f(1)',rt:'3 (max_retries 기본값)'}),
+    S('owner','workerB','request','명세를 worker B에 보내 f(1)을 실행한다. (worker 임대 단계 생략)',{wB:'f(1) 실행 중'}),
+    S('driver','owner','request','[[ray.get(ref)]]에서 기다린다.',{drv:'ray.get(ref)에서 대기'}),
+    S('workerB','owner','error','f가 ValueError를 던졌다. worker 프로세스는 멀쩡하고, 예외가 task의 결과로 돌아간다. 애플리케이션 예외는 기본적으로 재시도하지 않는다(retry_exceptions=False).',{wB:'대기 (프로세스는 살아 있음)',own:'ref → 실패 · ValueError',rt:'3 그대로 (쓰지 않음)'}),
+    S('owner','driver','error','[[ray.get(ref)]]에서 예외가 다시 발생한다(RayTaskError). 재시도를 원하면 [[retry_exceptions=True]]를 직접 켜야 한다.',{drv:'RayTaskError(ValueError)'})
+  ],
+  ok:false, result:'결과: 재시도 없음. 자동 재시도는 worker나 노드가 죽은 시스템 장애에만 기본 적용된다. 코드가 던진 예외는 그대로 호출자에게 전달된다.'
+ }
+},
+actor:{
+ failLabel:'복구되지 않는 경우: 기본 actor (max_restarts=0)',
+ ok:{
+  princ:['p4','p1'], why:'Actor는 재시작을 켜도 생성자만 다시 실행됩니다. 프로세스는 돌아오지만 그동안 쌓인 상태는 돌아오지 않습니다.',
+  code:`c = Counter.options(max_restarts=1).remote()
+ray.get([c.inc.remote() for _ in range(3)])   # self.n = 3
+# actor 프로세스가 죽는다 → Ray가 재시작한다
+print(ray.get(c.inc.remote()))                # 4가 아니라 1`,
+  init:[['drv','driver 코드','inc 3회 완료'],['gcs','GCS의 actor 표','Counter#1 → ALIVE · Node B\n재시작 0/1'],['act','actor 프로세스','살아 있음'],
+        ['n','self.n','3'],['lost','잃은 것','없음']],
+  steps:[
+    S('actor','gcs','error','actor 프로세스가 죽었다. self.n = 3은 그 프로세스 메모리에만 있었으므로 함께 사라진다. 사망이 GCS에 알려진다. (단순화: 감지 경로 생략)',{act:'죽음',n:'(사라짐)',lost:'self.n = 3',gcs:'Counter#1 → RESTARTING\n재시작 0/1'},{actor:'dead'}),
+    S('gcs','rayletB','request','actor의 수명은 GCS가 관리한다. max_restarts=1이 남아 있으므로 재시작을 지시한다.'),
+    S('rayletB','actor','request','새 프로세스에서 생성자 [[__init__]]만 다시 실행한다. 이전의 inc 3회는 다시 실행되지 않는다. self.n = 0.',{act:'살아 있음 (새 프로세스)',n:'0',gcs:'Counter#1 → ALIVE · Node B\n재시작 1/1'},{actor:'reborn'}),
+    S('gcs','owner','event','새 actor의 주소가 handle을 가진 쪽에 알려진다.'),
+    S('driver','owner','request','[[c.inc.remote()]]를 다시 호출하고 [[ray.get]]으로 기다린다.',{drv:'ray.get에서 대기'}),
+    S('owner','actor','request','호출이 새 actor 프로세스로 직접 간다.'),
+    S('actor','owner','response','inc 실행: self.n 0 → 1. 1을 돌려준다.',{n:'1'}),
+    S('owner','driver','response','[[ray.get]]이 1을 돌려준다. 죽지 않았다면 4였을 값이다.',{drv:'1 출력 (기대값 4)'})
+  ],
+  ok:true, result:'결과: 프로세스는 복구됐지만 상태는 초기화됐다. Ray가 되돌려 주는 것은 생성자까지다. 상태를 이어 가려면 직접 checkpoint하고 __init__에서 읽어 와야 한다.'
+ },
+ fail:{
+  princ:['p4'], why:'Task였다면 세 번까지 다시 실행했을 상황입니다. Actor는 기본값이 "재시작 안 함"이라 죽으면 그대로 끝납니다.',
+  code:`c = Counter.remote()     # 기본값: max_restarts=0, max_task_retries=0
+ray.get([c.inc.remote() for _ in range(3)])   # self.n = 3
+# actor 프로세스가 죽는다
+ray.get(c.inc.remote())  # RayActorError`,
+  init:[['drv','driver 코드','inc 3회 완료'],['gcs','GCS의 actor 표','Counter#1 → ALIVE · Node B\nmax_restarts=0 (기본값)'],['act','actor 프로세스','살아 있음'],
+        ['n','self.n','3'],['lost','잃은 것','없음']],
+  steps:[
+    S('actor','gcs','error','actor 프로세스가 죽었다. self.n = 3이 함께 사라진다. 사망이 GCS에 알려진다. (단순화: 감지 경로 생략)',{act:'죽음',n:'(사라짐)',lost:'self.n = 3'},{actor:'dead'}),
+    S('gcs','owner','event','max_restarts=0(기본값)이므로 GCS는 재시작하지 않고 actor를 DEAD로 표시한다. handle을 가진 쪽에 알려진다.',{gcs:'Counter#1 → DEAD\n재시작하지 않음'}),
+    S('driver','owner','request','[[c.inc.remote()]]를 호출하고 [[ray.get]]으로 기다린다.',{drv:'ray.get에서 대기'}),
+    S('owner','driver','error','[[ray.get]]에서 RayActorError가 발생한다. 이후 이 handle로 하는 모든 호출이 같은 오류를 낸다.',{drv:'RayActorError'})
+  ],
+  ok:false, result:'결과: 복구 없음. 기본 actor는 재시작하지 않고(max_restarts=0) 메서드 호출도 재시도하지 않는다(max_task_retries=0). 상태를 Ray가 다시 만들 수 없기 때문이라고 읽을 수 있다(해석).'
+ }
+},
+object:{
+ failLabel:'복구되지 않는 경우: owner가 죽음',
+ ok:{
+  princ:['p4','p3'], why:'Object는 불변이고 "어떤 task가 만들었는지"가 owner에 남아 있으므로, 사본을 잃어도 그 task를 다시 실행해 되살릴 수 있습니다.',
+  code:`y = f.remote(1)        # 80MB 결과, Node B의 store에만 있다
+# Node B가 죽어 y의 사본이 사라진다
+z = g.remote(y)
+print(ray.get(z))      # owner(driver)가 lineage로 f를 다시 실행`,
+  init:[['drv','driver 코드','y = f.remote(1) 완료'],['own','owner 테이블 (driver)','y → READY · 위치 [Node B]\nlineage f(1) · 재시도 3회 남음'],['nb','Node B','살아 있음'],
+        ['stB','object store B','y (80MB)'],['stA','object store A','(비어 있음)']],
+  steps:[
+    S('rayletB','gcs','error','Node B 전체가 죽었다. GCS가 노드를 죽은 것으로 표시한다. store B에 있던 y의 유일한 사본이 사라진다.',{nb:'죽음',stB:'(사라짐)'},{rayletB:'dead',workerB:'dead',storeB:'dead'}),
+    S('gcs','owner','event','노드 사망이 owner에게 전해지고, owner는 y의 위치에서 Node B를 지운다. (단순화)',{own:'y → 사본 없음 · 위치 []\nlineage f(1) · 재시도 3회 남음'}),
+    S('driver','owner','request','[[z = g.remote(y)]] 뒤 [[ray.get(z)]]. driver 코드는 y가 사라진 것을 모른다.',{drv:'ray.get(z)에서 대기'}),
+    S('owner','workerA','request','g를 실행하려면 y가 필요한데 어느 노드에도 사본이 없다. owner가 가지고 있던 lineage, 곧 f(1)을 다시 제출한다. owner가 살아 있어서 가능한 일이다.',{own:'y → 재구성 중\nlineage f(1) · 재시도 2회 남음'}),
+    S('workerA','storeA','response','worker A가 f(1)을 다시 실행해 y를 store A에 넣는다.',{stA:'y (80MB, 다시 만든 것)'}),
+    S('workerA','owner','response','y의 새 위치(Node A)를 owner에게 알린다.',{own:'y → READY · 위치 [Node A]\nlineage f(1) · 재시도 2회 남음'}),
+    S('owner','workerA','request','이제 g(y)를 worker A에 보낸다.'),
+    S('storeA','workerA','response','worker A가 store A에서 y를 읽어 g를 실행한다.'),
+    S('workerA','owner','response','g의 결과 z가 owner에게 돌아간다.'),
+    S('owner','driver','response','[[ray.get(z)]]가 값을 돌려준다.',{drv:'z 값 출력'})
+  ],
+  ok:true, result:'결과: lineage 재구성으로 복구됨. 조건이 있다. owner가 살아 있어야 하고, task가 만든 object여야 하며(ray.put은 제외), 재시도 한도 안이어야 한다. actor 메서드의 결과는 기본적으로 재구성되지 않는다.'
+ },
+ fail:{
+  princ:['p4'], why:'Object의 메타데이터(위치, lineage)는 중앙이 아니라 owner 프로세스에 있습니다. owner가 죽으면 Ray가 남은 사본을 정리하고, 값을 찾을 수도 다시 만들 수도 없습니다.',
+  code:`@ray.remote
+def a():
+    return [f.remote(1)]     # y의 owner = a를 실행한 worker A
+[y] = ray.get(a.remote())    # driver는 ref만 빌려 쓴다
+# worker A 프로세스가 죽는다 → Ray가 store B의 y 사본도 정리한다
+ray.get(y)                   # OwnerDiedError`,
+  init:[['drv','driver 코드','y(ref)를 받음'],['own','owner 테이블 (driver)','y → 내가 owner가 아님\nowner = worker A'],['wA','worker A의 owner 테이블','y → READY · 위치 [Node B]\nlineage f(1)'],
+        ['stB','object store B','y (80MB)']],
+  steps:[
+    S('workerA','workerA','error','worker A 프로세스가 죽었다. y의 메타데이터(위치, lineage)는 worker A 안에만 있었다.',{wA:'(사라짐)'},{workerA:'dead'}),
+    S('driver','owner','request','[[ray.get(y)]]. driver의 표에는 "y의 owner는 worker A"라고만 적혀 있다.',{drv:'ray.get(y)에서 대기'}),
+    S('owner','workerA','error','y가 어디 있는지는 owner에게 물어야 하지만, 대답할 프로세스가 없다.'),
+    S('storeB','storeB','error','owner가 죽으면 Ray는 메모리 누수를 막기 위해 남아 있던 y의 사본을 정리한다. store B의 80MB도 지워진다. Ray는 owner 장애에서는 복구하지 않으며, lineage도 owner와 함께 사라졌으므로 다시 만들 수도 없다.',{stB:'(비어 있음) · y 사본 정리됨'}),
+    S('owner','driver','error','[[ray.get(y)]]에서 OwnerDiedError가 발생한다.',{drv:'OwnerDiedError'})
+  ],
+  ok:false, result:'결과: 복구 불가. lineage 재구성은 owner가 살아 있을 때만 된다. 공식 권고는 ObjectRef가 owner보다 오래 살지 않게 하는 것이다(예: driver가 owner가 되게 한다).'
+ }
+}
+};
+
+/* ================= 상태 ================= */
+const SPEED={slow:1400,normal:800,fast:400};
+let scenario='task', unit='task', fail=false, speed='normal';
+let flow=null, idx=0, playing=false, timer=null, selected=null, cur={}, changed=new Set();
+const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const nodeEl=id=>document.querySelector('.node[data-node="'+id+'"]');
+const diagram=$('#diagram'), token=$('#token'), edgeG=$('#edge-lines');
+
+function getFlow(){
+  if(scenario!=='fault') return FLOWS[scenario];
+  return FAULT[unit][fail?'fail':'ok'];
+}
+
+/* ---------- 선 계산 ---------- */
+function rectOf(id){
+  const r=nodeEl(id).getBoundingClientRect(), d=diagram.getBoundingClientRect();
+  return {l:r.left-d.left, r:r.right-d.left, t:r.top-d.top, b:r.bottom-d.top, cx:(r.left+r.right)/2-d.left, cy:(r.top+r.bottom)/2-d.top};
+}
+function clip(r,x,y){ // r의 중심에서 (x,y) 방향으로 나가는 테두리 점
+  const dx=x-r.cx, dy=y-r.cy; if(!dx&&!dy) return {x:r.cx,y:r.cy};
+  const hw=(r.r-r.l)/2, hh=(r.b-r.t)/2;
+  const s=Math.min(dx?hw/Math.abs(dx):Infinity, dy?hh/Math.abs(dy):Infinity);
+  return {x:r.cx+dx*s, y:r.cy+dy*s};
+}
+function route(a,b){
+  const A=rectOf(a), B=rectOf(b);
+  const key=[a,b].sort().join('|');
+  let x=null,y=null;
+  if(key==='driver|storeA'){ const st=rectOf('storeA'); x=st.l+10; }
+  else{
+    const xl=Math.max(A.l,B.l), xr=Math.min(A.r,B.r), yt=Math.max(A.t,B.t), yb=Math.min(A.b,B.b);
+    if(xr-xl>16) x=(xl+xr)/2; else if(yb-yt>12) y=(yt+yb)/2;
+  }
+  if(x!==null){ const down=B.cy>A.cy; return {x1:x,y1:down?A.b:A.t,x2:x,y2:down?B.t:B.b}; }
+  if(y!==null){ const right=B.cx>A.cx; return {x1:right?A.r:A.l,y1:y,x2:right?B.l:B.r,y2:y}; }
+  const cl=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+  if(A.b<B.t||B.b<A.t){ // 위아래로 떨어져 있으면 아랫변과 윗변을 잇는다(옆 박스 모서리를 스치지 않게)
+    const down=A.b<B.t;
+    return {x1:cl(B.cx,A.l+14,A.r-14), y1:down?A.b:A.t, x2:cl(A.cx,B.l+14,B.r-14), y2:down?B.t:B.b};
+  }
+  const p=clip(A,B.cx,B.cy), q=clip(B,A.cx,A.cy);
+  return {x1:p.x,y1:p.y,x2:q.x,y2:q.y};
+}
+function drawEdges(){
+  const seen=new Set(); let html='';
+  flow.steps.forEach(s=>{
+    if(s.from===s.to) return;
+    const k=[s.from,s.to].sort().join('|'); if(seen.has(k)) return; seen.add(k);
+    const r=route(s.from,s.to);
+    html+=`<line x1="${r.x1.toFixed(1)}" y1="${r.y1.toFixed(1)}" x2="${r.x2.toFixed(1)}" y2="${r.y2.toFixed(1)}"/>`;
+  });
+  const s=idx>0?flow.steps[idx-1]:null;
+  if(s&&s.from!==s.to){
+    const r=route(s.from,s.to);
+    html+=`<line class="act" x1="${r.x1.toFixed(1)}" y1="${r.y1.toFixed(1)}" x2="${r.x2.toFixed(1)}" y2="${r.y2.toFixed(1)}" style="stroke:var(--${s.kind})" marker-end="url(#m-${s.kind})"/>`;
+  }
+  edgeG.innerHTML=html;
+}
+function moveToken(s){
+  if(reduced||s.from===s.to){ token.style.display='none'; return; }
+  const r=route(s.from,s.to), dur=Math.round(SPEED[speed]*0.6);
+  token.className='token k-'+s.kind;
+  token.style.transition='none';
+  token.style.transform=`translate(${r.x1}px,${r.y1}px)`;
+  token.style.display='block';
+  void token.offsetWidth;
+  token.style.transition=`transform ${dur}ms ease-in-out`;
+  token.style.transform=`translate(${r.x2}px,${r.y2}px)`;
+}
+
+/* ---------- 렌더 ---------- */
+function renderState(){
+  $('#state-cap').textContent = idx===0 ? '· 시작 시점' : '· '+idx+'단계 뒤';
+  $('#state .cells').innerHTML=flow.init.map(([k,label])=>
+    `<div class="cell${changed.has(k)?' chg':''}"><span class="k">${esc(label)}</span><span class="v">${esc(cur[k])}</span></div>`).join('');
+}
+function renderScenarioInfo(){
+  $('#scenario-code code').innerHTML=hl(flow.code);
+  $('#scenario-principle').innerHTML='<span class="cap">이 시나리오가 보여 주는 원칙</span><br>'+
+    flow.princ.map(p=>`<span class="badge">${esc(PRINC[p])}</span>`).join('')+`<p>${esc(flow.why)}</p>`+
+    (flow.prims?`<p class="prims">이 시나리오에서 쓴 프리미티브: ${['Task','Actor','Object'].map(n=>`<span class="badge${flow.prims.includes(n)?' on':''}">${n}</span>`).join('')}</p>`:'');
+  $$('.principle').forEach(e=>e.classList.toggle('lit',flow.princ.includes(e.dataset.p)));
+}
+function renderDetail(){
+  const d=$('#detail');
+  if(!selected){
+    d.innerHTML=`<p class="label">상세</p><p class="hint">박스를 클릭해 보세요. 역할과 코드, 그 요소가 아는 것과 모르는 것이 여기에 나옵니다.</p>
+    <h3>핵심 규칙</h3><ul>
+    <li><b>.remote()는 기다리지 않는다.</b> 값 대신 ObjectRef가 즉시 돌아오고, 그 ref를 만든 프로세스가 owner가 되어 상태와 만드는 방법(lineage)을 기억한다.</li>
+    <li><b>상태가 어디 있는지가 전부다.</b> Task의 상태는 없고, Actor의 상태는 전용 프로세스에, Object의 값은 노드별 store에, Object의 메타데이터는 owner에 있다. 무엇이 죽었을 때 복구되는지는 여기서 정해진다.</li></ul>`;
+    return;
+  }
+  const n=DETAIL[selected];
+  d.innerHTML=`<p class="label">상세</p><h2>${esc(n.name)}</h2><span class="kind">${esc(n.kind)}</span>
+  <h3>역할</h3><p>${fmt(n.role)}</p>
+  <h3>핵심 코드</h3><pre><code>${hl(n.code)}</code></pre>
+  <dl class="kn"><dt class="yes">아는 것</dt><dd>${esc(n.yes)}</dd><dt class="no">모르는 것</dt><dd>${esc(n.no)}</dd></dl>`;
+}
+function clearActive(){ $$('.node').forEach(n=>n.classList.remove('active','k-request','k-response','k-event','k-error')); }
+function setStatus(){
+  const t=flow.steps.length;
+  $('#status').textContent = idx===0 ? `${t}단계` : (idx>=t ? `완료 · ${t}/${t}` : `${idx}/${t}`+(playing?' · 재생 중':' · 수동'));
+}
+
+function reset(){
+  clearTimeout(timer); timer=null; playing=false; idx=0;
+  flow=getFlow();
+  cur={}; flow.init.forEach(([k,,v])=>cur[k]=v); changed=new Set();
+  clearActive(); token.style.display='none';
+  $$('.node').forEach(n=>n.classList.remove('dead','reborn'));
+  const used=new Set(); flow.steps.forEach(s=>{used.add(s.from);used.add(s.to)});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+  $('#log').innerHTML='';
+  $('#btn-order').disabled=false; $('#btn-step').disabled=false;
+  renderState(); renderScenarioInfo(); setStatus(); drawEdges();
+}
+function syncControls(){
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===scenario)));
+  $$('[data-toggle="unit"]').forEach(b=>b.setAttribute('aria-pressed',String(scenario==='fault'&&b.dataset.value===unit)));
+  const cf=$('#chk-fail'), isF=scenario==='fault';
+  cf.disabled=!isF; if(!isF){ fail=false; } cf.checked=fail;
+  $('#lbl-fail').classList.toggle('off',!isF);
+  $('#fail-text').textContent=isF?FAULT[unit].failLabel:'복구되지 않는 경우 (5번 시나리오 전용)';
+}
+function doStep(){
+  if(idx>=flow.steps.length) return;
+  const s=flow.steps[idx]; idx++;
+  clearActive();
+  nodeEl(s.to).classList.add('active','k-'+s.kind);
+  if(s.mark) Object.entries(s.mark).forEach(([id,m])=>{ const e=nodeEl(id); e.classList.remove('dead','reborn'); e.classList.add(m); });
+  changed=new Set();
+  if(s.state) Object.entries(s.state).forEach(([k,v])=>{ if(cur[k]!==v){cur[k]=v; changed.add(k);} });
+  renderState(); drawEdges(); moveToken(s);
+  const log=$('#log'), line=document.createElement('div');
+  line.className='log-line k-'+s.kind;
+  const path=s.from===s.to?NAMES[s.from]:NAMES[s.from]+' → '+NAMES[s.to];
+  line.innerHTML=`<span class="no">${idx}</span><span class="path">${esc(path)}</span><span class="txt">${fmt(s.text)}</span>`;
+  log.appendChild(line);
+  if(idx>=flow.steps.length){
+    const r=document.createElement('div');
+    r.className='log-line log-result '+(flow.ok?'ok':'fail');
+    r.innerHTML=`<span class="no"></span><span class="txt">${esc(flow.result)}</span>`;
+    log.appendChild(r);
+  }
+  log.scrollTop=log.scrollHeight;
+  setStatus();
+}
+function finish(){ playing=false; timer=null; $('#btn-order').disabled=false; setStatus(); }
+function tick(){
+  doStep();
+  if(idx>=flow.steps.length){ timer=setTimeout(finish,SPEED[speed]); return; }
+  timer=setTimeout(tick,SPEED[speed]);
+}
+
+/* ---------- 이벤트 ---------- */
+$('#btn-order').addEventListener('click',()=>{ reset(); playing=true; $('#btn-order').disabled=true; setStatus(); timer=setTimeout(tick,150); });
+$('#btn-step').addEventListener('click',()=>{
+  if(playing){ clearTimeout(timer); timer=null; playing=false; $('#btn-order').disabled=false; }
+  if(idx>=flow.steps.length){ setStatus(); return; }
+  doStep();
+});
+$('#btn-reset').addEventListener('click',reset);
+$$('#scenario [data-scenario]').forEach(b=>b.addEventListener('click',()=>{ scenario=b.dataset.scenario; fail=false; syncControls(); reset(); }));
+$$('[data-toggle="unit"]').forEach(b=>b.addEventListener('click',()=>{ scenario='fault'; unit=b.dataset.value; fail=false; syncControls(); reset(); }));
+$('#chk-fail').addEventListener('change',e=>{ fail=e.target.checked; syncControls(); reset(); });
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{ speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); }));
+$$('.node').forEach(n=>n.addEventListener('click',()=>{
+  selected=n.dataset.node; $$('.node').forEach(x=>x.classList.toggle('selected',x===n)); renderDetail();
+}));
+let rz=null;
+const redraw=()=>{ clearTimeout(rz); rz=setTimeout(()=>{ token.style.display='none'; drawEdges(); },60); };
+window.addEventListener('resize',redraw);
+if(window.ResizeObserver) new ResizeObserver(redraw).observe(diagram);
+
+syncControls(); reset(); renderDetail();
+})();
+</script>
+</body>
+</html>

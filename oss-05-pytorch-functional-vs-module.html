@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyTorch — 함수형 vs 클래스 (F.* 와 nn.Module)</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fn-fill:#eef3f9; --fn-line:#a9bfd9; --obj-fill:#fbf2e9; --obj-line:#d6a98e;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg); color:var(--text); font-family:var(--font); font-size:15px; line-height:1.6; padding:20px; overflow-x:hidden}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.35}
+.lead{margin:0 0 4px; color:var(--muted); max-width:980px}
+.ver{margin:0 0 14px; font-size:12px; color:var(--muted)}
+.label{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.04em; margin:0 0 8px}
+code{font-family:var(--mono); font-size:.9em; background:var(--surface-2); border-radius:4px; padding:0 4px; overflow-wrap:anywhere}
+a{color:var(--request)}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; margin-bottom:14px}
+.badge{display:inline-block; font-size:12px; background:var(--surface-2); border-radius:6px; padding:1px 7px; white-space:nowrap}
+.tag{display:inline-block; font-size:11px; border:1px solid var(--border); border-radius:5px; padding:0 5px; margin-left:4px; color:var(--muted); vertical-align:1px; white-space:nowrap}
+.tag.off{border-color:var(--response); color:var(--response)}
+.tag.int{border-color:var(--event); color:var(--event)}
+
+/* 설계 철학 */
+.principles{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px}
+@media (max-width:1100px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.pr{background:#faf8f3; border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px; line-height:1.5}
+.pr b{font-size:13.5px}
+.pr p{margin:4px 0 0}
+.pr .see{color:var(--muted); font-size:12px; margin-top:4px}
+.pr.lit{border-color:var(--accent); background:#fbf2e9}
+
+/* 컨트롤 */
+.controls{display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px}
+.cap{font-size:13px; color:var(--muted); font-weight:600; margin-right:6px}
+.seg{display:inline-flex; flex-wrap:wrap; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg button{font:inherit; font-size:13px; padding:5px 10px; border:0; border-right:1px solid var(--border); background:var(--surface); color:var(--text); cursor:pointer; white-space:nowrap}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:#fbf2e9; color:var(--accent); font-weight:700; box-shadow:inset 0 0 0 1.5px var(--accent)}
+.btn{font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer; background:var(--surface); color:var(--text); border:1px solid var(--border)}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.btns{display:flex; gap:8px}
+.check{display:flex; align-items:center; gap:6px; font-size:13.5px; cursor:pointer}
+.check input{width:16px; height:16px; accent-color:var(--error); margin:0}
+.check.off{color:var(--muted); cursor:not-allowed}
+.row{display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; width:100%}
+.scn{display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); gap:12px; width:100%; align-items:start}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+pre{margin:0; background:var(--code-bg); color:var(--code-text); font-family:var(--mono); font-size:12.5px; line-height:1.55; border-radius:8px; padding:10px 12px; overflow-x:auto; white-space:pre; tab-size:4}
+pre code{background:none; padding:0; font-size:inherit; color:inherit; overflow-wrap:normal}
+pre .cm{color:#9aa5b8}
+#scenario-principle{font-size:13px; line-height:1.55}
+#scenario-principle .badge{margin:0 4px 4px 0; background:#fbf2e9; border:1px solid var(--obj-line)}
+#scenario-principle p{margin:2px 0 0; color:var(--muted)}
+
+/* 본문 2단 */
+.main{display:grid; grid-template-columns:minmax(0,1.63fr) minmax(0,1fr); gap:14px; align-items:start; margin-bottom:14px}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+.leftcol{display:flex; flex-direction:column; gap:14px; min-width:0}
+
+/* 다이어그램 */
+#diagram{position:relative; z-index:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px}
+#edges{position:absolute; left:0; top:0; width:100%; height:100%; z-index:1; pointer-events:none; overflow:visible}
+#edges line{stroke:#8f8878; stroke-width:1.3}
+#edges line.own{stroke-dasharray:3 3}
+.band{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:40px; align-items:center; background:var(--surface-2); border:1px dashed #c4bdac; border-radius:var(--radius); padding:8px 10px 10px}
+.band-label{grid-column:1 / 4; font-size:11.5px; font-weight:700; color:var(--muted); text-align:center; margin-bottom:6px}
+.band .hint{font-size:11.5px; color:var(--muted); line-height:1.45; text-align:center}
+.cols{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:40px; row-gap:22px; padding:10px; margin:30px 0 0; align-items:center}
+.colbg{margin:-10px; border-radius:var(--radius); align-self:stretch}
+.colbg.fn{grid-column:1; grid-row:1 / 5; background:var(--fn-fill); border:1px solid var(--fn-line)}
+.colbg.obj{grid-column:2 / 4; grid-row:1 / 5; background:var(--obj-fill); border:1px solid var(--obj-line)}
+.collabel{grid-row:1; position:relative; z-index:2; font-size:12px; font-weight:700; text-align:center; line-height:1.35}
+.collabel small{display:block; font-weight:400; font-size:11.5px; color:var(--muted)}
+.collabel.fn{grid-column:1; color:#1f4f85}
+.collabel.obj{grid-column:2 / 4; color:#8a4423}
+.note-cell{grid-column:2 / 4; grid-row:3; position:relative; z-index:2; font-size:11.5px; color:var(--muted); border:1px dashed var(--obj-line); border-radius:8px; padding:6px 10px; text-align:center; line-height:1.45; margin-left:34px}
+.boundary{display:flex; align-items:center; gap:8px; margin:24px 0 8px; font-size:11.5px; color:var(--muted); font-weight:600}
+.boundary::before{content:""; flex:1; border-top:2px dashed #b9b1a0}
+.band.floor{background:#ecebe7}
+.band.floor .hint{grid-column:2 / 4; text-align:left}
+.node{position:relative; z-index:2; display:block; width:100%; min-width:0; font:inherit; color:var(--text); text-align:center; cursor:pointer; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:10px 8px; line-height:1.3; overflow-wrap:anywhere; transition:background-color .2s, border-color .2s, opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{display:block; font-size:12.5px; font-weight:700; font-family:var(--mono)}
+.node .sb{display:block; font-size:11.5px; color:var(--muted); margin-top:2px}
+.node.dim{opacity:.38}
+.node.selected{border:2px solid var(--accent); padding:9px 7px}
+.node.active{border-width:2px; padding:9px 7px}
+.node.active.request{border-color:var(--request); background:#e8f0f9}
+.node.active.response{border-color:var(--response); background:#e6f3eb}
+.node.active.event{border-color:var(--event); background:#f0eaf8}
+.node.active.error{border-color:var(--error); background:#fbe9e7}
+.n-user{grid-column:1} .n-pdict{grid-column:3}
+.n-F{grid-column:1; grid-row:2} .n-func{grid-column:1; grid-row:3} .n-sgdfn{grid-column:1; grid-row:4}
+.n-module{grid-column:2; grid-row:2} .n-store{grid-column:3; grid-row:2}
+.n-opt{grid-column:2; grid-row:4} .n-optstate{grid-column:3; grid-row:4}
+.n-kernel{grid-column:1}
+#token{position:absolute; z-index:5; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; background:var(--request); border:2px solid #fff; left:0; top:0; opacity:0; pointer-events:none}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:10px; font-size:12px; color:var(--muted)}
+.legend i{display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; vertical-align:-1px}
+.legend .ln{display:inline-block; width:18px; border-top:1.3px solid #8f8878; margin-right:5px; vertical-align:3px}
+.legend .ln.own{border-top-style:dashed}
+@media (max-width:1040px){ .band,.cols{column-gap:32px} .node .nm{font-size:12px} }
+
+/* 상세 패널 */
+#detail{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px; min-width:0}
+#detail h2{font-size:15px; margin:0 0 2px; font-family:var(--mono); overflow-wrap:anywhere}
+#detail .sub{font-size:12.5px; color:var(--muted); margin:0 0 8px}
+#detail p{margin:0 0 10px; font-size:13.5px}
+#detail .kv{font-size:13px; margin:8px 0 0}
+#detail .kv b{display:inline-block; min-width:58px}
+#detail .src{font-size:12px; color:var(--muted); margin:6px 0 0}
+#detail ul{margin:0 0 0 18px; padding:0; font-size:13.5px}
+
+/* 상태 패널 */
+#state{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; min-width:0}
+#state table{width:100%; border-collapse:collapse; font-size:12.5px; table-layout:fixed}
+#state th,#state td{border-top:1px solid var(--border); padding:6px 8px; text-align:left; vertical-align:top; overflow-wrap:anywhere}
+#state thead th{border-top:0; font-size:12px; color:var(--muted); font-weight:600}
+#state th.loc{width:34%; font-weight:600}
+#state th.loc small{display:block; font-weight:400; color:var(--muted); font-size:11.5px}
+#state td{font-family:var(--mono); font-size:12px; line-height:1.5; transition:background-color .3s}
+#state td.changed{background:#fdf0c8; box-shadow:inset 3px 0 0 var(--accent)}
+#state td.empty{color:#a39c8c}
+#state-note{font-size:13px; margin:8px 0 0; color:var(--text); min-height:1.6em}
+#state-track{font-weight:400; color:var(--text)}
+
+/* 로그 */
+#log{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:8px 12px; max-height:260px; overflow-y:auto; font-size:13px; min-height:54px}
+#log:empty::before{content:"실행하면 단계가 여기에 쌓입니다."; color:var(--muted)}
+.log-line{display:grid; grid-template-columns:26px 190px minmax(0,1fr); gap:8px; padding:4px 0; border-top:1px solid var(--surface-2)}
+.log-line:first-child{border-top:0}
+.log-line .no{color:var(--muted); text-align:right; font-variant-numeric:tabular-nums}
+.log-line .path{font-family:var(--mono); font-size:12px; font-weight:600; padding-top:1px}
+.log-line.request .path{color:var(--request)} .log-line.response .path{color:var(--response)}
+.log-line.event .path{color:var(--event)} .log-line.error .path{color:var(--error)}
+.log-line.summary{background:#faf8f3; font-weight:600; padding:6px 6px; border-radius:6px}
+.log-line.summary.error{color:var(--error)}
+@media (max-width:700px){ .log-line{grid-template-columns:22px minmax(0,1fr)} .log-line .path{grid-column:2} .log-line .tx{grid-column:2} }
+
+.two{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px}
+@media (max-width:980px){ .two{grid-template-columns:minmax(0,1fr)} }
+.two .card{margin:0}
+.card h3{font-size:14.5px; margin:0 0 4px}
+.card p{margin:0; font-size:13.5px}
+.card ul{margin:4px 0 0 18px; padding:0; font-size:13.5px}
+.section{margin-bottom:14px}
+.refs{margin:0 0 0 18px; padding:0; font-size:13px}
+.refs li{overflow-wrap:anywhere}
+@media (prefers-reduced-motion: reduce){ #token{display:none} .node,#state td{transition:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>PyTorch — 함수형과 클래스는 어떻게 나뉘어 있는가</h1>
+  <p class="lead">계산 규칙은 함수(<code>F.*</code>, <code>optim.sgd()</code>)에 있고, 클래스(<code>nn.Module</code>, <code>Optimizer</code>)는 그 함수에 넘길 상태를 들고 있다가 호출 때 인자로 풀어 주는 껍질이다.</p>
+  <p class="ver">PyTorch 2.16.0 기준 (PyPI 최신 안정판, 2026-12-17 배포 · 소스는 저장소 <code>v2.16.0</code> 태그에서 확인하고, 동작은 2.16.0 CPU 빌드에서 실행해 확인)</p>
+</header>
+
+<section class="card" id="context">
+  <p class="label">설계 철학</p>
+  <div class="principles">
+    <div class="pr" data-pr="usability">
+      <b>Usability over Performance</b><span class="tag off">공식</span>
+      <p>1차 목표는 usability, 성능은 "reasonable"하면 된다. 제약부터 거는(restriction-first) 방식을 피한다.</p>
+      <p class="see">여기서 보이는 곳: Module 을 변환·컴파일하기 쉬운 형태로 고쳐 쓰라고 요구하지 않는 <code>functional_call</code>(5). 양보한 성능: <code>lin(x)</code> 가 <code>F.linear</code> 직행보다 Python 호출을 더 지나고(1), <code>functional_call</code> 은 호출마다 Python 에서 끼우고 되돌린다(5)</p>
+    </div>
+    <div class="pr" data-pr="simple">
+      <b>Simple over Easy</b><span class="tag off">공식</span>
+      <p>"Explicit is better than implicit." 숨은 마법보다 따라 읽을 수 있는 구조를 택한다.</p>
+      <p class="see">여기서 보이는 곳: <code>forward</code> 는 <code>F.*</code> 한 줄이고 상태는 인자로 눈에 보이게 넘어간다(1·3). 반대쪽(Easy/Implicit)의 값: 객체가 숨긴 <code>training</code> 플래그가 조용히 틀리는 2의 실패 변형</p>
+    </div>
+    <div class="pr" data-pr="python">
+      <b>Python First</b><span class="tag off">공식</span>
+      <p>"PyTorch is not a Python binding into a monolithic C++ framework." 층도 옵티마이저도 평범한 Python 객체다.</p>
+      <p class="see">여기서 보이는 곳: <code>opt.state</code> 는 <code>defaultdict(dict)</code>, 갱신은 파라미터마다 도는 Python for 루프(4). 사용자가 만든 평범한 <code>dict</code> 가 그대로 <code>functional_call</code> 의 인자가 된다(5)</p>
+    </div>
+    <div class="pr" data-pr="core">
+      <b>함수형 코어 + 객체 껍질</b><span class="tag int">해석</span>
+      <p>공식 문구가 아니라 소스 구조에서 읽은 것. 근거는 Extending 노트의 권고: parameters or buffers 를 가지면 module, 없으면 functional form.</p>
+      <p class="see">여기서 보이는 곳: 모든 시나리오. 한계는 6</p>
+    </div>
+  </div>
+  <p class="ver" style="margin:8px 0 0">출처: 공식 3원칙은 PyTorch Design Philosophy 문서(<code>docs/source/community/design.md</code>), 네 번째의 근거는 Extending PyTorch 노트의 "Extending torch.nn" 절.</p>
+</section>
+
+<section class="card controls">
+  <div class="row">
+    <span class="cap">시나리오</span>
+    <div class="seg" id="scenario" role="group" aria-label="시나리오"></div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="row">
+    <div class="btns">
+      <button class="btn primary" id="btn-order">실행</button>
+      <button class="btn" id="btn-step">다음 단계</button>
+      <button class="btn" id="btn-reset">리셋</button>
+    </div>
+    <div><span class="cap">속도</span>
+      <div class="seg" id="speed" role="group" aria-label="속도">
+        <button data-speed="slow" aria-pressed="false">느리게</button><button data-speed="normal" aria-pressed="true">보통</button><button data-speed="fast" aria-pressed="false">빠르게</button>
+      </div>
+    </div>
+    <label class="check" id="fail-wrap"><input type="checkbox" id="chk-fail"><span id="fail-label">실패 변형</span></label>
+  </div>
+</section>
+
+<div class="main">
+  <div class="leftcol">
+    <section id="diagram" aria-label="구조 다이어그램">
+      <svg id="edges" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8f8878"/></marker></defs><g id="edge-lines"></g></svg>
+      <div class="band caller" id="g-caller">
+        <div class="band-label">호출하는 코드 (사용자의 Python 스크립트)</div>
+        <button class="node n-user" data-node="user"><span class="nm">학습 스크립트</span><span class="sb">어느 열을 부를지 고른다</span></button>
+        <div class="hint">왼쪽 열을 부르면 상태를 직접 넘기고,<br>오른쪽 열을 부르면 <code>x</code> 만 넘긴다</div>
+        <button class="node n-pdict" data-node="pdict"><span class="nm">params dict</span><span class="sb">사용자가 든 dict[str, Tensor]</span></button>
+      </div>
+      <div class="cols">
+        <div class="colbg fn" id="g-fn"></div>
+        <div class="colbg obj" id="g-obj"></div>
+        <div class="collabel fn">함수 열<small>상태를 인자로 받는다</small></div>
+        <div class="collabel obj">객체 열<small>상태를 들고 있다가 함수에 넘긴다</small></div>
+        <button class="node n-F" data-node="F"><span class="nm">torch.nn.functional</span><span class="sb">F.linear · F.dropout · F.batch_norm</span></button>
+        <button class="node n-func" data-node="func"><span class="nm">torch.func</span><span class="sb">functional_call · grad · vmap</span></button>
+        <button class="node n-sgdfn" data-node="sgdfn"><span class="nm">optim.sgd()</span><span class="sb">모듈 수준 함수, self 없음</span></button>
+        <button class="node n-module" data-node="module"><span class="nm" id="nm-module">nn.Module</span><span class="sb" id="sb-module">forward 가 F.* 를 부른다</span></button>
+        <button class="node n-store" data-node="store"><span class="nm">_parameters · _buffers</span><span class="sb">+ training 플래그</span></button>
+        <div class="note-cell"><code>torch.func</code> 은 짝이 되는 객체가 없다. 위의 Module 을 그대로 빌려 부른다</div>
+        <button class="node n-opt" data-node="opt"><span class="nm">Optimizer (SGD)</span><span class="sb">param_groups, step()</span></button>
+        <button class="node n-optstate" data-node="optstate"><span class="nm">opt.state[p]</span><span class="sb">momentum_buffer</span></button>
+      </div>
+      <div class="boundary">위: Python · 아래: C++</div>
+      <div class="band floor" id="g-floor">
+        <div class="band-label">공통 바닥 — 두 열이 합류하는 곳</div>
+        <button class="node n-kernel" data-node="kernel"><span class="nm">dispatcher → 커널</span><span class="sb">상세는 oss-04</span></button>
+        <div class="hint">이 파일의 예시(Linear · Dropout · BatchNorm · SGD)에서 객체 열의 <b>텐서 계산</b>은 바닥으로 바로 내려가지 않고 함수 열을 거친다. 예외는 <code>_BatchNorm.forward</code> 가 <code>F.*</code> 없이 직접 실행하는 카운터 갱신 <code>self.num_batches_tracked.add_(1)</code> 하나다(시나리오 3 · 6). 커널은 상태를 갖지 않고, 인자로 받은 텐서를 읽거나 제자리에서 고친다.</div>
+      </div>
+      <div id="token"></div>
+      <div class="legend">
+        <span><i style="background:var(--request)"></i>요청(호출)</span>
+        <span><i style="background:var(--response)"></i>응답(반환)</span>
+        <span><i style="background:var(--event)"></i>상태 쓰기(in-place · 등록)</span>
+        <span><i style="background:var(--error)"></i>실패</span>
+        <span><span class="ln"></span>호출 관계</span>
+        <span><span class="ln own"></span>소유</span>
+      </div>
+    </section>
+
+    <section id="state" aria-live="polite">
+      <p class="label">내부 상태 — W가 지금 어디 있나 <span id="state-track"></span></p>
+      <table>
+        <thead><tr><th class="loc">위치</th><th>지금 들어 있는 것</th></tr></thead>
+        <tbody>
+          <tr><th class="loc">함수 인자<small>호출 동안만 존재</small></th><td data-st="arg"></td></tr>
+          <tr><th class="loc">Module 안<small><code>_parameters</code> · <code>_buffers</code> · <code>training</code></small></th><td data-st="mod"></td></tr>
+          <tr><th class="loc"><code>params</code> dict<small>사용자가 소유</small></th><td data-st="dict"></td></tr>
+          <tr><th class="loc">Optimizer 안<small><code>param_groups</code> · <code>state[p]</code></small></th><td data-st="opt"></td></tr>
+        </tbody>
+      </table>
+      <p id="state-note"></p>
+    </section>
+  </div>
+
+  <aside id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="section">
+  <p class="label">단계별 로그</p>
+  <div id="log"></div>
+</section>
+
+<section class="two section">
+  <div class="card">
+    <p class="label">장점</p>
+    <h3>같은 계산을 다른 상태로 다시 부를 수 있다</h3>
+    <p>계산 규칙이 <code>self</code> 에 묶여 있지 않아서, <code>forward</code> 안에서 <code>F.*</code> 를 직접 불러 가중치를 공유하거나, <code>functional_call</code> 로 Module 에 다른 파라미터를 끼워 호출할 수 있다. 평소에는 객체가 상태를 대신 들어 주므로 <code>model(x)</code>, <code>opt.step()</code> 만 쓰면 된다.</p>
+  </div>
+  <div class="card">
+    <p class="label">이 철학의 대가</p>
+    <h3>함수가 순수하지 않다</h3>
+    <p><code>F.batch_norm</code> 은 인자로 받은 buffer 를 제자리에서 고치고, Module 은 호출 중에 자기 자신을 고친다. 그래서 <code>vmap</code> 같은 변환이 모든 Module 에 통하지 않고(시나리오 6), 실패했을 때 <code>num_batches_tracked</code> 만 올라간 반쯤 갱신된 상태가 남는다. 상태가 Module · Optimizer · 사용자 dict 세 군데에 흩어지는 것도 같은 대가다.</p>
+  </div>
+  <div class="card">
+    <p class="label">정리 — 언제 무엇을 쓰나</p>
+    <h3>parameters 나 buffers 가 있으면 Module, 없으면 함수</h3>
+    <ul>
+      <li>Extending 노트의 권고 그대로다. activation, pooling 처럼 들고 있을 것이 없으면 <code>F.*</code> 로 충분하다.</li>
+      <li><code>nn.Dropout</code> 은 둘 다 없는데도 Module 이다. 들고 있는 것은 <code>training</code> 플래그 하나다 <span class="tag int">해석</span></li>
+      <li><code>autograd.Function</code> 은 클래스이지만 <code>forward</code> · <code>setup_context</code> · <code>backward</code> 가 <code>@staticmethod</code> 이고, 호출마다 달라지는 값은 <code>self</code> 가 아니라 <code>ctx</code> 에 저장한다.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="card">
+  <p class="label">철학이 다른 라이브러리</p>
+  <p style="margin:0 0 6px; font-size:13.5px"><b>JAX</b> — 객체 껍질 없이 순수 함수가 기본이다. 파라미터는 항상 인자로 넘기고 갱신된 상태는 반환값으로 돌려받으므로 <code>grad</code> · <code>vmap</code> · <code>jit</code> 이 어디에나 통하지만, PyTorch 에서 객체가 대신 들어 주던 상태를 사용자가 직접 주고받는다. PyTorch 는 반대로 객체를 기본으로 두고 필요할 때만 <code>torch.func</code> 으로 함수처럼 부른다. → <a href="oss-08-jax.html" target="_blank">oss-08-jax.html</a></p>
+  <p style="margin:0; font-size:13.5px"><b>같은 PyTorch 의 다른 층</b> — 바닥의 dispatcher · autograd 는 <a href="oss-04-pytorch-autograd.html" target="_blank">oss-04-pytorch-autograd.html</a>, 객체 열의 등록 · <code>__call__</code> · hook · state_dict 기계는 <a href="oss-06-pytorch-nn-module.html" target="_blank">oss-06-pytorch-nn-module.html</a>, DataLoader 는 <a href="oss-07-pytorch-dataloader.html" target="_blank">oss-07-pytorch-dataloader.html</a>.</p>
+</section>
+
+<section class="card">
+  <p class="label">참고 출처 (v2.16.0 태그에서 확인)</p>
+  <ul class="refs">
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/docs/source/community/design.md" target="_blank" rel="noopener">PyTorch Design Philosophy — docs/source/community/design.md</a> (공식 3원칙)</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/docs/source/notes/extending.md" target="_blank" rel="noopener">Extending PyTorch — docs/source/notes/extending.md</a> (Module vs functional 권고, autograd.Function 의 staticmethod · ctx)</li>
+    <li><a href="https://github.com/pytorch/pytorch/tree/v2.16.0/torch/nn/modules" target="_blank" rel="noopener">torch/nn/modules/ — linear.py, dropout.py, batchnorm.py, module.py</a></li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/functional.py" target="_blank" rel="noopener">torch/nn/functional.py</a> (linear, dropout, batch_norm)</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/optim/sgd.py" target="_blank" rel="noopener">torch/optim/sgd.py</a> (SGD.step, sgd, _single_tensor_sgd)</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/nn/utils/stateless.py" target="_blank" rel="noopener">torch/nn/utils/stateless.py</a> · <a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/_functorch/functional_call.py" target="_blank" rel="noopener">torch/_functorch/functional_call.py</a></li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/docs/source/func.batch_norm.md" target="_blank" rel="noopener">Patching Batch Norm — docs/source/func.batch_norm.md</a> · <a href="https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/functorch/BatchRulesNorm.cpp" target="_blank" rel="noopener">BatchRulesNorm.cpp</a> (오류 문구)</li>
+    <li><a href="https://github.com/pytorch/tutorials/blob/main/intermediate_source/per_sample_grads.py" target="_blank" rel="noopener">Per-sample-gradients 튜토리얼</a> · <a href="https://pypi.org/project/torch/" target="_blank" rel="noopener">PyPI torch</a> (버전)</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const tx=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>');
+const code=s=>esc(s.replace(/^\n/,'').replace(/\n\s*$/,'')).split('\n').map(l=>l.replace(/(#.*)$/,'<span class="cm">$1</span>')).join('\n');
+
+const NAMES={user:'스크립트',pdict:'params dict',F:'F.*',func:'torch.func',sgdfn:'sgd()',module:'Module',store:'Module 상태',opt:'Optimizer',optstate:'opt.state',kernel:'커널'};
+const PR={usability:'Usability over Performance',simple:'Simple over Easy',python:'Python First',core:'함수형 코어 + 객체 껍질 (해석)'};
+
+/* ---------- 박스 상세 ---------- */
+const MODULE_VARIANTS={
+linear:{title:'nn.Linear 인스턴스',sub:'forward → F.linear', role:'`__init__` 에서 `weight`, `bias` 를 `Parameter` 로 만들어 자기 안에 넣어 두고 초기화까지 한다(등록 과정은 <a href="oss-06-pytorch-nn-module.html" target="_blank">oss-06</a>). `forward` 는 한 줄이다. 들고 있던 텐서를 꺼내 `F.linear` 에 인자로 넘길 뿐, 행렬 곱은 직접 하지 않는다.',
+ src:'torch/nn/modules/linear.py', code:`
+# torch/nn/modules/linear.py (단순화: __init__ 전문과 등록 과정은 oss-06)
+class Linear(Module):
+    def __init__(self, in_features, out_features, bias=True):
+        ...
+        self.weight = Parameter(torch.empty((out_features, in_features)))  # W 는 여기 산다
+
+    def forward(self, input):
+        return F.linear(input, self.weight, self.bias)   # 꺼내서 넘길 뿐`,
+ knows:'자기 `weight` · `bias`, 그리고 불러야 할 함수가 `F.linear` 라는 것', not:'행렬 곱을 어떻게 계산하는지, 어느 device 커널이 도는지'},
+dropout:{title:'nn.Dropout 인스턴스',sub:'forward → F.dropout', role:'Parameter 도 buffer 도 없다. 들고 있는 것은 생성자 인자 `p`, `inplace` 와 모든 Module 이 갖는 `training` 플래그뿐이다. `forward` 는 그 값들을 `F.dropout` 에 넘긴다. 플래그를 바꾸는 `eval()` · `train()` 의 재귀는 <a href="oss-06-pytorch-nn-module.html" target="_blank">oss-06</a> 에서 다룬다.',
+ src:'torch/nn/modules/dropout.py', code:`
+# torch/nn/modules/dropout.py (단순화: p 범위 검사 생략)
+class _DropoutNd(Module):
+    def __init__(self, p=0.5, inplace=False):
+        super().__init__()             # 여기서 self.training = True
+        self.p = p                     # Parameter 도 buffer 도 아니다
+        self.inplace = inplace
+
+class Dropout(_DropoutNd):
+    def forward(self, input):
+        return F.dropout(input, self.p, self.training, self.inplace)`,
+ knows:'`p`, `inplace`, 지금 `training` 인지', not:'어떤 원소를 0 으로 만들지(커널이 뽑는다)'},
+bn:{title:'nn.BatchNorm1d 인스턴스',sub:'forward → F.batch_norm', role:'`weight` · `bias` 는 Parameter, `running_mean` · `running_var` · `num_batches_tracked` 는 buffer 로 들고 있다. train 모드 `forward` 는 카운터 `num_batches_tracked` 를 직접 올린 다음, running 통계 buffer 를 `F.batch_norm` 에 인자로 넘긴다. running 통계를 고치는 쪽은 이 클래스가 아니다.',
+ src:'torch/nn/modules/batchnorm.py', code:`
+# torch/nn/modules/batchnorm.py _BatchNorm.forward (단순화)
+def forward(self, input):
+    if self.training and self.track_running_stats:
+        self.num_batches_tracked.add_(1)      # 카운터는 Module 이 직접 올린다
+    bn_training = self.training or self.running_mean is None
+    return F.batch_norm(input,
+        self.running_mean, self.running_var,  # buffer 를 인자로 넘긴다
+        self.weight, self.bias,
+        bn_training, self.momentum, self.eps)`,
+ knows:'자기 Parameter 와 buffer, `training` · `track_running_stats`', not:'running 통계가 어떤 식으로 갱신되는지(커널 몫), 자기가 `vmap` 안에서 불리는지'}
+};
+const DETAIL={
+user:{title:'학습 스크립트',sub:'호출하는 코드', role:'두 열 중 어느 쪽을 부를지 정한다. 함수 열을 부르면 W, 플래그, buffer 를 직접 들고 있다가 매번 넘겨야 한다. 객체 열을 부르면 한 번 만들어 두고 `x` 만 넘긴다. 어느 쪽이든 결과는 같은 커널에서 나온다.',
+ code:`
+import torch, torch.nn as nn
+import torch.nn.functional as F
+
+W, b = torch.randn(2, 4), torch.zeros(2)
+x = torch.randn(4)
+y1 = F.linear(x, W, b)   # 함수 열: 상태를 내가 넘긴다
+lin = nn.Linear(4, 2)
+y2 = lin(x)              # 객체 열: 상태는 lin 이 들고 있다`,
+ knows:'어떤 API 를 부를지. 함수 열을 쓸 때는 W 자체', not:'두 길이 `F.linear` 에서 만난다는 것(몰라도 쓸 수 있다)'},
+pdict:{title:'params dict',sub:'사용자가 든 dict[str, Tensor]', role:'`named_parameters()` 로 Module 안의 텐서를 이름과 함께 꺼내 사용자가 들고 있는 평범한 dict 다. Module 밖에 있으므로 `grad` · `vmap` 같은 함수 변환의 입력이 될 수 있다. `functional_call` 에 넘기면 호출 동안 Module 의 파라미터 자리에 끼워진다.',
+ code:`
+from torch.func import functional_call, grad, vmap
+
+model = nn.Linear(4, 2)
+# Module 안의 텐서를 이름표와 함께 dict 로 꺼낸다
+params = {k: v.detach() for k, v in model.named_parameters()}
+# {'weight': (2, 4), 'bias': (2,)}
+y = functional_call(model, params, (x,))`,
+ knows:'이름 → 텐서', not:'어느 Module 에서 왔는지, `forward` 가 무슨 계산인지'},
+F:{title:'torch.nn.functional',sub:'함수 열 · F.linear, F.dropout, F.batch_norm', role:'계산 규칙만 가진 함수 모음이다. W, `training`, `running_mean` 같은 상태는 전부 인자로 받는다. `F.linear` 는 Python 함수조차 아니고 C 바인딩 `torch._C._nn.linear` 를 그대로 가리키는 이름이다. `F.dropout`, `F.batch_norm` 은 인자를 검사한 뒤 `_VF.dropout`, `torch.batch_norm` 을 부르는 얇은 Python 함수다.',
+ src:'torch/nn/functional.py', code:`
+# torch/nn/functional.py (단순화)
+linear = _add_docstr(torch._C._nn.linear, "...")  # C 바인딩 그대로
+
+def dropout(input, p=0.5, training=True, inplace=False):
+    if p < 0.0 or p > 1.0:
+        raise ValueError("dropout probability has to be between 0 and 1")
+    # 플래그는 인자로 들어온다. 함수는 기억하지 않는다
+    if inplace: return _VF.dropout_(input, p, training)
+    return _VF.dropout(input, p, training)`,
+ knows:'이번 호출에 인자로 받은 텐서와 플래그', not:'누가 불렀는지(Module 인지 사용자인지), 지난 호출과 다음 호출'},
+func:{title:'torch.func',sub:'함수 열 · functional_call, grad, vmap', role:'자기 상태도, 짝이 되는 객체도 없다. `functional_call` 은 Module 을 다른 형태로 변환하지 않는다. 호출하는 동안만 parameter · buffer 자리에 받은 텐서를 끼웠다가 `finally` 에서 되돌린다. `grad` · `vmap` 은 함수를 받아 함수를 돌려주는 변환이고, 실제 처리는 dispatcher 층에서 일어난다(<a href="oss-04-pytorch-autograd.html" target="_blank">oss-04</a>).',
+ src:'torch/_functorch/functional_call.py → torch/nn/utils/stateless.py', code:`
+# torch/nn/utils/stateless.py (단순화)
+def _functional_call(module, parameters_and_buffers, args, kwargs):
+    with _reparametrize_module(module, parameters_and_buffers):
+        return module(*args, **kwargs)   # 평소와 같은 __call__
+
+# _reparametrize_module 안쪽
+orig, _ = accessor.swap_tensors_dict(new, allow_missing=True)
+try: yield                    # 이 동안만 바꿔 끼운 상태
+finally: accessor.swap_tensors_dict(orig, allow_missing=True)`,
+ knows:'받은 dict 의 key 가 Module 의 속성 이름과 대응한다는 것', not:'`forward` 가 무슨 계산을 하는지, 그 안에서 in-place 수정이 있는지'},
+sgdfn:{title:'optim.sgd()',sub:'함수 열 · torch/optim/sgd.py 의 모듈 수준 함수', role:'`SGD` 클래스 밖, 파일 최상위에 정의된 함수다. `sgd(params, d_p_list, momentum_buffer_list, ..., *, weight_decay, momentum, lr, dampening, nesterov, maximize)` 로 `self` 가 없다. `foreach` · `fused` 설정에 따라 `_single_tensor_sgd` · `_multi_tensor_sgd` · `_fused_sgd` 중 하나로 넘기며, 갱신 수식은 전부 그 안에 있다.',
+ src:'torch/optim/sgd.py', code:`
+# torch/optim/sgd.py (단순화: momentum != 0, weight_decay·nesterov 생략)
+def _single_tensor_sgd(params, grads, momentum_buffer_list, *, lr, momentum, dampening):
+    for i, param in enumerate(params):
+        buf = momentum_buffer_list[i]
+        if buf is None:                    # 첫 step: 리스트 칸을 채운다
+            buf = momentum_buffer_list[i] = grads[i].detach().clone()
+        else:
+            buf.mul_(momentum).add_(grads[i], alpha=1 - dampening)
+        param.add_(buf, alpha=-lr)         # 받은 텐서를 제자리에서 고친다`,
+ knows:'리스트 세 개와 하이퍼파라미터', not:'`param_groups`, `state` dict, 이 텐서가 어느 Module 의 것인지'},
+store:{title:'_parameters · _buffers · training',sub:'객체 열 · Module 인스턴스 안의 상태', role:'Module 인스턴스가 가진 dict 두 개와 플래그 하나다. 어떻게 채워지고 순회되는지는 <a href="oss-06-pytorch-nn-module.html" target="_blank">oss-06</a> 에서 다루고, 이 파일에서 볼 것은 위치다. 텐서는 여기에 있고 함수 열에는 호출 동안 참조만 넘어간다. 그래서 커널이나 `sgd()` 가 제자리에서 고치면 여기 값이 바뀐다.',
+ code:`
+lin = nn.Linear(4, 2)
+lin._parameters["weight"] is lin.weight   # True: W 가 있는 곳은 이 dict
+bn = nn.BatchNorm1d(3)
+list(bn._buffers)      # ['running_mean', 'running_var', 'num_batches_tracked']
+d = nn.Dropout(0.5)
+list(d.parameters()), list(d.buffers())   # ([], [])  상태는 training 뿐
+# dict 가 채워지는 과정 · 순회 · state_dict 는 oss-06 에서`,
+ knows:'이름 → 텐서, 그리고 `training` 값', not:'누가 읽어 가고 누가 고치는지'},
+opt:{title:'Optimizer (SGD)',sub:'객체 열 · torch.optim.SGD', role:'맡은 Parameter 의 참조와 하이퍼파라미터(`param_groups`), 파라미터별 부가 상태(`state`)를 들고 있다. `step()` 은 세 가지만 한다. 들고 있던 상태를 리스트 세 개로 풀고, 모듈 수준 함수 `sgd()` 를 부르고, 돌아온 momentum buffer 를 `state` 에 되쓴다. `nn.Module` 과 `F.*` 의 관계와 같은 모양이다.',
+ src:'torch/optim/sgd.py', code:`
+# torch/optim/sgd.py SGD.step (단순화: closure 와 일부 인자 생략)
+def step(self):
+    for group in self.param_groups:
+        params, grads, momentum_buffer_list = [], [], []
+        self._init_group(group, params, grads, momentum_buffer_list)  # 상태를 리스트로 푼다
+        sgd(params, grads, momentum_buffer_list,
+            lr=group["lr"], momentum=group["momentum"])               # 수식은 함수에게
+        for p, buf in zip(params, momentum_buffer_list):
+            self.state[p]["momentum_buffer"] = buf                    # 결과를 되쓴다`,
+ knows:'어떤 Parameter 를 맡았는지(참조), 하이퍼파라미터, 파라미터별 state', not:'갱신 수식(함수 몫), 모델의 구조와 `forward`'},
+optstate:{title:'opt.state[p]',sub:'객체 열 · Optimizer 인스턴스 안의 상태', role:'`Optimizer.__init__` 이 만드는 `defaultdict(dict)` 다. 키는 Parameter 텐서 객체 자체이고, 값은 그 파라미터에 딸린 상태(SGD 는 `momentum_buffer`)다. 처음에는 비어 있고 첫 `step()` 에서 채워진다. Module 의 `_buffers` 와 달리 모델이 아니라 Optimizer 가 소유한다.',
+ code:`
+opt = torch.optim.SGD(lin.parameters(), lr=0.1, momentum=0.9)
+type(opt.state)        # collections.defaultdict, 처음엔 비어 있다
+opt.param_groups[0]["params"][0] is lin.weight   # True: 복사가 아니라 참조
+
+loss.backward(); opt.step()
+# 키는 Parameter 텐서 객체 자체
+opt.state[lin.weight].keys()    # dict_keys(['momentum_buffer'])`,
+ knows:'Parameter 객체 → 그 파라미터의 부가 상태', not:'그 상태를 어떤 수식으로 쓰는지'},
+kernel:{title:'dispatcher → 커널',sub:'공통 바닥 · C++', role:'Python 아래의 C++ 층이다. 어느 열에서 출발했든 호출은 여기서 합류한다. dispatcher 가 device, autograd, `vmap` 여부 같은 조건에 따라 실제 커널을 고른다. 고르는 과정은 <a href="oss-04-pytorch-autograd.html" target="_blank">oss-04-pytorch-autograd.html</a> 에서 다룬다. 커널은 상태를 소유하지 않고, 인자로 받은 텐서를 읽거나 제자리에서 고친다.',
+ code:`
+# 아래 호출은 모두 같은 바닥으로 내려간다 (경로 상세는 oss-04)
+y = F.linear(x, W, b)              # torch._C._nn.linear
+y = F.dropout(x, 0.5, True)        # → _VF.dropout(input, p, training)
+y = F.batch_norm(x, rm, rv, training=True)
+#   → torch.batch_norm(input, weight, bias, running_mean, running_var, ...)
+#   커널이 rm, rv 를 제자리에서 고친다
+param.add_(grad, alpha=-lr)        # sgd() 안의 텐서 연산도 마찬가지`,
+ knows:'인자로 받은 텐서의 dtype · device · 값', not:'그 텐서가 Module 의 것인지 사용자의 것인지'}
+};
+
+/* ---------- 시나리오 ---------- */
+const E='—';
+const S=(from,to,kind,text,state,note)=>({from,to,kind,text,state,note});
+const SC=[
+{id:'linear', label:'1 같은 연산 두 길', mod:'linear', track:'· 추적: W, b', pr:['core','simple','usability'],
+ why:'`forward` 가 `F.linear` 한 줄이라서, 두 길의 차이는 W 를 누가 들고 있느냐 하나뿐임이 그대로 보인다. 객체 길은 그 편의의 값으로 Python 호출 층을 더 지난다. 이것을 Usability over Performance 에 잇는 것은 해석이다.',
+ code:`
+y1 = F.linear(x, W, b)   # 길 A: W, b 를 내가 들고 매번 넘긴다
+lin = nn.Linear(4, 2)    # 길 B: W, b 는 lin 안에 있다
+y2 = lin(x)              # forward → F.linear(x, self.weight, self.bias)`,
+ init:{arg:E,mod:'(아직 Module 없음)',dict:E,opt:E},
+ steps:()=>[
+  S('user','F','request','길 A. `F.linear(x, W, b)` 호출. W, b 는 사용자가 만든 텐서다. `F.linear` 는 C 바인딩 `torch._C._nn.linear` 를 가리키는 이름일 뿐이다.',{arg:'W (2,4), b (2,)  ← 사용자의 텐서'},'W 는 사용자의 변수에 있고, 호출 동안 인자로만 들어간다.'),
+  S('F','kernel','request','dispatcher 가 device · autograd 조건에 맞는 커널을 골라 `x @ W.T + b` 를 계산한다(고르는 과정은 oss-04).'),
+  S('kernel','user','response','`y1` 반환. 함수는 아무것도 기억하지 않는다. 다음에 또 부르려면 W, b 를 다시 넘겨야 한다.',{arg:E},'호출이 끝나면 함수 쪽에는 W 가 남지 않는다.'),
+  S('user','module','request','길 B. `nn.Linear(4, 2)` 생성. `__init__` 이 `self.weight = Parameter(torch.empty((2, 4)))` 를 만들고 `reset_parameters()` 로 초기화한다.'),
+  S('module','store','event','Parameter 대입이 `_parameters` 에 등록된다. 키는 `weight`, `bias`(등록 기계는 oss-06).',{mod:"_parameters: weight (2,4), bias (2,)\ntraining: True"},'이제 W 는 객체 안에 있다. 사용자는 W 라는 변수를 갖고 있지 않다.'),
+  S('user','module','request','`lin(x)` 호출. 사용자가 넘긴 것은 `x` 뿐이다. 대신 길 A 에 없던 Python 호출 세 겹을 지난다: `__call__`(= `_wrapped_call_impl`) → `_call_impl`(등록된 hook 이 있는지 검사하고, 없으면 곧장) → `forward`. 길 A 의 `F.linear` 는 C 바인딩으로 직행했다(hook 기계는 oss-06).',null,'편의의 값: 같은 커널에 닿기 전에 Python 층을 더 지난다. 공식 문서도 "Python overhead" 를 계속 다뤄 온 문제로 적는다.'),
+  S('module','store','request','`forward` 가 `self.weight`, `self.bias` 를 꺼낸다.'),
+  S('module','F','request','`F.linear(input, self.weight, self.bias)`. 길 A 와 같은 함수의 같은 인자 자리다. 달라진 것은 넘기는 주체뿐이다.',{arg:'self.weight, self.bias  ← Module 안 텐서의 참조'},'W 는 여전히 Module 안에 있고, 함수에는 참조가 인자로 넘어갔다.'),
+  S('F','kernel','request','길 A 와 같은 커널이 돈다. 커널은 이 W 가 Module 에서 왔는지 알지 못한다.'),
+  S('kernel','module','response','결과 텐서가 `forward` 로 돌아온다.',{arg:E}),
+  S('module','user','response','`y2` 반환. 같은 W, b 였다면 `y1` 과 값이 같다(2.16.0 에서 확인).')
+ ],
+ done:'두 길은 F.linear 에서 합류한다. nn.Linear 가 더하는 것은 계산이 아니라 W, b 를 만들고 초기화해서 들고 있는 일이다. 그 대신 호출마다 __call__ → _call_impl → forward 의 Python 층을 지난다.'},
+
+{id:'dropout', label:'2 플래그', mod:'dropout', track:'· 추적: training 플래그', pr:['simple','core'], failLabel:'eval() 호출을 잊음',
+ why:'함수 열은 플래그가 호출부에 보이는 Simple/Explicit 쪽이고, 객체 껍질은 플래그를 대신 기억하는 Easy/Implicit 쪽이다(공식 문서가 device 예로 든 구분을 여기에 댄 해석). 실패 변형이 숨긴 상태의 값을 보여 준다.',
+ code:`
+y = F.dropout(x, p=0.5, training=True)   # 플래그를 매번 내가 넘긴다
+drop = nn.Dropout(0.5)                   # Parameter 0개, buffer 0개
+drop.eval()                              # 플래그를 객체 안에서 바꾼다 (재귀는 oss-06)
+y = drop(x)   # forward → F.dropout(x, self.p, self.training, self.inplace)`,
+ init:{arg:E,mod:'(아직 Module 없음)',dict:E,opt:E},
+ steps:(fail)=>{
+  const a=[
+  S('user','F','request','`F.dropout(x, p=0.5, training=True)`. 켤지 말지는 인자다. 기본값이 `training=True` 라서, 평가 때 `False` 를 넘기지 않으면 계속 떨어뜨린다.',{arg:'p=0.5, training=True  ← 사용자가 넘김'},'Simple/Explicit 쪽: 플래그는 호출하는 쪽이 매번 정하고, 그 값이 호출부에 적혀 있다.'),
+  S('F','kernel','request','범위 검사 뒤 `_VF.dropout(input, p, training)` 으로 내려간다.'),
+  S('kernel','user','response','원소 일부가 0 이 되고 나머지는 1/(1-p) 배가 된 텐서가 돌아온다. 함수는 플래그를 기억하지 않는다.',{arg:E}),
+  S('user','module','request','`nn.Dropout(0.5)` 생성. `__init__` 은 `self.p`, `self.inplace` 만 저장한다.'),
+  S('module','store','event','`_parameters` 와 `_buffers` 는 빈 채로 남고, `Module.__init__` 이 `training=True` 를 넣는다.',{mod:"_parameters: {}  _buffers: {}\ntraining: True   (p=0.5)"},'이 Module 이 들고 있는 상태는 플래그 하나다.')];
+  if(!fail){ a.push(
+  S('user','module','request','`drop.eval()`. 본문은 `train(False)` 이고, 자식 Module 로 내려가는 재귀는 oss-06 에서 다룬다.'),
+  S('module','store','event','`training` 이 False 로 바뀐다. 이 값은 이제 객체 안에만 있다.',{mod:"_parameters: {}  _buffers: {}\ntraining: False  (p=0.5)"},'Easy/Implicit 쪽: 플래그를 객체가 기억한다. 이후 호출마다 넘길 필요가 없지만, 호출부에서는 보이지 않게 된다.')); }
+  a.push(
+  S('user','module','request',fail?'평가 단계인데 `eval()` 없이 `drop(x)` 를 부른다. 이 줄에는 `training` 이 적혀 있지 않아서, 읽어서는 잘못을 알 수 없다.':'`drop(x)` 호출. 사용자는 `x` 만 넘긴다. 이 줄만 봐서는 지금 모드를 알 수 없다.'),
+  S('module','store','request','`forward` 가 `self.p`, `self.training`, `self.inplace` 를 읽는다.'),
+  S('module','F','request',fail?'`F.dropout(input, 0.5, True, False)`. 객체가 기억하던 플래그가 그대로 넘어간다. 맨 처음의 함수 호출과 똑같은 인자이지만, 이번에는 아무도 `True` 라고 쓰지 않았다.':'`F.dropout(input, 0.5, False, False)`. 객체가 기억하던 플래그가 함수의 인자로 넘어간다.',{arg:'p=0.5, training='+(fail?'True':'False')+'  ← self.training'},'같은 함수, 같은 인자 자리. 값의 출처만 객체다.'),
+  S('F','kernel','request',fail?'`training=True` 이므로 커널이 원소를 떨어뜨린다.':'`training=False` 이므로 커널은 입력을 그대로 돌려준다.'));
+  if(fail) a.push(S('kernel','user','error','오류 없이 값이 돌아오지만 평가 결과가 호출마다 달라진다. 예외가 나지 않는 조용한 실패다. 공식 문서가 Simple/Explicit 의 이점으로 든 "호출한 그 자리에서 나는 분명한 오류" 가 여기에는 없다.',{arg:E},'숨긴 상태의 값: 편했던 만큼, 틀렸을 때 알려 주는 것이 없다.'));
+  else a.push(S('kernel','module','response','입력과 같은 값이 돌아온다.',{arg:E}), S('module','user','response','`y` 반환. 평가 모드에서는 `drop(x)` 가 `x` 와 같다(2.16.0 에서 확인).'));
+  return a; },
+ done:'nn.Dropout 은 Parameter 도 buffer 도 없는 Module 이다. 하는 일은 training 플래그를 기억했다가 F.dropout 에 넘기는 것뿐이다.',
+ failDone:'실패: eval() 을 잊어 training=True 가 그대로 넘어갔다. 객체 껍질은 Simple over Easy 의 반대쪽(Easy/Implicit)에 서 있다. 플래그를 맡기면 편하지만 지금 값은 호출부에 보이지 않는다. 명시적인 길은 남아 있다: F.dropout(x, 0.5, training=False) 로 직접 넘기면 된다.'},
+
+{id:'bn', label:'3 변하는 상태', mod:'bn', track:'· 추적: running_mean, num_batches_tracked', pr:['simple','core'],
+ why:'변하는 상태도 숨기지 않고 인자로 넘긴다. `F.batch_norm` 은 상태 없는 함수가 아니라 상태를 인자로 받는 함수다.',
+ code:`
+bn = nn.BatchNorm1d(3)   # weight, bias = Parameter / running_* = buffer
+y = bn(x)                # train 모드, x: (8, 3)
+# forward 안에서:
+#   self.num_batches_tracked.add_(1)
+#   F.batch_norm(x, self.running_mean, self.running_var, self.weight, self.bias, True, 0.1, eps)`,
+ init:{arg:E,mod:'(아직 Module 없음)',dict:E,opt:E},
+ steps:()=>[
+  S('user','module','request','`nn.BatchNorm1d(3)` 생성.'),
+  S('module','store','event','`weight`, `bias` 는 Parameter 로, `running_mean`(0), `running_var`(1), `num_batches_tracked`(0) 는 `register_buffer` 로 등록된다.',{mod:"_parameters: weight, bias\n_buffers: running_mean=[0,0,0], running_var=[1,1,1]\n          num_batches_tracked=0\ntraining: True"},'학습되는 값은 Parameter, 학습되지 않지만 변하는 값은 buffer 다.'),
+  S('user','module','request','`bn(x)` 호출. train 모드이고 `track_running_stats=True` 다.'),
+  S('module','store','event','`forward` 의 Python 코드가 `self.num_batches_tracked.add_(1)` 을 직접 실행한다. 이 카운터는 Module 이 고친다.',{mod:"_parameters: weight, bias\n_buffers: running_mean=[0,0,0], running_var=[1,1,1]\n          num_batches_tracked=1\ntraining: True"},'첫 번째 갱신: Module 의 forward 안에서 (Python).'),
+  S('module','store','request','`self.running_mean`, `self.running_var`, `self.weight`, `self.bias` 를 꺼낸다.'),
+  S('module','F','request','`F.batch_norm(input, self.running_mean, self.running_var, self.weight, self.bias, True, 0.1, eps)`. 변하는 상태가 인자로 넘어간다.',{arg:'running_mean, running_var  ← buffer 의 참조\nweight, bias, training=True, momentum=0.1'},'buffer 텐서는 Module 안에 있고, 함수는 그 참조를 받았다.'),
+  S('F','kernel','request','`F.batch_norm` 의 Python 본문에는 갱신 코드가 없다. 인자를 검사하고 `torch.batch_norm(input, weight, bias, running_mean, running_var, training, momentum, eps, ...)` 을 부른다.'),
+  S('kernel','store','event','커널이 인자로 받은 텐서를 제자리에서 고친다: `running = 0.9·running + 0.1·배치 통계`. 그 텐서가 곧 Module 의 buffer 다.',{mod:"_parameters: weight, bias\n_buffers: running_mean=0.1·batch_mean, running_var=0.9+0.1·batch_var\n          num_batches_tracked=1\ntraining: True"},'두 번째 갱신: 함수가 부른 커널 안에서 (C++). 텐서 객체는 그대로이고 값만 바뀐다.'),
+  S('kernel','module','response','배치 통계로 정규화한 결과가 돌아온다.',{arg:E}),
+  S('module','user','response','`y` 반환. 사용자는 `x` 만 넘겼는데 Module 의 상태 세 개가 바뀌었다.')
+ ],
+ done:'갱신은 두 곳에서 일어났다. num_batches_tracked 는 Module 의 forward 에서, running_mean/var 는 F.batch_norm 이 부른 커널에서. Module 없이 F.batch_norm 에 텐서를 직접 넘겨도 똑같이 갱신된다.'},
+
+{id:'optim', label:'4 Optimizer 도 같은 패턴', mod:'linear', track:'· 추적: W, momentum_buffer', pr:['python','core'],
+ why:'Optimizer 는 평범한 Python 객체, 그 상태는 `defaultdict(dict)`, `step()` 은 Python 메서드, 갱신은 Python for 루프다. C++ 옵티마이저를 감싼 binding 이 아니다. 수식은 클래스 밖 함수 `sgd()` 에 있다.',
+ code:`
+opt = torch.optim.SGD(lin.parameters(), lr=0.1, momentum=0.9)
+loss.backward()   # W.grad 가 채워진다 (oss-04)
+opt.step()        # → sgd(params, grads, momentum_buffer_list, lr=..., momentum=..., ...)`,
+ init:{arg:E,mod:"_parameters: weight (2,4), bias (2,)",dict:E,opt:'(아직 Optimizer 없음)'},
+ steps:()=>[
+  S('user','opt','request','`SGD(lin.parameters(), lr=0.1, momentum=0.9)`. Optimizer 는 W 를 복사하지 않는다. 같은 Parameter 객체의 참조를 `param_groups[0]["params"]` 에 담고, `self.state = defaultdict(dict)` 를 빈 채로 만든다.',{opt:'param_groups[0]: params=[→W, →b], lr=0.1, momentum=0.9\nstate: {}'},'W 는 여전히 Module 안에 하나뿐이다. Optimizer 는 그것을 가리킨다.'),
+  S('kernel','store','event','`loss.backward()`. autograd 엔진이 `W.grad`, `b.grad` 를 채운다(oss-04).',{mod:"_parameters: weight (2,4) + .grad, bias (2,) + .grad"}),
+  S('user','opt','request','`opt.step()` 호출. 평범한 Python 메서드다. 본문을 그대로 읽고, 중단점을 걸고, 상속해 고칠 수 있다.'),
+  S('opt','optstate','request','`_init_group`: `p.grad` 가 있는 p 마다 `params`, `grads` 에 넣고 `self.state[p].get("momentum_buffer")` 를 꺼낸다. 첫 step 이라 None 이다. `state` 는 Tensor 를 키로 쓰는 `defaultdict(dict)` 일 뿐이라 `opt.state[lin.weight]` 로 바로 들여다볼 수 있다.'),
+  S('opt','sgdfn','request','`sgd(params, grads, momentum_buffer_list, lr=0.1, momentum=0.9, ...)`. 객체가 들고 있던 상태가 리스트 세 개로 풀려 함수에 넘어간다. 이 함수에는 `self` 가 없다.',{arg:'params=[W, b]\ngrads=[W.grad, b.grad]\nmomentum_buffer_list=[None, None]'},'nn.Module → F.* 와 같은 모양: 상태는 객체에, 계산은 함수에.'),
+  S('sgdfn','kernel','request','`sgd()` 가 구현을 고른다(CPU 텐서에서는 `_single_tensor_sgd`). Python for 루프에서 `buf = grad.detach().clone()` 으로 리스트 칸을 채우고 `param.add_(buf, alpha=-lr)` 을 부른다. 파라미터 텐서마다 루프를 한 바퀴 돌며 커널을 따로 부른다. 문서는 텐서들을 묶어 처리하는 `foreach` 구현이 CUDA 에서 "usually significantly more performant" 라고 적는다.',{arg:'params=[W, b]\ngrads=[W.grad, b.grad]\nmomentum_buffer_list=[buf_W, buf_b]'},'Python First 의 값: 읽고 고치기 쉬운 for 루프가 기본 구현이고, 빠른 구현(foreach · fused)은 같은 함수 뒤의 선택지다.'),
+  S('kernel','store','event','`add_` 가 W 를 제자리에서 고친다. 그 W 는 `lin._parameters["weight"]` 의 바로 그 텐서다. 새 텐서를 만들어 바꿔 끼우는 것이 아니다.',{mod:"_parameters: weight = W − 0.1·grad, bias = b − 0.1·grad"},'W 의 값이 바뀌었다. 위치와 객체는 그대로다.'),
+  S('sgdfn','opt','response','반환값은 None 이다. 결과는 인자로 넘긴 리스트 안에 남아 있다.',{arg:E}),
+  S('opt','optstate','event','`self.state[p]["momentum_buffer"] = momentum_buffer`. 함수가 채운 값을 객체가 되쓴다.',{opt:'param_groups[0]: params=[→W, →b], lr=0.1, momentum=0.9\nstate: {W: {momentum_buffer}, b: {momentum_buffer}}'},'momentum buffer 는 Module 이 아니라 Optimizer 가 소유한다.'),
+  S('opt','user','response','`step()` 반환(closure 가 없으면 None).')
+ ],
+ done:'Optimizer.step() 이 한 일은 상태를 리스트로 풀기 → 함수 sgd() 호출 → 결과 되쓰기다. 갱신 수식은 전부 모듈 수준 함수에 있다.'},
+
+{id:'fcall', label:'5 객체를 함수처럼', mod:'linear', track:'· 추적: W (원본과 params 의 것)', pr:['usability','python','core'],
+ why:'변환을 쓰려고 Module 을 다시 쓰거나 컴파일하라고 요구하지 않는다(restriction-first 를 피함). 대신 호출마다 Python 에서 파라미터를 끼우고 되돌린다. 넘기는 것도 평범한 dict 다. 공식 문서는 functorch 를 Python-first functionality 의 예로 든다.',
+ code:`
+params = {k: v.detach() for k, v in model.named_parameters()}
+def loss_fn(params, x, t):
+    return F.mse_loss(functional_call(model, params, (x,)), t)
+g = vmap(grad(loss_fn), in_dims=(None, 0, 0))(params, xs, ts)`,
+ init:{arg:E,mod:"_parameters: weight = W₀ (Parameter), bias = b₀",dict:E,opt:E},
+ steps:()=>[
+  S('user','pdict','event','`named_parameters()` 로 이름과 텐서를 꺼내 dict 를 만든다. dict comprehension 으로 만든 평범한 `dict[str, Tensor]` 이고, 전용 컨테이너 타입이 아니다. 이제 파라미터가 Module 밖에서도 하나의 값으로 잡힌다.',{dict:"{'weight': (2,4), 'bias': (2,)}"},'Python First: 파라미터 묶음이 평범한 dict 다. 이것이 그대로 functional_call 과 grad 의 인자가 된다.'),
+  S('user','func','request','`vmap(grad(loss_fn), in_dims=(None, 0, 0))(params, xs, ts)`. `params` 는 모든 샘플이 공유하고(None), `xs`, `ts` 는 0번 축을 따라 샘플별로 나눈다. `loss_fn` 은 한 번만 실행된다.'),
+  S('pdict','func','request','`loss_fn` 안에서 `functional_call(model, params, (x,))`. dict 가 인자로 들어온다.',{arg:"params={'weight', 'bias'}, x  (변환이 감싼 텐서)"},'W 가 인자로 들어왔다. 함수 열의 방식이다.'),
+  S('func','store','event','`_reparametrize_module` 진입. `swap_tensors_dict` 가 Module 의 `weight`, `bias` 자리에 `params` 의 텐서를 끼우고 원래 Parameter 는 따로 들고 있는다.',{mod:"weight ← params['weight'] (임시)\nbias ← params['bias'] (임시)\n원본 W₀, b₀ 는 functional_call 이 보관 중"},'Module 의 자리에 다른 텐서가 끼워졌다. Module 은 변환되지 않았다.'),
+  S('func','module','request','`module(*args)`. 평소와 같은 `__call__` → `forward` 다. Module 은 자기가 함수처럼 쓰이는 줄 모른다. `functional_call` 은 Module 을 trace 하거나 컴파일해 다른 표현으로 바꾸지 않는다. `forward` 의 Python 코드가 그대로 다시 실행된다.',null,'성능보다 usability: 변환하기 좋은 형태를 강제하지 않는 대신, 호출마다 끼우기 → Python forward → 되돌리기를 치른다.'),
+  S('module','F','request','`F.linear(x, self.weight, self.bias)`. 지금 `self.weight` 는 `params` 에서 온 텐서다.'),
+  S('F','kernel','request','커널로 내려간다. `grad`, `vmap` 의 처리는 dispatcher 층에서 일어난다(oss-04).'),
+  S('kernel','module','response','출력이 `forward` 로 돌아온다.'),
+  S('module','func','response','출력이 `functional_call` 로 돌아온다.'),
+  S('func','store','event','`finally:` 에서 원래 Parameter 를 되돌려 끼운다. 예외가 나도 실행된다.',{mod:"_parameters: weight = W₀ (Parameter), bias = b₀",arg:E},'Module 은 호출 전과 같은 상태로 돌아왔다(2.16.0 에서 같은 객체임을 확인).'),
+  S('func','user','response','`g` 반환. `params` 와 같은 구조의 dict 이고 맨 앞에 샘플 축이 붙는다. 샘플 5개면 `weight` 는 (5, 2, 4), `bias` 는 (5, 2).')
+ ],
+ done:'샘플별 gradient 를 얻었다. model 은 고쳐지지 않았고 model.weight.grad 도 채워지지 않는다. 객체는 그대로, 호출만 함수형이었다. 치른 값은 functional_call 호출마다 Python 에서 하는 끼우기 · 되돌리기와 forward 재실행이다.'},
+
+{id:'clash', label:'6 충돌 지점', mod:'bn', track:'· 추적: running_mean, num_batches_tracked', pr:['core','usability'],
+ why:'"객체가 호출 중에 자기 상태를 고친다"는 편의가 함수 변환과 부딪히는 곳이다. 껍질과 코어가 깨끗이 나뉘지 않는 지점.',
+ code:`
+bn = nn.BatchNorm1d(3)                 # train 모드, xs: (5, 8, 3)
+vmap(bn)(xs)                           # RuntimeError
+bn.eval(); vmap(bn)(xs)                # 해결 1: running 통계를 읽기만 한다
+bn.train(); replace_all_batch_norm_modules_(bn)   # 해결 2: running 통계를 없앤다`,
+ init:{arg:E,mod:"_buffers: running_mean=[0,0,0], running_var=[1,1,1]\n          num_batches_tracked=0\ntraining: True",dict:E,opt:E},
+ steps:()=>[
+  S('user','func','request','`vmap(bn)(xs)`. `xs` 의 0번 축(5)을 숨긴 배치 텐서로 감싸 `bn` 을 한 번 부른다.'),
+  S('func','module','request','`bn(x)`. Module 은 `vmap` 안인지 모른다. train 모드 `forward` 가 그대로 돈다.'),
+  S('module','store','event','`self.num_batches_tracked.add_(1)`. 일반 텐서에 스칼라를 더하는 것이라 그대로 통과한다.',{mod:"_buffers: running_mean=[0,0,0], running_var=[1,1,1]\n          num_batches_tracked=1\ntraining: True"},'카운터는 이미 올라갔다.'),
+  S('module','F','request','`F.batch_norm(x, self.running_mean, self.running_var, ..., training=True)`. `x` 는 vmap 이 감싼 텐서, `running_mean` 은 일반 텐서다.',{arg:'x  ← 배치 축이 숨겨진 텐서 (샘플 5개분)\nrunning_mean, running_var  ← 일반 텐서 1개분'},'샘플 5개분의 통계를 1개분 크기의 buffer 에 제자리로 써야 하는 상황.'),
+  S('F','kernel','request','vmap 의 batch norm 규칙이 인자를 검사한다. 입력은 batched 인데 제자리에서 고칠 `running_mean`, `running_var` 는 아니다.'),
+  S('kernel','user','error','`RuntimeError: Batch norm got a batched tensor as input while the running_mean or running_var, which will be updated in place, were not batched.`',{arg:E,mod:"_buffers: running_mean=[0,0,0], running_var=[1,1,1]\n          num_batches_tracked=1  ← 이것만 올라간 채\ntraining: True"},'실패했지만 카운터는 되돌아가지 않았다. 반쯤 갱신된 상태(2.16.0 에서 확인).'),
+  S('user','module','request','해결 1. `bn.eval()`.'),
+  S('module','store','event','`training=False`. eval 모드에서는 running 통계를 읽기만 하고 고치지 않는다.',{mod:"_buffers: running_mean=[0,0,0], running_var=[1,1,1]\n          num_batches_tracked=1\ntraining: False"}),
+  S('user','func','request','`vmap(bn)(xs)` 를 다시 부른다.'),
+  S('func','module','request','`bn(x)`. `self.training` 이 False 라 카운터도 건드리지 않는다.'),
+  S('module','F','request','`F.batch_norm(x, running_mean, running_var, ..., training=False)`. 상태는 인자로 들어가지만 읽기 전용이다.',{arg:'running_mean, running_var (읽기만), training=False'}),
+  S('F','kernel','request','제자리 쓰기가 없으므로 배치 규칙을 통과한다.'),
+  S('kernel','user','response','(5, 8, 3) 결과가 돌아온다. buffer 는 변하지 않았다.',{arg:E}),
+  S('user','func','request','해결 2. 다시 `bn.train()` 한 뒤 `replace_all_batch_norm_modules_(bn)`. train 모드를 유지하고 싶을 때 쓴다.'),
+  S('func','store','event','Module 을 제자리에서 고친다: `running_mean = None`, `running_var = None`, `num_batches_tracked = None`, `track_running_stats = False`.',{mod:"_buffers: running_mean=None, running_var=None\n          num_batches_tracked=None\ntraining: True, track_running_stats: False"},'고칠 상태 자체를 없앴다.'),
+  S('user','func','request','`vmap(bn)(xs)` 를 train 모드로 부른다.'),
+  S('func','module','request','`bn(x)`. `track_running_stats` 가 False 라 카운터 갱신을 건너뛴다.'),
+  S('module','F','request','`F.batch_norm(x, None, None, weight, bias, training=True)`. 제자리에서 고칠 인자가 없다.',{arg:'running_mean=None, running_var=None, training=True'}),
+  S('F','kernel','request','배치 통계만으로 정규화한다.'),
+  S('kernel','user','response','(5, 8, 3) 결과가 돌아온다.',{arg:E})
+ ],
+ done:'정리: 함수 변환은 인자를 제자리에서 고치는 호출과 부딪힌다. 해결은 둘 다 "고치는 상태"를 없애는 것이다. 해결 2 뒤에는 running 통계가 없으므로 eval 모드 추론에 쓸 통계도 쌓이지 않는다.'}
+];
+
+/* ---------- 상태 ---------- */
+let cur=SC[0], steps=[], idx=0, timer=null, playing=false, speed='normal', selected=null, st={};
+const DELAY={slow:1400,normal:800,fast:400};
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const bOrder=$('#btn-order'), bStep=$('#btn-step'), bReset=$('#btn-reset'), chk=$('#chk-fail');
+const diagram=$('#diagram'), token=$('#token'), logEl=$('#log');
+const nodeEl=id=>$('.node[data-node="'+id+'"]');
+
+/* ---------- 연결선 ---------- */
+function rel(el){ const r=el.getBoundingClientRect(), d=diagram.getBoundingClientRect(); return {l:r.left-d.left,t:r.top-d.top,r:r.right-d.left,b:r.bottom-d.top,cx:r.left-d.left+r.width/2,cy:r.top-d.top+r.height/2,w:r.width,h:r.height}; }
+function drawEdges(){
+  const g=$('#edge-lines'); let h='';
+  const ln=(x1,y1,x2,y2,cls,arrow)=>{h+='<line x1="'+x1.toFixed(1)+'" y1="'+y1.toFixed(1)+'" x2="'+x2.toFixed(1)+'" y2="'+y2.toFixed(1)+'"'+(cls?' class="'+cls+'"':'')+(arrow?' marker-end="url(#ah)"':'')+'/>';};
+  const R={}; ['user','pdict','F','func','sgdfn','module','store','opt','optstate','kernel'].forEach(k=>R[k]=rel(nodeEl(k)));
+  const caller=rel($('#g-caller')), fn=rel($('#g-fn')), obj=rel($('#g-obj')), floor=rel($('#g-floor'));
+  ln(R.module.l,R.module.cy,R.F.r+2,R.F.cy,'',true);
+  ln(R.opt.l,R.opt.cy,R.sgdfn.r+2,R.sgdfn.cy,'',true);
+  ln(R.module.r,R.module.cy,R.store.l,R.store.cy,'own',false);
+  ln(R.opt.r,R.opt.cy,R.optstate.l,R.optstate.cy,'own',false);
+  ln(R.func.r,R.func.cy,R.module.l-2,R.module.t+R.module.h*0.82,'',true);
+  ln(R.user.cx,caller.b,R.user.cx,fn.t-2,'',true);
+  ln(R.module.cx,caller.b,R.module.cx,obj.t-2,'',true);
+  ln(R.F.cx,fn.b,R.F.cx,floor.t-2,'',true);
+  g.innerHTML=h;
+}
+
+/* ---------- 렌더 ---------- */
+function renderScenario(){
+  $$('#scenario button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===cur.id)));
+  $('#scenario-code').innerHTML='<pre><code>'+code(cur.code)+'</code></pre>';
+  $('#scenario-principle').innerHTML='<div><span class="cap">이 시나리오가 보여 주는 원칙</span></div>'+cur.pr.map(p=>'<span class="badge">'+esc(PR[p])+'</span>').join('')+'<p>'+tx(cur.why)+'</p>';
+  $$('.pr').forEach(p=>p.classList.toggle('lit',cur.pr.includes(p.dataset.pr)));
+  const mv=MODULE_VARIANTS[cur.mod];
+  $('#nm-module').textContent=mv.title.replace(' 인스턴스',''); $('#sb-module').textContent=mv.sub;
+  $('#state-track').textContent=cur.track;
+  const hasFail=!!cur.failLabel;
+  if(!hasFail) chk.checked=false;
+  chk.disabled=!hasFail; $('#fail-wrap').classList.toggle('off',!hasFail);
+  $('#fail-label').textContent=hasFail?'실패: '+cur.failLabel:'실패 변형 없음 (실패 흐름은 시나리오 6)';
+  steps=cur.steps(chk.checked);
+  const used=new Set(); steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+  if(selected) showDetail(selected);
+  requestAnimationFrame(drawEdges);
+}
+function renderState(changed){
+  ['arg','mod','dict','opt'].forEach(k=>{
+    const td=$('#state td[data-st="'+k+'"]'); const v=st[k]||E;
+    td.innerHTML=esc(v).replace(/\n/g,'<br>'); td.style.whiteSpace='pre-wrap';
+    td.classList.toggle('empty',v===E||v.charAt(0)==='(');
+    td.classList.toggle('changed',!!(changed&&changed.includes(k)));
+  });
+}
+function showDetail(id){
+  selected=id;
+  $$('.node').forEach(n=>n.classList.toggle('selected',n.dataset.node===id));
+  const d=id==='module'?MODULE_VARIANTS[cur.mod]:DETAIL[id];
+  const role=tx(d.role).replace(/&lt;a href="([^"]+)" target="_blank"&gt;([^&]+)&lt;\/a&gt;/g,'<a href="$1" target="_blank">$2</a>');
+  $('#detail').innerHTML='<p class="label">상세</p><h2>'+esc(d.title)+'</h2><p class="sub">'+esc(d.sub)+'</p>'+
+    '<p><b>역할</b> — '+role+'</p><pre><code>'+code(d.code)+'</code></pre>'+
+    (d.src?'<p class="src">소스: <code>'+esc(d.src)+'</code> (v2.16.0)</p>':'')+
+    '<p class="kv"><b>아는 것</b> '+tx(d.knows)+'</p><p class="kv"><b>모르는 것</b> '+tx(d.not)+'</p>';
+}
+function introDetail(){
+  selected=null; $$('.node').forEach(n=>n.classList.remove('selected'));
+  $('#detail').innerHTML='<p class="label">상세</p><h2 style="font-family:var(--font)">박스를 클릭해 보세요</h2><p class="sub">역할, 실제 소스를 줄인 코드, 아는 것 / 모르는 것이 여기에 나옵니다.</p>'+
+    '<ul><li><b>핵심 규칙 1</b> — 계산은 함수 열에 있다. 객체 열은 상태를 들고 있다가 함수의 인자로 넘긴다.</li>'+
+    '<li style="margin-top:6px"><b>핵심 규칙 2</b> — 함수 열은 "상태가 없는" 것이 아니라 "상태를 인자로 받는" 것이다. 받은 텐서를 제자리에서 고치기도 한다.</li>'+
+    '<li style="margin-top:6px">아래 상태 패널에서 W(또는 플래그 · buffer)가 단계마다 어디에 있는지 따라가 보세요.</li></ul>';
+}
+
+/* ---------- 재생 ---------- */
+function clearActive(){ $$('.node').forEach(n=>n.classList.remove('active','request','response','event','error')); }
+function reset(){
+  clearTimeout(timer); timer=null; playing=false; idx=0;
+  steps=cur.steps(chk.checked);
+  const used=new Set(); steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+  clearActive(); logEl.innerHTML=''; token.style.opacity='0'; token.style.transition='none';
+  st=Object.assign({},cur.init); renderState(null);
+  $('#state-note').textContent='실행 전. 시나리오의 시작 상태입니다.';
+  bOrder.disabled=false;
+}
+function moveToken(s){
+  if(reduce) return;
+  const a=rel(nodeEl(s.from)), b=rel(nodeEl(s.to));
+  token.className=s.kind; token.style.transition='none';
+  token.style.left=a.cx+'px'; token.style.top=a.cy+'px'; token.style.opacity='1';
+  void token.offsetWidth;
+  const d=Math.round(DELAY[speed]*0.6);
+  token.style.transition='left '+d+'ms ease-in-out, top '+d+'ms ease-in-out';
+  token.style.left=b.cx+'px'; token.style.top=b.cy+'px';
+}
+function addLog(no,kind,path,text,summary){
+  const div=document.createElement('div'); div.className='log-line '+kind+(summary?' summary':'');
+  div.innerHTML='<span class="no">'+no+'</span><span class="path">'+esc(path)+'</span><span class="tx">'+tx(text)+'</span>';
+  logEl.appendChild(div); logEl.scrollTop=logEl.scrollHeight;
+}
+function doStep(){
+  if(idx>=steps.length) return false;
+  const s=steps[idx++];
+  moveToken(s); clearActive();
+  nodeEl(s.to).classList.add('active',s.kind);
+  addLog(idx,s.kind,NAMES[s.from]+' → '+NAMES[s.to],s.text,false);
+  if(s.state){ Object.assign(st,s.state); renderState(Object.keys(s.state)); } else renderState(null);
+  if(s.note) $('#state-note').textContent=s.note;
+  if(idx>=steps.length){
+    const failed=chk.checked&&cur.failDone;
+    addLog('✓',failed?'error':'response','결과',failed?cur.failDone:cur.done,true);
+    if(failed) logEl.lastChild.querySelector('.no').textContent='✕';
+    return false;
+  }
+  return true;
+}
+function finish(){ playing=false; timer=null; bOrder.disabled=false; }
+function tick(){ const more=doStep(); if(more) timer=setTimeout(tick,DELAY[speed]); else timer=setTimeout(finish,DELAY[speed]*0.6); }
+bOrder.addEventListener('click',()=>{ reset(); playing=true; bOrder.disabled=true; tick(); });
+bStep.addEventListener('click',()=>{
+  if(playing){ clearTimeout(timer); timer=null; playing=false; bOrder.disabled=false; }
+  if(idx>=steps.length) reset();
+  doStep();
+});
+bReset.addEventListener('click',reset);
+chk.addEventListener('change',()=>{ renderScenario(); reset(); });
+$$('#speed button').forEach(b=>b.addEventListener('click',()=>{ speed=b.dataset.speed; $$('#speed button').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); }));
+
+/* ---------- 초기화 ---------- */
+const scEl=$('#scenario');
+SC.forEach(s=>{ const b=document.createElement('button'); b.dataset.scenario=s.id; b.textContent=s.label; b.setAttribute('aria-pressed','false');
+  b.addEventListener('click',()=>{ cur=s; chk.checked=false; renderScenario(); reset(); }); scEl.appendChild(b); });
+$$('.node').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+window.addEventListener('resize',drawEdges);
+if(window.ResizeObserver) new ResizeObserver(drawEdges).observe(diagram);
+introDetail(); renderScenario(); reset();
+})();
+</script>
+</body>
+</html>

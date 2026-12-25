@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>파이프 앤 필터 아키텍처 (Pipe &amp; Filter) — 커피 주문 앱</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;
+  --request:#2563a8;
+  --response:#2e7d4f;
+  --event:#7a4fb0;
+  --error:#c0392b;
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+h1 .en{color:var(--muted);font-weight:600}
+.lead{margin:0 0 14px;color:var(--muted);max-width:980px}
+.label{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+
+/* 컨트롤 바 */
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:14px}
+.controls fieldset{border:0;margin:0;padding:0;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.controls legend{float:left;padding:0;margin-right:6px;font-size:13px;color:var(--muted)}
+.radio{position:relative}
+.radio input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.radio span{display:block;padding:5px 11px;border:1px solid var(--border);border-radius:999px;background:var(--surface);font-size:14px;white-space:nowrap}
+.radio input:checked + span{border:2px solid var(--accent);padding:4px 10px;color:var(--accent);font-weight:600}
+.radio input:focus-visible + span{outline:2px solid var(--request);outline-offset:2px}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn:focus-visible,select:focus-visible,.check input:focus-visible,.node:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer;white-space:nowrap}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+select{font:inherit;font-size:14px;padding:5px 8px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text)}
+.speed{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#pipeline-note{font-size:13px;color:var(--muted);margin:-2px 0 10px;min-height:21px}
+#pipeline-note b{color:var(--accent);font-weight:600}
+#diagram{position:relative;padding:30px 12px 14px}
+.grid{position:relative;z-index:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:28px;row-gap:46px;pointer-events:none}
+.grid > *{pointer-events:auto}
+.node{font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;cursor:pointer;min-height:64px;display:flex;flex-direction:column;justify-content:center;min-width:0;margin:0}
+.node[hidden]{display:none}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13.5px;line-height:1.3}
+.node .sb{font-size:12px;color:var(--muted);line-height:1.35;margin-top:2px}
+.node.end{background:var(--surface-2)}
+.node.res{border-style:dashed}
+.node.selected{border:2px solid var(--accent);padding:9px 11px}
+.node.active{border-width:2px;border-style:solid;padding:9px 11px}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+.group{position:absolute;z-index:0;border:1px solid var(--border);background:var(--surface-2);border-radius:12px;opacity:.75}
+.group-label{position:absolute;z-index:1;font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.03em;white-space:nowrap;line-height:1}
+#wires{position:absolute;left:0;top:0;z-index:2;pointer-events:none;overflow:visible}
+.pipe-outer{fill:none;stroke:#a9a292;stroke-width:14}
+.pipe-inner{fill:none;stroke:#e7e3d8;stroke-width:9}
+.pipe-hit{fill:none;stroke:transparent;stroke-width:22;pointer-events:stroke;cursor:pointer}
+.pipe-arrow{fill:#8d8676}
+.pipe.active.request .pipe-outer{stroke:var(--request)} .pipe.active.request .pipe-inner{stroke:#cfe0f2} .pipe.active.request .pipe-arrow{fill:var(--request)}
+.pipe.active.error .pipe-outer{stroke:var(--error)} .pipe.active.error .pipe-inner{stroke:#f4d3cf} .pipe.active.error .pipe-arrow{fill:var(--error)}
+#wires.pipes-selected .pipe:not(.active) .pipe-outer{stroke:var(--accent)}
+.use line{stroke:#8d8676;stroke-width:1.5;stroke-dasharray:4 3}
+.use polygon{fill:#8d8676}
+.use.active.request line{stroke:var(--request);stroke-width:2.5;stroke-dasharray:none} .use.active.request polygon{fill:var(--request)}
+.use.active.response line{stroke:var(--response);stroke-width:2.5;stroke-dasharray:none} .use.active.response polygon{fill:var(--response)}
+.use.active.error line{stroke:var(--error);stroke-width:2.5;stroke-dasharray:none} .use.active.error polygon{fill:var(--error)}
+#token{position:absolute;left:0;top:0;z-index:3;transform:translate(-50%,-50%);padding:2px 9px;border-radius:999px;color:#fff;font-family:var(--mono);font-size:11.5px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;border:2px solid #fff}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.error{background:var(--error)}
+.legend{grid-column:1 / span 2;grid-row:4;align-self:center;display:grid;gap:3px;font-size:12px;color:var(--muted);line-height:1.4}
+.legend div{display:flex;align-items:center;gap:7px}
+.sw{flex:none;width:22px;height:4px;border-radius:2px}
+.sw.pipe{height:10px;background:#e7e3d8;border:2px solid #a9a292;border-left:0;border-right:0;border-radius:0}
+.sw.dash{height:0;border-top:2px dashed #8d8676;border-radius:0}
+
+/* 데이터 뷰 */
+.data-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;align-items:baseline}
+#data-where{font-size:13px;color:var(--muted)}
+.data-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:1000px){ .data-body{grid-template-columns:minmax(0,1fr)} }
+#data-json{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:12.5px;line-height:1.65;overflow-x:auto;min-height:196px;white-space:pre}
+#data-json .row{display:block;padding:0 6px;border-radius:4px}
+#data-json .mk{display:inline-block;width:1.6em;color:#8b93a5}
+#data-json .row.added{background:#2f4a3a} #data-json .row.added .mk{color:#8fdcaa;font-weight:700}
+#data-json .row.changed{background:#4d4227} #data-json .row.changed .mk{color:#f0cf7a;font-weight:700}
+#data-json .row.err{background:#55302c} #data-json .row.err .mk{color:#ff9e93;font-weight:700}
+#data-json .k{color:#9cc4f0} #data-json .s{color:#c9dd9a} #data-json .n{color:#f0b98a}
+#data-json .ph{color:#8b93a5;white-space:normal;font-family:var(--font);font-size:13px}
+.trail-title{font-size:12.5px;color:var(--muted);margin-bottom:6px}
+#data-trail{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-family:var(--mono);font-size:12px}
+#data-trail .chip{padding:2px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface-2);white-space:nowrap}
+#data-trail .chip.now{border:2px solid var(--request);padding:1px 7px;background:#eaf1f9}
+#data-trail .chip.err{border-color:var(--error);color:var(--error)}
+#data-trail .chip.err.now{background:#fbecea}
+#data-trail .ar{color:var(--muted)}
+.data-key{font-size:12.5px;color:var(--muted);margin-top:10px;line-height:1.55}
+.data-key code{font-family:var(--mono);font-size:12px;background:var(--surface-2);padding:0 4px;border-radius:4px}
+
+/* 상세 패널 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.06em;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px}
+#detail ul{margin:0;padding-left:18px}
+#detail li{margin-bottom:3px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6}
+#detail pre code{font-family:inherit;white-space:pre}
+.tk-c{color:#8b93a5} .tk-s{color:#c9dd9a} .tk-k{color:#e0a274}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin-top:12px;font-size:14px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+.note{margin-top:12px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 8px 8px 0;font-size:13.5px}
+.rules li{margin-bottom:6px}
+
+/* 로그 */
+.log-wrap{margin-top:16px}
+#log{max-height:230px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:28px 250px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no,.log-line .route{font-family:var(--mono);font-size:12.5px;font-weight:600}
+.log-line.request .no,.log-line.request .route{color:var(--request)}
+.log-line.response .no,.log-line.response .route{color:var(--response)}
+.log-line.error .no,.log-line.error .route{color:var(--error)}
+.log-line.result{border-bottom:0;font-weight:600;padding-top:7px}
+.log-line.result .route{color:var(--text)}
+.log-line.result.error .msg{color:var(--error)}
+.log-line.result.ok .no,.log-line.result.ok .msg{color:var(--response)}
+@media (max-width:700px){ .log-line{grid-template-columns:28px minmax(0,1fr)} .log-line .msg{grid-column:2} }
+
+/* 요약 */
+.summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:16px}
+@media (max-width:700px){ .summary{grid-template-columns:minmax(0,1fr)} }
+.summary h2{font-size:16px;margin:0 0 4px;line-height:1.4}
+.summary p{margin:0}
+.summary .good .label{color:var(--response)}
+.summary .bad .label{color:var(--error)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>파이프 앤 필터 아키텍처 <span class="en">(Pipe &amp; Filter)</span></h1>
+  <p class="lead">일을 작은 처리 단계(필터)로 쪼개 한 줄로 세우고, 데이터가 관(파이프)을 따라 한 방향으로 흐르면서 단계를 지날 때마다 조금씩 가공되는 구조입니다.</p>
+</header>
+
+<div class="controls panel" role="group" aria-label="시뮬레이터 조작">
+  <fieldset>
+    <legend>메뉴</legend>
+    <label class="radio"><input type="radio" name="menu" value="아메리카노" checked><span>아메리카노 4,500원</span></label>
+    <label class="radio"><input type="radio" name="menu" value="카페라떼"><span>카페라떼 5,000원</span></label>
+    <label class="radio"><input type="radio" name="menu" value="바닐라라떼"><span>바닐라라떼 5,500원</span></label>
+  </fieldset>
+  <span class="sep" aria-hidden="true"></span>
+  <button class="btn primary" id="btn-order" type="button">주문하기</button>
+  <button class="btn" id="btn-step" type="button">다음 단계</button>
+  <button class="btn" id="btn-reset" type="button">리셋</button>
+  <label class="speed">속도
+    <select id="sel-speed" aria-label="재생 속도">
+      <option value="1400">느리게</option>
+      <option value="800" selected>보통</option>
+      <option value="400">빠르게</option>
+    </select>
+  </label>
+  <span class="sep" aria-hidden="true"></span>
+  <label class="check"><input type="checkbox" id="chk-fail">결제 실패 시뮬레이션</label>
+  <label class="check"><input type="checkbox" id="chk-discount">할인 필터 끼우기</label>
+</div>
+
+<div class="main">
+  <div class="left">
+    <section class="panel" aria-label="다이어그램">
+      <div class="label">구조와 흐름</div>
+      <div id="pipeline-note"></div>
+      <div id="diagram">
+        <div class="group" data-group="compose"></div><div class="group-label" data-group-label="compose">조립 (필터를 잇는 곳)</div>
+        <div class="group" data-group="restop"></div><div class="group-label" data-group-label="restop">자원</div>
+        <div class="group" data-group="flow"></div><div class="group-label" data-group-label="flow">파이프라인 (한 방향 흐름)</div>
+        <div class="group" data-group="resbottom"></div><div class="group-label" data-group-label="resbottom">자원 (필터 안에서만 사용)</div>
+
+        <div class="grid">
+          <button type="button" class="node" data-node="pipeline" style="grid-column:1;grid-row:1"><span class="nm">Pipeline</span><span class="sb">필터 순서를 정해 조립</span></button>
+          <button type="button" class="node" data-node="pipe" style="grid-column:2;grid-row:1"><span class="nm">Pipe</span><span class="sb">필터 사이의 관</span></button>
+          <button type="button" class="node res" data-node="menu" style="grid-column:3;grid-row:1"><span class="nm">Menu</span><span class="sb">메뉴판·가격</span></button>
+
+          <button type="button" class="node end" data-node="source" style="grid-column:1;grid-row:2"><span class="nm">Source</span><span class="sb">주문 입력</span></button>
+          <button type="button" class="node" data-node="validate" style="grid-column:2;grid-row:2"><span class="nm">Validate<wbr>Filter</span><span class="sb">검증</span></button>
+          <button type="button" class="node" data-node="price" style="grid-column:3;grid-row:2"><span class="nm">Price<wbr>Filter</span><span class="sb">가격 계산</span></button>
+          <button type="button" class="node" data-node="discount" style="grid-column:4;grid-row:2" hidden><span class="nm">Discount<wbr>Filter</span><span class="sb">10% 할인 (끼움)</span></button>
+
+          <button type="button" class="node end" data-node="sink" style="grid-column:1;grid-row:3"><span class="nm">Sink</span><span class="sb" id="sink-sub">주문 완료 화면</span></button>
+          <button type="button" class="node" data-node="receipt" style="grid-column:2;grid-row:3"><span class="nm">Receipt<wbr>Filter</span><span class="sb">영수증 생성</span></button>
+          <button type="button" class="node" data-node="persist" style="grid-column:3;grid-row:3"><span class="nm">Persist<wbr>Filter</span><span class="sb">저장</span></button>
+          <button type="button" class="node" data-node="payment" style="grid-column:4;grid-row:3"><span class="nm">Payment<wbr>Filter</span><span class="sb">결제</span></button>
+
+          <div class="legend" aria-label="범례">
+            <div><span class="sw" style="background:var(--request)"></span>요청 · 데이터 흐름</div>
+            <div><span class="sw" style="background:var(--response)"></span>응답 (자원 호출의 결과)</div>
+            <div><span class="sw" style="background:var(--error)"></span>실패</div>
+            <div><span class="sw pipe"></span>파이프 (클릭 가능)</div>
+            <div><span class="sw dash"></span>필터가 자원을 사용</div>
+          </div>
+          <button type="button" class="node res" data-node="repo" style="grid-column:3;grid-row:4"><span class="nm">Order<wbr>Repository</span><span class="sb">주문 저장소</span></button>
+          <button type="button" class="node res" data-node="gateway" style="grid-column:4;grid-row:4"><span class="nm">Payment<wbr>Gateway</span><span class="sb">외부 결제사</span></button>
+        </div>
+        <svg id="wires" aria-hidden="true"></svg>
+        <div id="token"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="지금 파이프를 흐르는 데이터">
+      <div class="data-head">
+        <div class="label">지금 파이프를 흐르는 데이터</div>
+        <div id="data-where"></div>
+      </div>
+      <div class="data-body">
+        <pre id="data-json" aria-live="polite"></pre>
+        <div>
+          <div class="trail-title">필터를 지날 때마다 달라진 점</div>
+          <div id="data-trail"></div>
+          <div class="data-key">모든 필터는 같은 모양의 데이터(<code>OrderData</code>)를 받아, 필드를 덧붙이거나 고친 <code>OrderData</code>를 내보냅니다. <code>+</code> 는 방금 추가된 필드, <code>~</code> 는 방금 바뀐 필드입니다.</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <aside class="panel" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="panel log-wrap" aria-label="단계별 로그">
+  <div class="label">단계별 로그</div>
+  <div id="log"></div>
+</section>
+
+<section class="summary">
+  <div class="panel good">
+    <div class="label">장점</div>
+    <h2>필터를 재사용하고, 순서를 바꾸거나 새 필터를 끼우기 쉽다</h2>
+    <p>모든 필터가 같은 모양의 데이터를 받고 내보내며 앞뒤 필터를 모릅니다. 그래서 "10% 할인"이 필요해지면 DiscountFilter 하나를 만들어 가격 계산 뒤에 끼우기만 하면 되고, 검증·결제·저장 필터 코드는 건드리지 않습니다. 필터 하나만 떼어 테스트하기도 쉽습니다.</p>
+  </div>
+  <div class="panel bad">
+    <div class="label">이럴 땐 오버엔지니어링</div>
+    <h2>손님과 여러 번 주고받거나, 단계끼리 공유할 상태가 많은 흐름</h2>
+    <p>"샷 추가할까요? → 쿠폰 쓸까요? → 결제 수단을 바꿀까요?"처럼 중간에 되묻고 되돌아가는 대화형 주문을 일렬 파이프에 억지로 넣으면, 데이터 봉투에 온갖 임시 필드가 쌓이고 필터들이 서로의 필드에 기대게 됩니다. 단계가 서너 개뿐이고 바뀔 일도 없는 주문이라면 함수 하나로 충분합니다.</p>
+  </div>
+</section>
+
+<script>
+(function(){
+'use strict';
+
+/* ---------- 도메인 ---------- */
+var MENU = { '아메리카노':4500, '카페라떼':5000, '바닐라라떼':5500 };
+var orderSeq = 1001;
+function won(n){ return n.toLocaleString('ko-KR') + '원'; }
+
+var NAMES = {
+  source:'Source', validate:'ValidateFilter', price:'PriceFilter', discount:'DiscountFilter',
+  payment:'PaymentFilter', persist:'PersistFilter', receipt:'ReceiptFilter', sink:'Sink',
+  menu:'Menu', gateway:'PaymentGateway', repo:'OrderRepository', pipeline:'Pipeline', pipe:'Pipe'
+};
+var USES = [['price','menu'],['payment','gateway'],['persist','repo']];
+
+/* ---------- DOM ---------- */
+function $(s){ return document.querySelector(s); }
+var diagram = $('#diagram'), wires = $('#wires'), token = $('#token');
+var logEl = $('#log'), detail = $('#detail');
+var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset');
+var chkFail = $('#chk-fail'), chkDiscount = $('#chk-discount'), selSpeed = $('#sel-speed');
+var dataJson = $('#data-json'), dataWhere = $('#data-where'), dataTrail = $('#data-trail');
+var sinkSub = $('#sink-sub'), noteEl = $('#pipeline-note');
+function nodeEl(id){ return diagram.querySelector('.node[data-node="' + id + '"]'); }
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+var reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches:false };
+
+/* ---------- 상태 ---------- */
+var steps = [], idx = 0, playing = false, timer = null, finished = false;
+var selected = null, activeEdge = null, anim = null, runInfo = null;
+
+function chain(){
+  return chkDiscount.checked
+    ? ['source','validate','price','discount','payment','persist','receipt','sink']
+    : ['source','validate','price','payment','persist','receipt','sink'];
+}
+function selectedMenu(){ return document.querySelector('input[name="menu"]:checked').value; }
+
+/* ---------- 단계 배열 만들기 ---------- */
+function buildSteps(){
+  var menu = selectedMenu(), base = MENU[menu];
+  var disc = chkDiscount.checked, fail = chkFail.checked;
+  var total = disc ? Math.round(base * 0.9) : base;
+  var orderId = 'ORD-' + orderSeq, payId = 'PAY-' + (orderSeq + 6000);
+  var S = [];
+  var d0 = { menu:menu, qty:1 };
+  var d1 = { menu:menu, qty:1, valid:true };
+  var d2 = { menu:menu, qty:1, valid:true, price:base };
+  var d3 = disc ? { menu:menu, qty:1, valid:true, price:total, discount:'10%' } : d2;
+
+  S.push({ from:'source', to:'validate', kind:'request', label:'{menu, qty}',
+    text:'주문 입력 { menu: "' + menu + '", qty: 1 } 을 첫 파이프에 넣는다. Source 는 넣기만 하고 결과를 기다리지 않는다.',
+    data:d0, added:['menu','qty'], chip:'{menu, qty}' });
+  S.push({ from:'validate', to:'price', kind:'request', label:'+valid',
+    text:'메뉴와 수량이 올바른지 확인했다. 받은 데이터에 valid: true 를 덧붙여 다음 파이프로 내보낸다. 다음이 누구인지는 모른다.',
+    data:d1, added:['valid'], chip:'+valid' });
+  S.push({ from:'price', to:'menu', kind:'request', label:'가격?',
+    text:menu + ' 가격을 메뉴판에서 조회한다. 필터가 일하는 동안 쓰는 자원 호출일 뿐, 파이프 흐름은 아니다.' });
+  S.push({ from:'menu', to:'price', kind:'response', label:won(base),
+    text:menu + ' 는 ' + won(base) + '.' });
+  if (disc){
+    S.push({ from:'price', to:'discount', kind:'request', label:'+price',
+      text:'price: ' + base + ' 필드를 덧붙여 내보낸다. PriceFilter 는 뒤에 할인 필터가 끼워진 줄 모른다.',
+      data:d2, added:['price'], chip:'+price' });
+    S.push({ from:'discount', to:'payment', kind:'request', label:'~price',
+      text:'끼워 넣은 필터: price 를 ' + won(base) + ' → ' + won(total) + ' 으로 바꾸고 discount: "10%" 를 덧붙인다. 다른 필터 코드는 한 줄도 바뀌지 않았다.',
+      data:d3, added:['discount'], changed:['price'], chip:'~price +discount' });
+  } else {
+    S.push({ from:'price', to:'payment', kind:'request', label:'+price',
+      text:'price: ' + base + ' 필드를 덧붙여 다음 파이프로 내보낸다.',
+      data:d2, added:['price'], chip:'+price' });
+  }
+  S.push({ from:'payment', to:'gateway', kind:'request', label:won(total),
+    text:'데이터의 price 를 읽어 ' + won(total) + ' 결제 승인을 요청한다.' });
+
+  if (!fail){
+    var d4 = Object.assign({}, d3, { paymentId:payId });
+    var d5 = Object.assign({}, d4, { orderId:orderId });
+    var receipt = orderId + ' ' + menu + ' ' + won(total) + ' 결제완료';
+    var d6 = Object.assign({}, d5, { receipt:receipt });
+    S.push({ from:'gateway', to:'payment', kind:'response', label:'승인',
+      text:'승인 완료. 결제 번호 ' + payId + '.' });
+    S.push({ from:'payment', to:'persist', kind:'request', label:'+paymentId',
+      text:'paymentId: "' + payId + '" 를 덧붙여 내보낸다.',
+      data:d4, added:['paymentId'], chip:'+paymentId' });
+    S.push({ from:'persist', to:'repo', kind:'request', label:'save',
+      text:'결제까지 끝난 데이터로 Order 를 만들어 저장을 요청한다.' });
+    S.push({ from:'repo', to:'persist', kind:'response', label:orderId,
+      text:'저장 완료. 주문 번호 ' + orderId + ' 발급.' });
+    S.push({ from:'persist', to:'receipt', kind:'request', label:'+orderId',
+      text:'orderId: "' + orderId + '" 를 덧붙여 내보낸다.',
+      data:d5, added:['orderId'], chip:'+orderId' });
+    S.push({ from:'receipt', to:'sink', kind:'request', label:'+receipt',
+      text:'영수증 문자열을 덧붙여 마지막 파이프로 내보낸다. Sink 가 주문 완료 화면을 그린다. 호출자(Source)에게 되돌아가는 응답 경로는 없다.',
+      data:d6, added:['receipt'], chip:'+receipt (영수증)' });
+    runInfo = { ok:true, sink:'완료: ' + orderId,
+      summary:'주문 완료 — 주문번호 ' + orderId + ' · ' + menu + ' · ' + won(total) +
+        (disc ? ' (정가 ' + won(base) + ' 에서 10% 할인)' : '') + ' · 필터 ' + (chain().length - 2) + '개 통과' };
+    orderSeq += 1;
+  } else {
+    var reason = '결제 거절(잔액 부족)';
+    var e = Object.assign({}, d3, { error:reason });
+    S.push({ from:'gateway', to:'payment', kind:'error', label:'거절',
+      text:'결제 거절: 잔액 부족.' });
+    S.push({ from:'payment', to:'persist', kind:'error', label:'+error',
+      text:'PaymentFilter 는 예외를 던지지 않고 error: "' + reason + '" 를 데이터에 표시해 내보낸다. [이 시뮬레이터가 택한 방식: 별도의 오류 파이프를 두지 않고, 오류 표시가 붙은 데이터는 남은 필터를 건너뛰어 같은 파이프로 싱크까지 간다.]',
+      data:e, added:['error'], chip:'+error', err:true });
+    S.push({ from:'persist', to:'receipt', kind:'error', label:'건너뜀',
+      text:'PersistFilter 건너뜀: 파이프(pipe 함수)가 error 표시를 보고 이 필터를 실행하지 않는다. OrderRepository 는 호출되지 않아 저장된 주문이 없다.',
+      data:e, chip:'Persist 건너뜀', err:true, skip:'PersistFilter' });
+    S.push({ from:'receipt', to:'sink', kind:'error', label:'건너뜀',
+      text:'ReceiptFilter 도 건너뜀. 데이터는 그대로 Sink 에 도착하고, Sink 가 error 를 보고 주문 실패 화면을 그린다.',
+      data:e, chip:'Receipt 건너뜀', err:true, skip:'ReceiptFilter' });
+    runInfo = { ok:false, sink:'주문 실패 표시',
+      summary:'주문 실패 — 사유: ' + reason + '. 최종 상태: 저장된 주문 없음(주문번호 미발급), 청구된 금액 없음, Sink 에 실패 화면 표시.' };
+  }
+  return S;
+}
+
+/* ---------- 좌표 계산 ---------- */
+function rel(el){
+  var d = diagram.getBoundingClientRect(), r = el.getBoundingClientRect();
+  var o = { left:r.left - d.left, top:r.top - d.top, right:r.right - d.left, bottom:r.bottom - d.top };
+  o.cx = (o.left + o.right) / 2; o.cy = (o.top + o.bottom) / 2;
+  return o;
+}
+function pipePoints(a, b){
+  var A = rel(nodeEl(a)), B = rel(nodeEl(b));
+  if (Math.abs(A.cy - B.cy) < 6){
+    return B.cx > A.cx ? [[A.right, A.cy],[B.left, A.cy]] : [[A.left, A.cy],[B.right, A.cy]];
+  }
+  if (Math.abs(A.cx - B.cx) < 6) return [[A.cx, A.bottom],[B.cx, B.top]];
+  return [[A.right, A.cy],[B.cx, A.cy],[B.cx, B.top]];   // 꺾이는 구간(뱀 모양)
+}
+function usePoints(f, r){
+  var F = rel(nodeEl(f)), R = rel(nodeEl(r));
+  return R.cy < F.cy ? [[F.cx, F.top],[R.cx, R.bottom]] : [[F.cx, F.bottom],[R.cx, R.top]];
+}
+function isUse(a, b){
+  return USES.some(function(u){ return (u[0] === a && u[1] === b) || (u[0] === b && u[1] === a); });
+}
+function tokenPath(a, b){
+  var A = rel(nodeEl(a)), B = rel(nodeEl(b));
+  // 도착한 토큰은 박스 글자를 가리지 않도록 오른쪽 위 모서리에 배지처럼 걸친다
+  var end = [B.right - 36, B.top - 1];
+  if (isUse(a, b)) return [[A.cx, A.cy],[B.cx, B.cy], end];
+  return [[A.cx, A.cy]].concat(pipePoints(a, b), [end]);
+}
+
+/* ---------- 그리기 ---------- */
+var SVGNS = 'http://www.w3.org/2000/svg';
+function svg(tag, attrs, parent){
+  var e = document.createElementNS(SVGNS, tag);
+  for (var k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function tri(cx, cy, dx, dy, s){
+  // (dx,dy) 방향을 가리키는 작은 삼각형
+  var px = -dy, py = dx;
+  return [
+    (cx + dx * s) + ',' + (cy + dy * s),
+    (cx - dx * s + px * s) + ',' + (cy - dy * s + py * s),
+    (cx - dx * s - px * s) + ',' + (cy - dy * s - py * s)
+  ].join(' ');
+}
+function placeGroup(name, ids, pad){
+  var g = diagram.querySelector('[data-group="' + name + '"]');
+  var l = diagram.querySelector('[data-group-label="' + name + '"]');
+  var x1 = 1e9, y1 = 1e9, x2 = -1e9, y2 = -1e9;
+  ids.forEach(function(id){
+    var el = nodeEl(id); if (!el || el.hidden) return;
+    var r = rel(el);
+    x1 = Math.min(x1, r.left); y1 = Math.min(y1, r.top); x2 = Math.max(x2, r.right); y2 = Math.max(y2, r.bottom);
+  });
+  x1 -= pad.x; x2 += pad.x; y1 -= pad.t; y2 += pad.b;
+  g.style.left = x1 + 'px'; g.style.top = y1 + 'px';
+  g.style.width = (x2 - x1) + 'px'; g.style.height = (y2 - y1) + 'px';
+  l.style.left = (x1 + 10) + 'px';
+  l.style.top = (pad.labelBottom ? (y2 - 17) : (y1 + 7)) + 'px';
+}
+function draw(){
+  var W = diagram.clientWidth, H = diagram.clientHeight;
+  wires.setAttribute('width', W); wires.setAttribute('height', H);
+  wires.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  while (wires.firstChild) wires.removeChild(wires.firstChild);
+
+  placeGroup('compose', ['pipeline','pipe'], { x:8, t:24, b:8 });
+  placeGroup('restop', ['menu'], { x:8, t:24, b:8 });
+  // 꺾이는 구간이 그룹 안에 들어오도록 항상 4칸 전체를 감싼다
+  placeGroup('flow', ['source','payment','sink','price'], { x:8, t:24, b:8 });
+  placeGroup('resbottom', ['repo','gateway'], { x:8, t:8, b:24, labelBottom:true });
+
+  // 자원 사용선
+  USES.forEach(function(u){
+    var p = usePoints(u[0], u[1]);
+    var g = svg('g', { 'class':'use', 'data-edge':u[0] + '>' + u[1] }, wires);
+    var dy = p[1][1] > p[0][1] ? 1 : -1;
+    svg('line', { x1:p[0][0], y1:p[0][1], x2:p[1][0], y2:p[1][1] - dy * 6 }, g);
+    svg('polygon', { points:tri(p[1][0], p[1][1] - dy * 5, 0, dy, 5) }, g);
+  });
+
+  // 파이프(굵은 관)
+  var c = chain();
+  for (var i = 0; i < c.length - 1; i++){
+    var pts = pipePoints(c[i], c[i + 1]);
+    var d = pts.map(function(p, j){ return (j ? 'L' : 'M') + p[0] + ' ' + p[1]; }).join(' ');
+    var g = svg('g', { 'class':'pipe', 'data-edge':c[i] + '>' + c[i + 1] }, wires);
+    svg('path', { 'class':'pipe-outer', d:d }, g);
+    svg('path', { 'class':'pipe-inner', d:d }, g);
+    // 가장 긴 구간 가운데에 방향 표시
+    var best = 0, bl = -1;
+    for (var j = 0; j < pts.length - 1; j++){
+      var len = Math.hypot(pts[j + 1][0] - pts[j][0], pts[j + 1][1] - pts[j][1]);
+      if (len > bl){ bl = len; best = j; }
+    }
+    var a = pts[best], b = pts[best + 1];
+    svg('polygon', { 'class':'pipe-arrow', points:tri((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (b[0] - a[0]) / bl, (b[1] - a[1]) / bl, 4) }, g);
+    var hit = svg('path', { 'class':'pipe-hit', d:d }, g);
+    var t = svg('title', {}, hit);
+    t.textContent = '파이프: ' + NAMES[c[i]] + ' → ' + NAMES[c[i + 1]] + ' (클릭하면 설명)';
+    hit.addEventListener('click', function(){ select('pipe'); });
+  }
+  wires.classList.toggle('pipes-selected', selected === 'pipe');
+  applyEdge();
+}
+function applyEdge(){
+  Array.prototype.forEach.call(wires.querySelectorAll('.active'), function(g){
+    g.classList.remove('active', 'request', 'response', 'error');
+  });
+  if (!activeEdge) return;
+  var a = activeEdge.from, b = activeEdge.to;
+  var g = wires.querySelector('[data-edge="' + a + '>' + b + '"]') || wires.querySelector('[data-edge="' + b + '>' + a + '"]');
+  if (g) g.classList.add('active', activeEdge.kind);
+}
+
+/* ---------- 데이터 뷰 ---------- */
+function valHtml(v){
+  if (typeof v === 'string') return '<span class="s">' + esc(JSON.stringify(v)) + '</span>';
+  return '<span class="n">' + esc(JSON.stringify(v)) + '</span>';
+}
+var trail = [];
+function renderData(s){
+  if (!s){
+    dataWhere.textContent = '아직 흐르는 데이터가 없습니다';
+    dataJson.innerHTML = '<span class="ph">주문하기 또는 다음 단계를 누르면, 파이프를 지나는 데이터가 필터마다 어떻게 달라지는지 여기에 나타납니다.</span>';
+    dataTrail.innerHTML = '<span class="ar">(대기 중)</span>';
+    return;
+  }
+  var keys = Object.keys(s.data), added = s.added || [], changed = s.changed || [];
+  var html = '<span class="row"><span class="mk"> </span>{</span>';
+  keys.forEach(function(k, i){
+    var cls = '', mk = ' ';
+    if (added.indexOf(k) >= 0){ cls = k === 'error' ? 'err' : 'added'; mk = '+'; }
+    else if (changed.indexOf(k) >= 0){ cls = 'changed'; mk = '~'; }
+    else if (k === 'error'){ cls = 'err'; mk = '!'; }
+    html += '<span class="row ' + cls + '"><span class="mk">' + mk + '</span>  <span class="k">"' + esc(k) + '"</span>: ' +
+      valHtml(s.data[k]) + (i < keys.length - 1 ? ',' : '') + '</span>';
+  });
+  html += '<span class="row"><span class="mk"> </span>}</span>';
+  dataJson.innerHTML = html;
+  dataWhere.textContent = s.skip
+    ? s.skip + ' 를 건너뜀 — 데이터는 그대로 (' + NAMES[s.from] + ' → ' + NAMES[s.to] + ' 파이프)'
+    : NAMES[s.from] + ' 가 내보낸 데이터 (' + NAMES[s.from] + ' → ' + NAMES[s.to] + ' 파이프)';
+  trail.push({ chip:s.chip, err:!!s.err });
+  dataTrail.innerHTML = trail.map(function(t, i){
+    return (i ? '<span class="ar">→</span>' : '') +
+      '<span class="chip' + (t.err ? ' err' : '') + (i === trail.length - 1 ? ' now' : '') + '">' + esc(t.chip) + '</span>';
+  }).join('');
+}
+
+/* ---------- 로그 ---------- */
+function addLog(s, n){
+  var e = logEl.querySelector('.empty'); if (e) e.remove();
+  var line = document.createElement('div');
+  line.className = 'log-line ' + s.kind;
+  line.innerHTML = '<span class="no">' + (n < 10 ? '0' + n : n) + '</span>' +
+    '<span class="route">' + esc(NAMES[s.from] + ' → ' + NAMES[s.to]) + '</span>' +
+    '<span class="msg">' + esc(s.text) + '</span>';
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function addResult(){
+  var line = document.createElement('div');
+  line.className = 'log-line result ' + (runInfo.ok ? 'ok' : 'error');
+  line.innerHTML = '<span class="no">' + (runInfo.ok ? '완료' : '실패') + '</span>' +
+    '<span class="route">결과</span><span class="msg">' + esc(runInfo.summary) + '</span>';
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function emptyLog(){
+  logEl.innerHTML = '<div class="empty">아직 로그가 없습니다. 주문하기를 누르면 자동으로, 다음 단계를 누르면 한 단계씩 진행합니다.</div>';
+}
+
+/* ---------- 토큰 애니메이션 ---------- */
+function clearActive(){
+  Array.prototype.forEach.call(diagram.querySelectorAll('.node.active'), function(n){
+    n.classList.remove('active'); n.removeAttribute('data-kind');
+  });
+}
+function placeToken(p){ token.style.left = p[0] + 'px'; token.style.top = p[1] + 'px'; }
+function finishAnim(){
+  if (!anim) return;
+  var a = anim; anim = null;
+  cancelAnimationFrame(a.raf); clearTimeout(a.fallback);
+  if (a.end) placeToken(a.end);
+  a.done();
+}
+function animateToken(s, done){
+  if (reduceMotion.matches){ token.style.display = 'none'; done(); return; }
+  var pts = tokenPath(s.from, s.to), segs = [], total = 0;
+  for (var i = 0; i < pts.length - 1; i++){
+    var l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segs.push(l); total += l;
+  }
+  token.className = s.kind; token.textContent = s.label || ''; token.style.display = 'block';
+  placeToken(pts[0]);
+  var dur = Math.round(Number(selSpeed.value) * 0.62), t0 = null;
+  var me = { done:done, end:pts[pts.length - 1], raf:0, fallback:0 };
+  anim = me;
+  function frame(ts){
+    if (anim !== me) return;
+    if (t0 === null) t0 = ts;
+    var t = Math.min(1, (ts - t0) / dur);
+    var e = t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    var dist = e * total, k = 0;
+    while (k < segs.length - 1 && dist > segs[k]){ dist -= segs[k]; k++; }
+    var f = segs[k] ? Math.min(1, dist / segs[k]) : 1;
+    placeToken([pts[k][0] + (pts[k + 1][0] - pts[k][0]) * f, pts[k][1] + (pts[k + 1][1] - pts[k][1]) * f]);
+    if (t < 1) me.raf = requestAnimationFrame(frame); else finishAnim();
+  }
+  me.raf = requestAnimationFrame(frame);
+  // 탭이 가려져 프레임이 멈춰도 단계는 끝나도록
+  me.fallback = setTimeout(function(){ if (anim === me) finishAnim(); }, dur + 80);
+}
+
+/* ---------- 진행 ---------- */
+function ensureStarted(){
+  if (steps.length) return;
+  steps = buildSteps(); idx = 0; finished = false;
+}
+function runStep(){
+  finishAnim();
+  if (idx >= steps.length) return;
+  var s = steps[idx]; idx += 1;
+  var isLast = idx === steps.length;
+  clearActive();
+  activeEdge = s; applyEdge();
+  addLog(s, idx);
+  if (s.data) renderData(s);
+  animateToken(s, function(){
+    var n = nodeEl(s.to);
+    n.classList.add('active'); n.setAttribute('data-kind', s.kind);
+    if (isLast) finish();
+  });
+}
+function finish(){
+  finished = true; playing = false; clearTimeout(timer);
+  sinkSub.textContent = runInfo.sink;
+  addResult();
+  updateButtons();
+  draw();
+}
+function tick(){
+  if (!playing) return;
+  runStep();
+  if (idx < steps.length) timer = setTimeout(tick, Number(selSpeed.value));
+}
+function updateButtons(){
+  btnOrder.disabled = playing;
+  btnStep.disabled = finished;
+}
+function reset(){
+  clearTimeout(timer); playing = false; finished = false;
+  if (anim){ cancelAnimationFrame(anim.raf); clearTimeout(anim.fallback); anim = null; }
+  steps = []; idx = 0; activeEdge = null; trail = []; runInfo = null;
+  token.style.display = 'none';
+  clearActive(); emptyLog(); renderData(null);
+  sinkSub.textContent = '주문 완료 화면';
+  updateButtons(); draw();
+}
+
+btnOrder.addEventListener('click', function(){
+  reset(); ensureStarted();
+  playing = true; updateButtons(); tick();
+});
+btnStep.addEventListener('click', function(){
+  if (playing){            // 자동 재생 중이면 일시정지하고 수동 모드로
+    playing = false; clearTimeout(timer); updateButtons(); return;
+  }
+  if (finished) return;
+  ensureStarted(); runStep();
+});
+btnReset.addEventListener('click', reset);
+
+/* ---------- 상세 패널 ---------- */
+var KEYWORDS = 'const|return|async|await|if|else|for|of|class|static|private|type|interface|function|new|break|true|false|this';
+var TOKEN_RE = new RegExp('(\\/\\/[^\\n]*)|("(?:[^"\\\\\\n]|\\\\.)*"|`(?:[^`\\\\]|\\\\.)*`)|\\b(' + KEYWORDS + ')\\b', 'g');
+function highlight(src){
+  var out = '', last = 0, m;
+  TOKEN_RE.lastIndex = 0;
+  while ((m = TOKEN_RE.exec(src))){
+    out += esc(src.slice(last, m.index));
+    out += '<span class="' + (m[1] ? 'tk-c' : m[2] ? 'tk-s' : 'tk-k') + '">' + esc(m[0]) + '</span>';
+    last = m.index + m[0].length;
+  }
+  return out + esc(src.slice(last));
+}
+
+var FILTER_IDS = ['validate','price','payment','persist','receipt'];
+var INFO = {
+  source:{ tag:'데이터 소스 (Source)',
+    role:['파이프라인의 출발점. 손님이 고른 메뉴로 첫 데이터를 만든다.','만든 데이터를 첫 파이프에 넣기만 한다. 결과를 돌려받지 않는다.'],
+    code:[
+      'class OrderSource {',
+      '  private listener: (data: OrderData) => void;',
+      '  onOrder(fn: (data: OrderData) => void) { this.listener = fn; }',
+      '',
+      '  // 주문 버튼이 눌리면 데이터를 만들어 흘려보낸다',
+      '  submit(menu: string) {',
+      '    this.listener({ menu, qty: 1 });  // 반환값을 기다리지 않는다',
+      '  }',
+      '}'],
+    knows:'손님이 고른 메뉴, 데이터의 모양(OrderData)',
+    unknown:'어떤 필터가 몇 개 있는지, 주문이 성공했는지' },
+  validate:{ tag:'필터 (Filter)',
+    role:['들어온 주문이 올바른지(있는 메뉴인지, 수량이 1 이상인지)만 확인한다.','통과하면 valid 표시를 덧붙여 내보내고, 아니면 error 를 표시해 내보낸다.'],
+    code:[
+      'const validateFilter: Filter = async (data) => {',
+      '  // 메뉴 이름과 수량만 본다',
+      '  const ok = Menu.has(data.menu) && data.qty > 0;',
+      '  if (!ok) return { ...data, error: "잘못된 주문" };',
+      '  // 받은 데이터에 필드만 덧붙여 내보낸다',
+      '  return { ...data, valid: true };',
+      '};'],
+    knows:'입력 데이터의 menu, qty 필드',
+    unknown:'누가 보냈는지, 다음 필터가 무엇인지, 결제·저장 방법' },
+  price:{ tag:'필터 (Filter)',
+    role:['Menu 에서 가격을 찾아 주문 금액을 계산한다.','계산한 금액을 price 필드로 덧붙여 내보낸다.'],
+    code:[
+      'const priceFilter: Filter = async (data) => {',
+      '  // 메뉴판에서 한 잔 가격을 조회',
+      '  const unit = Menu.priceOf(data.menu);',
+      '  const price = unit * data.qty;',
+      '  // 뒤에 할인 필터가 있는지 없는지 알 필요가 없다',
+      '  return { ...data, price };',
+      '};'],
+    knows:'Menu 에서 가격을 찾는 방법, menu·qty 필드',
+    unknown:'이 금액이 할인될지, 어떻게 결제될지' },
+  discount:{ tag:'필터 (Filter) — 끼워 넣은 필터',
+    role:['price 필드를 10% 깎고 discount 표시를 덧붙인다.','입출력 모양이 다른 필터와 같아서, 조립 코드 한 줄만으로 가격 계산 뒤에 끼워 넣을 수 있다.'],
+    code:[
+      'const discountFilter: Filter = async (data) => {',
+      '  // price 만 읽고 10% 깎는다',
+      '  const price = Math.round(data.price * 0.9);',
+      '  // 앞이 PriceFilter 인지, 뒤가 PaymentFilter 인지 모른다',
+      '  return { ...data, price, discount: "10%" };',
+      '};'],
+    knows:'입력 데이터에 price 필드가 있다는 것',
+    unknown:'price 를 누가 계산했는지, 다음에 누가 쓰는지' },
+  payment:{ tag:'필터 (Filter)',
+    role:['데이터의 price 만큼 PaymentGateway 에 결제를 요청한다.','성공하면 paymentId 를 덧붙이고, 실패하면 예외를 던지는 대신 error 를 표시해 내보낸다.'],
+    code:[
+      'const paymentFilter: Filter = async (data) => {',
+      '  const result = await PaymentGateway.pay(data.price);',
+      '  if (!result.ok) {',
+      '    // 예외를 던지지 않고, 데이터에 오류를 표시해 내보낸다',
+      '    return { ...data, error: result.reason };',
+      '  }',
+      '  return { ...data, paymentId: result.id };',
+      '};'],
+    knows:'PaymentGateway 사용법, price 필드',
+    unknown:'price 가 할인된 금액인지, 실패한 뒤 누가 어떻게 처리하는지' },
+  persist:{ tag:'필터 (Filter)',
+    role:['결제가 끝난 데이터로 Order 를 만들어 OrderRepository 에 저장한다.','발급된 주문 번호를 orderId 로 덧붙여 내보낸다.'],
+    code:[
+      'const persistFilter: Filter = async (data) => {',
+      '  // 결제까지 끝난 데이터를 Order 로 저장',
+      '  const order = new Order(data.menu, data.price, data.paymentId);',
+      '  const orderId = await OrderRepository.save(order);',
+      '  return { ...data, orderId };',
+      '};'],
+    knows:'OrderRepository 사용법, menu·price·paymentId 필드',
+    unknown:'결제가 어떤 방식으로 됐는지, 영수증이 만들어지는지' },
+  receipt:{ tag:'필터 (Filter)',
+    role:['사람이 읽을 영수증 문구를 만들어 receipt 필드로 덧붙인다.','화면에 그리는 일은 하지 않는다. 그건 Sink 의 몫이다.'],
+    code:[
+      'const receiptFilter: Filter = async (data) => {',
+      '  // 사람이 읽을 영수증 문구를 만든다',
+      '  const won = data.price.toLocaleString("ko-KR");',
+      '  const receipt = `${data.orderId} ${data.menu} ${won}원 결제완료`;',
+      '  return { ...data, receipt };',
+      '};'],
+    knows:'orderId·menu·price 필드로 문구를 만드는 법',
+    unknown:'영수증이 화면에 나갈지 프린터로 나갈지' },
+  sink:{ tag:'데이터 싱크 (Sink)',
+    role:['파이프라인의 종착점. 마지막 파이프에서 나온 데이터를 받아 주문 완료(또는 실패) 화면을 그린다.','결과는 호출자에게 "반환"되지 않고 여기로 "도착"한다.'],
+    code:[
+      'class OrderSink {',
+      '  // 파이프 끝에서 나온 데이터를 화면에 그린다',
+      '  show(data: OrderData) {',
+      '    if (data.error) {',
+      '      screen.render(`주문 실패: ${data.error}`);',
+      '    } else {',
+      '      screen.render(`주문 완료! ${data.receipt}`);',
+      '    }',
+      '  }',
+      '}'],
+    knows:'최종 데이터의 receipt, error 필드와 화면 그리는 법',
+    unknown:'데이터가 어떤 필터를 몇 개 거쳐 왔는지' },
+  pipe:{ tag:'파이프 (Pipe) — 다이어그램의 굵은 관 전부',
+    role:['한 필터의 출력을 다음 필터의 입력으로 그대로 옮긴다. 내용은 바꾸지 않는다.','모든 필터가 같은 모양(Filter 타입)이기 때문에 어떤 필터든 서로 이을 수 있다.','이 예제에서는 error 표시가 붙은 데이터를 남은 필터에 넣지 않고 끝까지 통과시킨다.'],
+    code:[
+      '// 모든 필터의 입출력이 같아서 아무 순서로나 이을 수 있다',
+      'type Filter = (data: OrderData) => Promise<OrderData>;',
+      '',
+      'function pipe(...filters: Filter[]): Filter {',
+      '  return async (data) => {',
+      '    for (const f of filters) {',
+      '      if (data.error) break;   // 오류 표시된 데이터는 남은 필터를 건너뛴다',
+      '      data = await f(data);',
+      '    }',
+      '    return data;',
+      '  };',
+      '}'],
+    knows:'필터의 공통 모양(Filter 타입), error 표시 규칙',
+    unknown:'각 필터가 안에서 무슨 일을 하는지' },
+  pipeline:{ tag:'조립 (Composition)',
+    role:['필터를 어떤 순서로 이을지 정하는 단 한 곳. 소스와 싱크도 여기서 연결한다.','순서를 바꾸거나 필터를 끼울 때 고치는 코드는 여기뿐이다.'],
+    code:null,
+    knows:'필터들의 이름과 순서, 소스와 싱크',
+    unknown:'각 필터의 내부 구현' },
+  menu:{ tag:'자원 — PriceFilter 가 사용',
+    role:['메뉴 이름과 가격을 갖고 있는 메뉴판.','물으면 가격을 알려 줄 뿐, 파이프라인의 일부가 아니다.'],
+    code:[
+      'class Menu {',
+      '  private static prices = {',
+      '    "아메리카노": 4500, "카페라떼": 5000, "바닐라라떼": 5500,',
+      '  };',
+      '  static has(name: string) { return name in Menu.prices; }',
+      '  // 가격만 알려 준다. 누가 묻는지는 모른다',
+      '  static priceOf(name: string): number {',
+      '    return Menu.prices[name];',
+      '  }',
+      '}'],
+    knows:'메뉴 이름과 가격',
+    unknown:'파이프라인이 있다는 사실, 누가 가격을 묻는지' },
+  gateway:{ tag:'자원 — PaymentFilter 가 사용',
+    role:['외부 결제사에 승인을 요청하고 결과를 알려 준다.','필터와는 요청·응답으로 대화하지만, 이것은 필터 안에서 일어나는 일이라 파이프의 한 방향 흐름과는 별개다.'],
+    code:[
+      'interface PaymentGateway {',
+      '  // 외부 결제사에 승인 요청. 실패도 결과 값으로 알려 준다',
+      '  pay(amount: number): Promise<PayResult>;',
+      '}',
+      '',
+      'type PayResult =',
+      '  | { ok: true; id: string }         // 예: "PAY-7001"',
+      '  | { ok: false; reason: string };   // 예: "결제 거절(잔액 부족)"'],
+    knows:'결제 금액과 결제사 통신 방법',
+    unknown:'무엇을 주문했는지, 결제 뒤에 무슨 일이 일어나는지' },
+  repo:{ tag:'자원 — PersistFilter 가 사용',
+    role:['Order 를 저장하고 주문 번호(ORD-1001 부터)를 발급한다.','결제 실패로 PersistFilter 가 건너뛰어지면 아예 호출되지 않는다.'],
+    code:[
+      'class OrderRepository {',
+      '  private static seq = 1001;',
+      '  private static rows: Order[] = [];',
+      '  // 주문을 저장하고 주문 번호를 돌려준다',
+      '  static async save(order: Order): Promise<string> {',
+      '    const id = `ORD-${this.seq++}`;',
+      '    this.rows.push({ ...order, id });',
+      '    return id;',
+      '  }',
+      '}'],
+    knows:'Order 를 저장하는 방법, 다음 주문 번호',
+    unknown:'누가 저장을 요청했는지, 파이프라인의 순서' }
+};
+function pipelineCode(){
+  var disc = chkDiscount.checked;
+  var lines = ['// 필터 순서를 아는 곳은 여기 하나뿐', 'const run = pipe(', '  validateFilter,', '  priceFilter,'];
+  if (disc) lines.push('  discountFilter,   // ← 추가된 한 줄. 나머지는 그대로');
+  lines.push('  paymentFilter,', '  persistFilter,', '  receiptFilter,', ');',
+    '// 소스에서 나온 데이터를 흘려 싱크로 보낸다',
+    'source.onOrder(async (input) => sink.show(await run(input)));');
+  return lines;
+}
+function renderIntro(){
+  detail.innerHTML =
+    '<div class="label">상세</div>' +
+    '<h2>박스를 클릭해 보세요</h2>' +
+    '<p>다이어그램의 박스나 굵은 파이프를 누르면 그 요소의 역할과 핵심 코드가 여기에 나타납니다.</p>' +
+    '<h3>이 아키텍처의 핵심 규칙</h3>' +
+    '<ul class="rules">' +
+    '<li><b>필터는 입력을 받아 출력만 냅니다.</b> 앞뒤에 어떤 필터가 있는지 모릅니다.</li>' +
+    '<li><b>모든 필터의 입출력 모양이 같습니다</b>(여기서는 OrderData). 그래서 순서를 바꾸거나 새 필터를 끼워 넣을 수 있습니다.</li>' +
+    '<li><b>흐름은 한 방향입니다.</b> 다른 7개 아키텍처에서는 요청이 갔던 길로 응답이 호출자에게 되돌아오지만, 여기에는 되돌아오는 응답 경로가 없습니다. 결과는 맨 끝의 싱크(Sink)로 나갑니다.</li>' +
+    '</ul>' +
+    '<div class="note">초록색 응답 토큰은 필터가 자기 일을 하려고 자원(Menu, PaymentGateway, OrderRepository)을 부를 때만 나타납니다. 필터와 필터 사이에는 응답이 없습니다.</div>';
+}
+function renderDetail(){
+  if (!selected || !INFO[selected]){ renderIntro(); return; }
+  var d = INFO[selected];
+  var code = (selected === 'pipeline' ? pipelineCode() : d.code).join('\n');
+  var note = '';
+  if (chkDiscount.checked){
+    if (FILTER_IDS.indexOf(selected) >= 0) note = '<div class="note">할인 필터가 끼워져 있지만 이 필터의 코드는 한 글자도 바뀌지 않았습니다.</div>';
+    else if (selected === 'pipeline') note = '<div class="note">할인 필터를 끼우느라 바뀐 코드는 위의 한 줄뿐입니다.</div>';
+  } else if (selected === 'pipeline'){
+    note = '<div class="note">컨트롤 바의 "할인 필터 끼우기"를 켜면 이 코드에 한 줄이 추가됩니다.</div>';
+  }
+  detail.innerHTML =
+    '<div class="label">상세</div>' +
+    '<h2>' + esc(NAMES[selected]) + '</h2>' +
+    '<div class="kind-tag">' + esc(d.tag) + '</div>' +
+    '<h3>역할 (책임)</h3>' +
+    '<ul>' + d.role.map(function(r){ return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' +
+    '<h3>핵심 코드 예시</h3>' +
+    '<pre><code>' + highlight(code) + '</code></pre>' +
+    '<dl class="kn"><dt>아는 것</dt><dd>' + esc(d.knows) + '</dd><dt>모르는 것</dt><dd>' + esc(d.unknown) + '</dd></dl>' +
+    note;
+}
+function select(id){
+  selected = id;
+  Array.prototype.forEach.call(diagram.querySelectorAll('.node'), function(n){
+    n.classList.toggle('selected', n.getAttribute('data-node') === id);
+  });
+  wires.classList.toggle('pipes-selected', id === 'pipe');
+  renderDetail();
+}
+Array.prototype.forEach.call(diagram.querySelectorAll('.node'), function(n){
+  n.addEventListener('click', function(){ select(n.getAttribute('data-node')); });
+});
+
+/* ---------- 할인 필터 토글 ---------- */
+function applyDiscount(){
+  var on = chkDiscount.checked;
+  nodeEl('discount').hidden = !on;
+  noteEl.innerHTML = on
+    ? '현재 순서: Validate → Price → <b>Discount</b> → Payment → Persist → Receipt (필터 6개). <b>바뀐 코드는 Pipeline 조립 한 줄뿐, 다른 필터 코드는 그대로입니다.</b>'
+    : '현재 순서: Validate → Price → Payment → Persist → Receipt (필터 5개)';
+  if (!on && selected === 'discount') select(null); else renderDetail();
+  reset();
+}
+chkDiscount.addEventListener('change', applyDiscount);
+
+/* ---------- 시작 ---------- */
+window.addEventListener('resize', draw);
+if (window.ResizeObserver) new ResizeObserver(function(){ draw(); }).observe(diagram);
+renderIntro();
+applyDiscount();
+})();
+</script>
+</body>
+</html>

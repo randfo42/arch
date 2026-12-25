@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>이벤트 기반 아키텍처 (Event-Driven Architecture) — 커피 주문 앱</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --wire:#b3ac9c;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+.wrap{max-width:1400px;margin:0 auto}
+h1{font-size:22px;font-weight:700;margin:0 0 2px;line-height:1.35}
+.lead{margin:0 0 14px;color:var(--muted)}
+.sec-label{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;margin:0 0 10px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+
+/* 컨트롤 바 */
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:14px}
+.controls fieldset{border:0;padding:0;margin:0;display:flex;align-items:center;gap:6px;min-width:0}
+.controls legend{float:left;padding:0;margin-right:6px;font-size:13px;color:var(--muted)}
+.radio{position:relative;display:inline-flex}
+.radio input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.radio span{display:block;border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:3px 11px;font-size:13.5px;white-space:nowrap}
+.radio input:checked + span{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);color:var(--accent);font-weight:600}
+.radio input:focus-visible + span{outline:2px solid var(--request);outline-offset:2px}
+.btns{display:flex;gap:8px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;padding:6px 14px;cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn.primary:hover:not(:disabled){background:#9c4824;border-color:#9c4824}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,select:focus-visible,.node:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.field{display:inline-flex;align-items:center;gap:6px;font-size:13.5px}
+.field .lbl{color:var(--muted);font-size:13px}
+select{font:inherit;font-size:13.5px;border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:4px 6px;color:var(--text)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;cursor:pointer}
+.check input{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+@media (max-width:819px){.main{grid-template-columns:minmax(0,1fr)}}
+
+/* 다이어그램 */
+#stage{position:relative}
+#wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+#tokens{position:absolute;inset:0;pointer-events:none}
+.status{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;background:var(--surface-2);border-radius:8px;padding:7px 12px;font-size:13px;margin-bottom:16px}
+.status .st-title{color:var(--muted)}
+.status .st-id{font-family:var(--mono);font-size:12.5px;font-weight:600;margin-right:4px}
+.chip{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:1px 10px;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.chip.reached{border-color:var(--response);color:var(--response)}
+.chip.now{background:var(--response);border-color:var(--response);color:#fff;font-weight:600}
+.chip.now.cancel{background:var(--error);border-color:var(--error)}
+.status .sep{color:var(--muted);font-size:12px}
+.status .st-fail{white-space:nowrap}
+.status .or{color:var(--muted);font-size:12px;margin:0 2px 0 6px}
+
+.grid{display:grid;gap:10px}
+.row-top{grid-template-columns:repeat(3,minmax(0,1fr))}
+.row-top .g-client{grid-column:1}
+.row-top .g-producer{grid-column:3}
+.group{background:var(--surface-2);border:1px dashed var(--border);border-radius:var(--radius);padding:6px 10px 10px;min-width:0}
+.group > .g-name{font-size:11.5px;color:var(--muted);font-weight:600;margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.group.label-bottom{padding:10px 10px 6px}
+.group.label-bottom > .g-name{margin:5px 0 0}
+.consumers .grid{grid-template-columns:repeat(var(--cols,3),minmax(0,1fr))}
+.consumers > .g-name{text-align:right}
+.consumers .node{padding-left:4px;padding-right:4px}
+.consumers .node.active,.consumers .node.selected{padding-left:3px;padding-right:3px}
+.consumers .n-en{font-size:10px;letter-spacing:-.04em}
+.row-ext{display:flex;align-items:flex-end;gap:10px;padding:0 11px}
+.row-ext .g-ext{flex:0 0 auto;width:max(calc((100% - 20px) / 3), 150px)}
+.gap{height:46px}
+
+.node{font:inherit;color:var(--text);display:block;width:100%;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 8px;cursor:pointer;text-align:center;line-height:1.35;min-width:0;position:relative}
+.node:hover{border-color:var(--muted)}
+.node .n-name{display:block;font-weight:700;font-size:13.5px}
+.node .n-en{display:block;font-family:var(--mono);font-size:10.5px;color:var(--muted);overflow-wrap:anywhere}
+.node .n-sub{display:block;font-size:11.5px;color:var(--muted)}
+.node .n-did{display:block;margin-top:5px;padding-top:4px;border-top:1px dashed var(--border);font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node .n-did.on{color:var(--text);font-weight:600}
+.node.active{border-width:2px;padding:9px 7px}
+.node.active.k-request{border-color:var(--request);background:#eef3fa}
+.node.active.k-response{border-color:var(--response);background:#eef6f1}
+.node.active.k-event{border-color:var(--event);background:#f3eef9}
+.node.active.k-error{border-color:var(--error);background:#fbeeec}
+.node.selected{border:2px solid var(--accent);padding:9px 7px}
+.node.idle-skip{border-style:dashed;opacity:.6}
+.node[hidden]{display:none}
+
+.node.bus{padding:10px 14px}
+.node.bus.active,.node.bus.selected{padding:9px 13px}
+.bus .n-name{font-size:14.5px;letter-spacing:.02em}
+.topics{display:flex;flex-wrap:wrap;justify-content:center;gap:5px 6px;margin-top:6px}
+.topic{font-family:var(--mono);font-size:11px;border:1px solid var(--border);border-radius:6px;padding:1px 7px;color:var(--muted);background:var(--surface)}
+.topic.on{background:var(--event);border-color:var(--event);color:#fff}
+.topic.on.err{background:var(--error);border-color:var(--error)}
+
+.legend{margin-left:auto;min-width:0;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 12px;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:16px;height:0;border-top:3px solid;vertical-align:middle;margin-right:5px}
+.legend .l-request i{border-color:var(--request)}
+.legend .l-response i{border-color:var(--response)}
+.legend .l-event i{border-color:var(--event);border-top-style:dashed}
+.legend .l-error i{border-color:var(--error)}
+.legend .l-note{flex-basis:100%;text-align:right}
+
+.token{position:absolute;left:0;top:0;transform:translate(-50%,-50%);font-family:var(--mono);font-size:11px;font-weight:600;color:#fff;border-radius:999px;padding:2px 9px;white-space:nowrap;line-height:1.5;will-change:left,top}
+.token.k-request{background:var(--request)}
+.token.k-response{background:var(--response)}
+.token.k-event{background:var(--event)}
+.token.k-error{background:var(--error)}
+
+/* 상세 패널 */
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.4}
+#detail .d-en{font-family:var(--mono);font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:12.5px;color:var(--muted);font-weight:600;margin:14px 0 4px;letter-spacing:.03em}
+#detail ul{margin:0;padding-left:18px}
+#detail li{margin:2px 0}
+#detail p{margin:0 0 8px}
+.hint{color:var(--muted)}
+.rules{background:var(--surface-2);border-radius:8px;padding:10px 12px;margin-top:10px}
+.rules b{color:var(--event)}
+pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:11px 13px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6;tab-size:2}
+pre code{font-family:inherit;white-space:pre}
+pre .c{color:#98a2b3}
+pre .s{color:#c3d68f}
+pre .k{color:#e3a672}
+.know{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin-top:12px;font-size:13.5px}
+.know dt{font-weight:600;white-space:nowrap}
+.know dt.yes{color:var(--response)}
+.know dt.no{color:var(--error)}
+.know dd{margin:0}
+table.subs{border-collapse:collapse;width:100%;font-size:12.5px}
+table.subs th,table.subs td{border-bottom:1px solid var(--border);padding:4px 6px;text-align:left;vertical-align:top}
+table.subs th{color:var(--muted);font-weight:600}
+table.subs td:first-child{font-family:var(--mono);color:var(--event);white-space:nowrap}
+
+/* 로그 */
+.log-panel{margin-top:16px}
+#log{max-height:230px;overflow-y:auto;font-size:13.5px}
+#log:empty::before{content:"아직 로그가 없습니다. ‘주문하기’ 또는 ‘다음 단계’를 눌러 보세요.";color:var(--muted)}
+.log-line{display:grid;grid-template-columns:34px minmax(190px,250px) minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .ln-no,.log-line .ln-path{font-family:var(--mono);font-size:12.5px;font-weight:600}
+.log-line.k-request .ln-no,.log-line.k-request .ln-path{color:var(--request)}
+.log-line.k-response .ln-no,.log-line.k-response .ln-path{color:var(--response)}
+.log-line.k-event .ln-no,.log-line.k-event .ln-path{color:var(--event)}
+.log-line.k-error .ln-no,.log-line.k-error .ln-path{color:var(--error)}
+.log-line .par{display:inline-block;font-family:var(--font);font-size:11px;font-weight:600;border:1px solid currentColor;border-radius:4px;padding:0 4px;margin-left:6px;line-height:1.4}
+.log-line.result{grid-template-columns:34px minmax(0,1fr);font-weight:600;border-bottom:0;padding-top:7px}
+.log-line.result.ok,.log-line.result.ok .ln-no{color:var(--response)}
+.log-line.result.err,.log-line.result.err .ln-no{color:var(--error)}
+.log-note{padding:3px 0 5px 44px;color:var(--muted);font-size:13px;border-bottom:1px solid var(--surface-2)}
+
+/* 요약 */
+.summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){.summary{grid-template-columns:minmax(0,1fr)}}
+.card h2{font-size:15.5px;margin:0 0 4px;line-height:1.45}
+.card p{margin:0;color:#3a3732}
+.card.pro .sec-label{color:var(--response)}
+.card.con .sec-label{color:var(--error)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>이벤트 기반 아키텍처 (Event-Driven Architecture)</h1>
+    <p class="lead">일이 생기면 “이런 일이 일어났다”는 이벤트(사건 알림)를 버스에 발행하고, 관심 있는 쪽이 각자 구독해서 반응하는 구조입니다.</p>
+  </header>
+
+  <div class="controls panel" role="group" aria-label="시뮬레이터 컨트롤">
+    <fieldset>
+      <legend>메뉴</legend>
+      <label class="radio"><input type="radio" name="menu" value="americano" checked><span>아메리카노 4,500원</span></label>
+      <label class="radio"><input type="radio" name="menu" value="latte"><span>카페라떼 5,000원</span></label>
+      <label class="radio"><input type="radio" name="menu" value="vanilla"><span>바닐라라떼 5,500원</span></label>
+    </fieldset>
+    <div class="btns">
+      <button class="btn primary" id="btn-order" type="button">주문하기</button>
+      <button class="btn" id="btn-step" type="button">다음 단계</button>
+      <button class="btn" id="btn-reset" type="button">리셋</button>
+    </div>
+    <label class="field"><span class="lbl">속도</span>
+      <select id="sel-speed">
+        <option value="1400">느리게</option>
+        <option value="800" selected>보통</option>
+        <option value="400">빠르게</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="chk-fail">결제 실패 시뮬레이션</label>
+    <label class="check"><input type="checkbox" id="chk-coupon">쿠폰 적립 구독자 추가</label>
+  </div>
+
+  <div class="main">
+    <section id="diagram" class="panel" aria-label="다이어그램">
+      <div class="sec-label">다이어그램</div>
+      <div id="stage">
+        <svg id="wires" aria-hidden="true"></svg>
+
+        <div class="status" aria-live="polite">
+          <span class="st-title">주문 상태</span>
+          <span class="st-id" id="st-id">(주문 전)</span>
+          <span class="chip" data-st="접수됨">접수됨</span><span class="sep">→</span>
+          <span class="chip" data-st="결제완료">결제완료</span><span class="sep">→</span>
+          <span class="chip" data-st="완료">완료</span>
+          <span class="st-fail"><span class="or">실패 시</span> <span class="chip" data-st="취소됨">취소됨</span></span>
+        </div>
+
+        <div class="grid row-top">
+          <div class="group g-client">
+            <div class="g-name">사용자 쪽</div>
+            <button class="node" type="button" data-node="client">
+              <span class="n-name">클라이언트</span>
+              <span class="n-sub">주문 화면(앱)</span>
+            </button>
+          </div>
+          <div class="group g-producer">
+            <div class="g-name">발행자 (Producer)</div>
+            <button class="node" type="button" data-node="order">
+              <span class="n-name">주문 서비스</span>
+              <span class="n-en">OrderService</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="gap"></div>
+
+        <button class="node bus" type="button" data-node="bus">
+          <span class="n-name">Event Bus</span>
+          <span class="n-sub">이벤트를 받아 구독자에게 나눠 주는 통로 · 토픽(이벤트 종류)</span>
+          <span class="topics">
+            <span class="topic" data-topic="OrderPlaced">OrderPlaced</span>
+            <span class="topic" data-topic="PaymentCompleted">PaymentCompleted</span>
+            <span class="topic" data-topic="StockReserved">StockReserved</span>
+            <span class="topic" data-topic="PaymentFailed">PaymentFailed</span>
+          </span>
+        </button>
+
+        <div class="gap"></div>
+
+        <div class="group consumers label-bottom">
+          <div class="grid">
+            <button class="node" type="button" data-node="payment">
+              <span class="n-name">결제 핸들러</span>
+              <span class="n-en">PaymentHandler</span>
+              <span class="n-did">대기 중</span>
+            </button>
+            <button class="node" type="button" data-node="inventory">
+              <span class="n-name">재고 핸들러</span>
+              <span class="n-en">InventoryHandler</span>
+              <span class="n-did">대기 중</span>
+            </button>
+            <button class="node" type="button" data-node="notify">
+              <span class="n-name">알림 핸들러</span>
+              <span class="n-en">NotifyHandler</span>
+              <span class="n-did">대기 중</span>
+            </button>
+            <button class="node" type="button" data-node="coupon" hidden>
+              <span class="n-name">쿠폰 핸들러</span>
+              <span class="n-en">CouponHandler</span>
+              <span class="n-did">대기 중</span>
+            </button>
+          </div>
+          <div class="g-name">소비자 (Consumers) — 이벤트를 구독하는 핸들러들</div>
+        </div>
+
+        <div class="gap"></div>
+
+        <div class="grid row-ext">
+          <div class="group g-ext label-bottom">
+            <button class="node" type="button" data-node="gateway">
+              <span class="n-name">결제 게이트웨이</span>
+              <span class="n-en">PaymentGateway</span>
+            </button>
+            <div class="g-name">외부 시스템</div>
+          </div>
+          <div class="legend" aria-label="범례">
+            <span class="l-request"><i></i>요청</span>
+            <span class="l-response"><i></i>응답</span>
+            <span class="l-event"><i></i>이벤트(비동기)</span>
+            <span class="l-error"><i></i>실패</span>
+            <span class="l-note">점선 = 버스를 거치는 비동기 전달</span>
+          </div>
+        </div>
+
+        <div id="tokens" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <aside id="detail" class="panel" aria-live="polite"></aside>
+  </div>
+
+  <section class="panel log-panel" aria-label="단계별 로그">
+    <div class="sec-label">단계별 로그</div>
+    <div id="log" role="log"></div>
+  </section>
+
+  <section class="summary" aria-label="요약">
+    <div class="panel card pro">
+      <div class="sec-label">장점</div>
+      <h2>새 기능은 기존 코드를 고치지 않고 구독자만 추가하면 붙는다</h2>
+      <p>쿠폰 적립을 넣고 싶다면 <code>PaymentCompleted</code>를 구독하는 CouponHandler 하나만 새로 만들면 됩니다. 주문 서비스와 결제 핸들러는 누가 듣는지 애초에 모르기 때문에 한 줄도 바뀌지 않습니다. 위의 ‘쿠폰 적립 구독자 추가’를 켜고 다시 주문해 보세요.</p>
+    </div>
+    <div class="panel card con">
+      <div class="sec-label">이럴 땐 오버엔지니어링</div>
+      <h2>순서대로 한 번에 끝나면 되는 흐름까지 이벤트로 쪼갤 때</h2>
+      <p>동네 카페 한 곳에서 ‘주문 → 결제 → 완료’가 함수 세 번 호출로 끝난다면 이벤트로 나눠도 얻는 것이 없습니다. 오히려 전체 흐름이 코드 한곳에 보이지 않아, “결제는 됐는데 왜 완료가 안 됐지?”를 찾으려면 이벤트를 하나씩 따라가야 해서 추적과 디버깅만 어려워집니다.</p>
+    </div>
+  </section>
+</div>
+
+<!-- 상세 패널에 보여 줄 코드 예시 (실행되지 않는 텍스트) -->
+<script type="text/plain" data-code="client">
+async function onOrderClick(menu: Menu) {
+  const res = await api.post('/orders', { menuId: menu.id });
+  // 202 = "접수했어요. 처리는 아직이에요"
+  if (res.status === 202) {
+    showToast(`주문 ${res.body.orderId} 접수됨`);
+    // 결과는 기다리지 않고, 나중에 알림으로 받는다
+    push.onMessage(msg => showToast(msg.text));
+  }
+}
+</script>
+<script type="text/plain" data-code="order">
+class OrderService {
+  async placeOrder(menu: Menu) {
+    const order = Order.create(menu);          // 상태: 접수됨
+    await this.repo.save(order);               // OrderRepository
+    // 발행만 한다. 누가 듣는지는 모른다
+    this.bus.publish('OrderPlaced', { orderId: order.id, amount: menu.price });
+    return { status: 202, orderId: order.id }; // 결제를 기다리지 않는다
+  }
+  onPaymentFailed(e: PaymentFailed) { this.repo.updateStatus(e.orderId, '취소됨'); }
+}
+</script>
+<script type="text/plain" data-code="bus">
+class EventBus {
+  private subs = new Map<string, Handler[]>();   // 토픽 → 구독자 목록
+  subscribe(topic: string, handler: Handler) {
+    this.subs.set(topic, [...(this.subs.get(topic) ?? []), handler]);
+  }
+  publish(topic: string, event: object) {
+    // 구독자 모두에게 각각 비동기로 전달한다
+    for (const h of this.subs.get(topic) ?? []) queueMicrotask(() => h(event));
+  }
+}
+</script>
+<script type="text/plain" data-code="payment">
+class PaymentHandler {
+  // 시작할 때 등록: bus.subscribe('OrderPlaced', e => this.handle(e))
+  async handle(e: OrderPlaced) {
+    const result = await this.gateway.pay(e.orderId, e.amount);
+    // 결과도 누구에게 직접 알리지 않고 이벤트로 발행한다
+    if (result.ok) this.bus.publish('PaymentCompleted', { orderId: e.orderId });
+    else this.bus.publish('PaymentFailed', { orderId: e.orderId, reason: result.reason });
+  }
+}
+</script>
+<script type="text/plain" data-code="gateway">
+interface PaymentGateway {
+  pay(orderId: string, amount: number): Promise<PayResult>;
+}
+class CardPaymentGateway implements PaymentGateway {
+  async pay(orderId: string, amount: number) {
+    // 외부 카드사 API 호출 (이 구간만 동기 요청·응답)
+    const res = await cardApi.charge({ orderId, amount });
+    return res.approved ? { ok: true } : { ok: false, reason: '잔액 부족' };
+  }
+}
+</script>
+<script type="text/plain" data-code="inventory">
+class InventoryHandler {
+  // 시작할 때 등록: bus.subscribe('PaymentCompleted', e => this.handle(e))
+  async handle(e: PaymentCompleted) {
+    await this.stock.decreaseFor(e.orderId);   // 원두·컵 재고 차감
+    this.bus.publish('StockReserved', { orderId: e.orderId });
+  }
+  // PaymentFailed 는 구독하지 않는다 → 실패하면 아무 일도 하지 않는다
+}
+</script>
+<script type="text/plain" data-code="notify">
+class NotifyHandler {
+  constructor(bus: EventBus, private push: PushSender) {
+    // 성공·실패 두 토픽을 모두 구독한다
+    bus.subscribe('PaymentCompleted', e => this.send(e.orderId, '결제가 완료됐어요'));
+    bus.subscribe('PaymentFailed', e => this.send(e.orderId, `결제 실패: ${e.reason}`));
+  }
+  private send(orderId: string, text: string) {
+    return this.push.toCustomer(orderId, text);
+  }
+}
+</script>
+<script type="text/plain" data-code="coupon">
+// 새 파일 하나만 추가. OrderService·PaymentHandler 는 그대로다
+class CouponHandler {
+  constructor(bus: EventBus, private coupons: CouponRepository) {
+    bus.subscribe('PaymentCompleted', e => this.stamp(e.orderId));
+  }
+  private stamp(orderId: string) {
+    return this.coupons.addStamp(orderId, 1);   // 스탬프 1개 적립
+  }
+}
+</script>
+
+<script>
+(function(){
+'use strict';
+
+/* ---------- 도메인 ---------- */
+var MENUS = {
+  americano:{name:'아메리카노', price:4500},
+  latte:{name:'카페라떼', price:5000},
+  vanilla:{name:'바닐라라떼', price:5500}
+};
+function won(n){ return n.toLocaleString('ko-KR') + '원'; }
+
+var NAMES = {
+  client:'클라이언트', order:'OrderService', bus:'Event Bus', payment:'PaymentHandler',
+  gateway:'PaymentGateway', inventory:'InventoryHandler', notify:'NotifyHandler', coupon:'CouponHandler'
+};
+
+/* 연결선: [from, to, 비동기(버스 경유) 여부] */
+var EDGES = [
+  ['client','order',false], ['order','client',false],
+  ['order','bus',true], ['bus','order',true],
+  ['bus','payment',true], ['payment','bus',true],
+  ['bus','inventory',true], ['inventory','bus',true],
+  ['bus','notify',true], ['bus','coupon',true],
+  ['payment','gateway',false], ['gateway','payment',false]
+];
+
+/* ---------- 흐름: 단계 배열 ----------
+   기본 단계  : {from, to, kind, text, label}
+   병렬 단계  : {parallel:[단계, 단계, ...], note} — 토큰 여러 개가 동시에 이동한다
+   부가 필드  : topic(버스 토픽 강조), status(주문 상태 변경), did(박스에 남길 한 줄) */
+function buildSteps(c){
+  var item = c.menu + ' ' + won(c.price);
+  var s = [
+    {from:'client', to:'order', kind:'request', label:'POST /orders',
+     text:'주문 요청: ' + item + '. OrderService가 ' + c.id + ' 를 ‘접수됨’ 상태로 저장합니다.', status:'접수됨'},
+    {from:'order', to:'bus', kind:'event', label:'OrderPlaced', topic:'OrderPlaced',
+     text:'OrderPlaced 이벤트 발행 {' + c.id + ', ' + won(c.price) + '}. 발행자는 누가 듣는지 모르고, 처리 결과도 기다리지 않습니다.'},
+    {from:'order', to:'client', kind:'response', label:'202 접수됨',
+     text:'즉시 응답 202 Accepted “' + c.id + ' 접수됨”. 결제는 아직 시작도 안 했습니다(비동기).'},
+    {from:'bus', to:'payment', kind:'event', label:'OrderPlaced', topic:'OrderPlaced',
+     text:'버스가 OrderPlaced 구독자를 찾아 전달합니다. 구독자는 결제 핸들러 하나입니다.', did:'주문 받음'},
+    {from:'payment', to:'gateway', kind:'request', label:'결제 ' + won(c.price),
+     text:'결제 핸들러가 PaymentGateway 에 ' + won(c.price) + ' 결제를 요청합니다(이 구간은 동기 호출).', did:'결제 요청 중'}
+  ];
+  if (!c.fail){
+    s.push({from:'gateway', to:'payment', kind:'response', label:'승인',
+      text:'결제 승인: ' + won(c.price) + '.', did:'결제 승인'});
+    s.push({from:'payment', to:'bus', kind:'event', label:'PaymentCompleted', topic:'PaymentCompleted',
+      text:'결제 핸들러가 PaymentCompleted 이벤트를 발행합니다. 다음에 무슨 일이 일어날지는 모릅니다.'});
+    var par = [
+      {from:'bus', to:'order', kind:'event', label:'PaymentCompleted', topic:'PaymentCompleted',
+       text:'OrderService 가 ' + c.id + ' 상태를 ‘결제완료’로 바꿉니다.', status:'결제완료'},
+      {from:'bus', to:'inventory', kind:'event', label:'PaymentCompleted', topic:'PaymentCompleted',
+       text:'재고 핸들러가 ' + c.menu + ' 1잔 분량의 재고를 차감합니다.', did:'재고 1잔 차감'},
+      {from:'bus', to:'notify', kind:'event', label:'PaymentCompleted', topic:'PaymentCompleted',
+       text:'알림 핸들러가 고객에게 “' + c.menu + ' 결제가 완료됐어요” 푸시를 보냅니다.', did:'푸시: 결제 완료'}
+    ];
+    if (c.coupon) par.push({from:'bus', to:'coupon', kind:'event', label:'PaymentCompleted', topic:'PaymentCompleted',
+       text:'쿠폰 핸들러가 스탬프 1개를 적립합니다. 기존 코드는 한 줄도 바뀌지 않았습니다.', did:'스탬프 +1'});
+    s.push({parallel:par, note:'구독자 ' + par.length + '곳이 같은 이벤트에 동시에 반응했습니다. 서로의 존재는 모릅니다.'});
+    s.push({from:'inventory', to:'bus', kind:'event', label:'StockReserved', topic:'StockReserved',
+      text:'재고 핸들러가 StockReserved(재고 확보됨) 이벤트를 발행합니다.'});
+    s.push({from:'bus', to:'order', kind:'event', label:'StockReserved', topic:'StockReserved',
+      text:'OrderService 가 ' + c.id + ' 상태를 ‘완료’로 바꿉니다.', status:'완료'});
+  } else {
+    s.push({from:'gateway', to:'payment', kind:'error', label:'거절',
+      text:'결제 거절: 잔액 부족.', did:'결제 거절'});
+    s.push({from:'payment', to:'bus', kind:'error', label:'PaymentFailed', topic:'PaymentFailed',
+      text:'결제 핸들러는 예외를 던지는 대신 PaymentFailed 이벤트 {' + c.id + ', 잔액 부족} 를 발행합니다.'});
+    s.push({parallel:[
+      {from:'bus', to:'order', kind:'error', label:'PaymentFailed', topic:'PaymentFailed',
+       text:'OrderService 가 ' + c.id + ' 상태를 ‘취소됨’으로 바꿉니다.', status:'취소됨'},
+      {from:'bus', to:'notify', kind:'error', label:'PaymentFailed', topic:'PaymentFailed',
+       text:'알림 핸들러가 고객에게 “결제 실패: 잔액 부족” 푸시를 보냅니다.', did:'푸시: 결제 실패'}
+    ], skip: c.coupon ? ['inventory','coupon'] : ['inventory'],
+       note: (c.coupon ? '재고·쿠폰 핸들러는' : '재고 핸들러는') + ' PaymentFailed 를 구독하지 않으므로 아무 일도 하지 않습니다.'});
+  }
+  return s;
+}
+
+/* ---------- 상세 패널 내용 ---------- */
+var DETAILS = {
+  client:{ko:'클라이언트', en:'Client (주문 화면)',
+    role:['메뉴를 고르고 주문 요청을 보낸다.','“접수됨(202)” 응답만 받고 바로 다음 화면으로 넘어간다.','결제·완료 같은 최종 결과는 나중에 알림(푸시)이나 상태 조회로 안다.'],
+    knows:'OrderService 의 주문 API 주소와 응답 형식', unknown:'뒤에서 결제·재고·알림이 어떤 순서로 이어지는지'},
+  order:{ko:'주문 서비스', en:'OrderService — 발행자(Producer)',
+    role:['주문을 ‘접수됨’ 상태로 저장(OrderRepository)하고 OrderPlaced 이벤트를 발행한다.','결제를 기다리지 않고 곧바로 202 응답을 돌려준다.','결과 이벤트(PaymentCompleted, StockReserved, PaymentFailed)를 구독해 주문 상태만 바꾼다.'],
+    knows:'Event Bus 와 이벤트 이름(토픽)', unknown:'OrderPlaced 를 누가 듣는지, 결제가 어떻게 처리되는지'},
+  bus:{ko:'Event Bus', en:'EventBus — 이벤트 통로(브로커)',
+    role:['토픽(이벤트 종류)별 구독자 목록을 갖고 있다.','이벤트가 발행되면 그 토픽의 구독자 모두에게 각각 비동기로 전달한다.','이벤트 내용을 해석하거나 업무 판단을 하지 않는다. 배달만 한다.'],
+    knows:'어떤 토픽을 누가 구독하는지 (이 시스템에서 유일하게)', unknown:'이벤트의 의미, 구독자가 받아서 무엇을 하는지', subs:true},
+  payment:{ko:'결제 핸들러', en:'PaymentHandler — 소비자이자 발행자',
+    role:['OrderPlaced 를 구독하다가 이벤트가 오면 PaymentGateway 로 결제한다.','결과를 PaymentCompleted 또는 PaymentFailed 이벤트로 다시 발행한다.'],
+    knows:'OrderPlaced 이벤트의 모양, PaymentGateway, Event Bus', unknown:'OrderService·재고·알림 핸들러의 존재'},
+  gateway:{ko:'결제 게이트웨이', en:'PaymentGateway — 외부 결제 연동',
+    role:['카드사 같은 외부 결제 시스템을 호출하고 승인/거절을 돌려준다.','이 구간은 이벤트가 아니라 평범한 동기 요청·응답이다. 모든 것을 이벤트로 만들 필요는 없다.'],
+    knows:'결제 금액과 외부 결제 API', unknown:'이벤트, 버스, 주문의 나머지 과정'},
+  inventory:{ko:'재고 핸들러', en:'InventoryHandler — 소비자',
+    role:['PaymentCompleted 를 구독해 원두·컵 재고를 차감한다.','끝나면 StockReserved 이벤트를 발행한다.','PaymentFailed 는 구독하지 않아서 실패 흐름에서는 움직이지 않는다.'],
+    knows:'PaymentCompleted 이벤트의 모양, 재고 저장소', unknown:'알림 핸들러가 같은 이벤트를 동시에 받고 있다는 사실'},
+  notify:{ko:'알림 핸들러', en:'NotifyHandler — 소비자',
+    role:['PaymentCompleted 와 PaymentFailed 를 모두 구독한다.','성공이면 완료 알림, 실패면 실패 알림을 고객에게 푸시로 보낸다.'],
+    knows:'두 이벤트의 모양, 푸시 발송 방법', unknown:'결제가 왜·어떻게 성공하거나 실패했는지의 과정'},
+  coupon:{ko:'쿠폰 핸들러', en:'CouponHandler — 나중에 추가한 소비자',
+    role:['PaymentCompleted 를 구독해 스탬프를 1개 적립한다.','기존 서비스와 핸들러를 고치지 않고 구독 한 줄로 붙었다. 이것이 이벤트 기반의 대표 장점이다.'],
+    knows:'PaymentCompleted 이벤트의 모양, 쿠폰 저장소', unknown:'다른 핸들러들, 그리고 자신이 나중에 추가됐다는 사실조차 남들은 모른다'}
+};
+
+/* ---------- DOM ---------- */
+function $(sel, root){ return (root || document).querySelector(sel); }
+function $all(sel, root){ return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+var stage = $('#stage'), wires = $('#wires'), tokens = $('#tokens'), logEl = $('#log'), detail = $('#detail');
+var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset');
+var chkFail = $('#chk-fail'), chkCoupon = $('#chk-coupon'), selSpeed = $('#sel-speed');
+var SVGNS = 'http://www.w3.org/2000/svg';
+var reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : {matches:false};
+
+function nodeEl(id){ return $('.node[data-node="' + id + '"]'); }
+function couponOn(){ return chkCoupon.checked; }
+function edgeVisible(e){ return couponOn() || (e[0] !== 'coupon' && e[1] !== 'coupon'); }
+
+/* ---------- 상태 ---------- */
+var steps = [], idx = 0, playing = false, busy = false, gen = 0, ctx = null;
+var orderSeq = 1000, busCursor = null, selected = null;
+var activeEdges = {};   // 'from>to' → kind (창 크기 변경 후 다시 칠하기 위해 기억)
+
+/* ---------- 좌표·연결선 ---------- */
+function rectOf(id){
+  var r = nodeEl(id).getBoundingClientRect(), s = stage.getBoundingClientRect();
+  var o = {l:r.left - s.left, t:r.top - s.top, r:r.right - s.left, b:r.bottom - s.top};
+  o.cx = (o.l + o.r) / 2; o.cy = (o.t + o.b) / 2;
+  return o;
+}
+function hasReverse(from, to){
+  return EDGES.some(function(e){ return e[0] === to && e[1] === from && edgeVisible(e); });
+}
+function geom(from, to){
+  var a = rectOf(from), b = rectOf(to), off = hasReverse(from, to) ? 7 : 0;
+  if (Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0){           // 같은 줄 → 가로선
+    var y = (Math.max(a.t, b.t) + Math.min(a.b, b.b)) / 2, right = b.cx > a.cx;
+    y += right ? -off : off;
+    return {x1: right ? a.r : a.l, y1:y, x2: right ? b.l : b.r, y2:y};
+  }
+  var x = (Math.max(a.l, b.l) + Math.min(a.r, b.r)) / 2, down = b.cy > a.cy;   // 위아래 → 세로선
+  x += down ? -off : off;
+  return {x1:x, y1: down ? a.b : a.t, x2:x, y2: down ? b.t : b.b};
+}
+function svgEl(name, attrs){
+  var el = document.createElementNS(SVGNS, name);
+  for (var k in attrs) el.setAttribute(k, attrs[k]);
+  return el;
+}
+var COLORS = {idle:'#b3ac9c', request:'#2563a8', response:'#2e7d4f', event:'#7a4fb0', error:'#c0392b'};
+function drawWires(){
+  var w = stage.clientWidth, h = stage.clientHeight;
+  wires.setAttribute('width', w); wires.setAttribute('height', h);
+  wires.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+  while (wires.firstChild) wires.removeChild(wires.firstChild);
+  var defs = svgEl('defs', {});
+  Object.keys(COLORS).forEach(function(k){
+    var m = svgEl('marker', {id:'ar-' + k, viewBox:'0 0 10 10', refX:'9', refY:'5', markerWidth:'7', markerHeight:'7', orient:'auto', markerUnits:'userSpaceOnUse'});
+    m.appendChild(svgEl('path', {d:'M0,1 L10,5 L0,9 z', fill:COLORS[k]}));
+    defs.appendChild(m);
+  });
+  wires.appendChild(defs);
+  EDGES.filter(edgeVisible).forEach(function(e){
+    var g = geom(e[0], e[1]), key = e[0] + '>' + e[1], kind = activeEdges[key] || 'idle';
+    var line = svgEl('line', {x1:g.x1, y1:g.y1, x2:g.x2, y2:g.y2, stroke:COLORS[kind],
+      'stroke-width': kind === 'idle' ? 1.5 : 2.5, 'marker-end':'url(#ar-' + kind + ')'});
+    if (e[2]) line.setAttribute('stroke-dasharray', '5 4');
+    wires.appendChild(line);
+  });
+}
+function busX(){   // 버스 위에서 마지막 이벤트가 머문 가로 위치
+  var b = rectOf('bus');
+  return busCursor == null ? b.cx : b.l + busCursor * (b.r - b.l);
+}
+function tokenPath(m){
+  var g = geom(m.from, m.to), pts = [[g.x1, g.y1], [g.x2, g.y2]], b;
+  if (m.from === 'bus'){ b = rectOf('bus'); pts.unshift([g.x1, b.cy]); pts.unshift([busX(), b.cy]); }
+  if (m.to === 'bus'){ b = rectOf('bus'); pts.push([g.x2, b.cy]); }
+  return pts;
+}
+
+/* ---------- 토큰 애니메이션 ---------- */
+function animateToken(m, myGen, dur){
+  return new Promise(function(resolve){
+    var pts = tokenPath(m), segs = [], total = 0, i;
+    for (i = 1; i < pts.length; i++){
+      var d = Math.hypot(pts[i][0] - pts[i-1][0], pts[i][1] - pts[i-1][1]);
+      segs.push(d); total += d;
+    }
+    var el = document.createElement('div');
+    el.className = 'token k-' + m.kind;
+    el.textContent = m.label || '';
+    tokens.appendChild(el);
+    function place(t){
+      var dist = t * total, k = 0;
+      while (k < segs.length - 1 && dist > segs[k]){ dist -= segs[k]; k++; }
+      var f = segs[k] ? Math.min(dist / segs[k], 1) : 1;
+      el.style.left = (pts[k][0] + (pts[k+1][0] - pts[k][0]) * f) + 'px';
+      el.style.top = (pts[k][1] + (pts[k+1][1] - pts[k][1]) * f) + 'px';
+    }
+    place(0);
+    var t0 = performance.now(), done = false;
+    function end(){ if (done) return; done = true; el.remove(); resolve(); }
+    function frame(){
+      if (done) return;
+      if (myGen !== gen){ end(); return; }
+      var t = Math.min((performance.now() - t0) / dur, 1);
+      place(t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+      if (t < 1) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    setTimeout(end, dur);   // 화면이 가려져 rAF 가 멈춰도 단계는 끝나도록 타이머로 마무리
+  });
+}
+function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+function speed(){ return parseInt(selSpeed.value, 10) || 800; }
+
+/* ---------- 화면 갱신 ---------- */
+function clearActive(){
+  $all('.node').forEach(function(n){ n.classList.remove('active','k-request','k-response','k-event','k-error','idle-skip'); });
+  $all('.topic').forEach(function(t){ t.classList.remove('on','err'); });
+  activeEdges = {};
+}
+function setStatus(st){
+  var order = ['접수됨','결제완료','완료'], chips = $all('.status .chip');
+  chips.forEach(function(c){ c.classList.remove('reached','now','cancel'); });
+  if (!st) return;
+  if (st === '취소됨'){
+    chips[0].classList.add('reached');
+    chips[3].classList.add('now','cancel');
+    return;
+  }
+  var n = order.indexOf(st);
+  chips.forEach(function(c, i){
+    if (i < n) c.classList.add('reached');
+    else if (i === n) c.classList.add('now');
+  });
+}
+function setDid(id, text, on){
+  var d = $('.n-did', nodeEl(id));
+  if (!d) return;
+  d.textContent = text; d.classList.toggle('on', !!on);
+}
+function addLog(no, m, parallel){
+  var line = document.createElement('div');
+  line.className = 'log-line k-' + m.kind;
+  var a = document.createElement('span'); a.className = 'ln-no'; a.textContent = no;
+  var b = document.createElement('span'); b.className = 'ln-path'; b.textContent = NAMES[m.from] + ' → ' + NAMES[m.to];
+  if (parallel){ var p = document.createElement('span'); p.className = 'par'; p.textContent = '동시'; b.appendChild(p); }
+  var c = document.createElement('span'); c.className = 'ln-text'; c.textContent = m.text;
+  line.appendChild(a); line.appendChild(b); line.appendChild(c);
+  logEl.appendChild(line); logEl.scrollTop = logEl.scrollHeight;
+}
+function addNote(text){
+  var n = document.createElement('div'); n.className = 'log-note'; n.textContent = text;
+  logEl.appendChild(n); logEl.scrollTop = logEl.scrollHeight;
+}
+function addResult(ok, text){
+  var line = document.createElement('div');
+  line.className = 'log-line result ' + (ok ? 'ok' : 'err');
+  var a = document.createElement('span'); a.className = 'ln-no'; a.textContent = ok ? '완료' : '실패';
+  var c = document.createElement('span'); c.className = 'ln-text'; c.textContent = text;
+  line.appendChild(a); line.appendChild(c);
+  logEl.appendChild(line); logEl.scrollTop = logEl.scrollHeight;
+}
+function updateButtons(){
+  btnOrder.disabled = playing;
+  btnStep.disabled = steps.length > 0 && idx >= steps.length && !playing;
+}
+
+/* ---------- 재생 ---------- */
+function resetAll(){
+  gen++; playing = false; busy = false; steps = []; idx = 0; ctx = null; busCursor = null;
+  tokens.textContent = ''; logEl.textContent = '';
+  clearActive(); setStatus(null);
+  $('#st-id').textContent = '(주문 전)';
+  ['payment','inventory','notify','coupon'].forEach(function(id){ setDid(id, '대기 중', false); });
+  drawWires(); updateButtons();
+}
+function startRun(){
+  resetAll();
+  var key = ($('input[name="menu"]:checked') || {}).value || 'americano';
+  orderSeq += 1;
+  ctx = {id:'ORD-' + orderSeq, menu:MENUS[key].name, price:MENUS[key].price, fail:chkFail.checked, coupon:couponOn()};
+  steps = buildSteps(ctx);
+  $('#st-id').textContent = ctx.id;
+}
+function arrive(m){
+  var to = nodeEl(m.to);
+  to.classList.add('active', 'k-' + m.kind);
+  if (m.to === 'bus'){
+    var b = rectOf('bus'), g = geom(m.from, m.to);
+    busCursor = (g.x2 - b.l) / (b.r - b.l);
+  }
+  if (m.status && m.to === 'order') setStatus(m.status);
+  if (m.did) setDid(m.to === 'gateway' ? m.from : m.to, m.did, true);
+}
+function finish(){
+  if (!ctx.fail){
+    addResult(true, '주문 ' + ctx.id + ' · ' + ctx.menu + ' · ' + won(ctx.price) + ' — 최종 상태 ‘완료’. 고객은 3단계에서 이미 응답을 받았고, 나머지는 그 뒤에 이벤트로 처리됐습니다.');
+  } else {
+    addResult(false, '사유: 결제 거절(잔액 부족) — 주문 ' + ctx.id + ' (' + ctx.menu + ' ' + won(ctx.price) + ') 최종 상태 ‘취소됨’. 재고는 건드리지 않았고 고객에게 실패 알림이 갔습니다.');
+  }
+}
+function runNext(){
+  if (busy || !steps.length || idx >= steps.length) return Promise.resolve(false);
+  busy = true;
+  var my = gen, step = steps[idx], no = idx + 1; idx++;
+  var moves = step.parallel || [step];
+  clearActive();
+  moves.forEach(function(m){
+    activeEdges[m.from + '>' + m.to] = m.kind;
+    if (m.topic){ var t = $('.topic[data-topic="' + m.topic + '"]'); t.classList.add('on'); if (m.kind === 'error') t.classList.add('err'); }
+  });
+  (step.skip || []).forEach(function(id){ nodeEl(id).classList.add('idle-skip'); });
+  drawWires();
+  var anim = reduceMotion.matches ? Promise.resolve()
+    : Promise.all(moves.map(function(m){ return animateToken(m, my, speed() * 0.72); }));
+  return anim.then(function(){
+    if (my !== gen) return false;
+    var letters = 'abcdefgh';
+    moves.forEach(function(m, i){
+      arrive(m);
+      addLog(moves.length > 1 ? no + letters[i] : String(no), m, moves.length > 1);
+    });
+    if (step.note) addNote(step.note);
+    if (idx >= steps.length) finish();
+    busy = false; updateButtons();
+    return true;
+  });
+}
+function autoPlay(){
+  var my = gen;
+  function loop(){
+    if (my !== gen) return;
+    if (!playing || idx >= steps.length){ playing = false; updateButtons(); return; }
+    var t0 = performance.now();
+    runNext().then(function(){
+      if (my !== gen) return;
+      var rest = speed() - (performance.now() - t0);
+      return sleep(Math.max(rest, 80)).then(loop);
+    });
+  }
+  loop();
+}
+
+btnOrder.addEventListener('click', function(){
+  startRun(); playing = true; updateButtons(); autoPlay();
+});
+btnStep.addEventListener('click', function(){
+  if (playing){ playing = false; updateButtons(); return; }   // 자동 재생 중이면 일시정지 → 수동 모드
+  if (!steps.length) startRun();
+  runNext();
+});
+btnReset.addEventListener('click', resetAll);
+
+chkCoupon.addEventListener('change', function(){
+  var on = couponOn();
+  nodeEl('coupon').hidden = !on;
+  stage.style.setProperty('--cols', on ? 4 : 3);
+  if (!on && selected === 'coupon'){ selected = null; showIntro(); }
+  resetAll();
+  if (selected === 'bus') showDetail('bus');
+});
+
+/* ---------- 상세 패널 ---------- */
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function highlight(src){
+  var re = /(\/\/[^\n]*)|('(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|\b(class|constructor|private|async|await|const|return|if|else|for|of|new|interface|implements|function|this)\b/g;
+  return esc(src).replace(re, function(m, c, s){
+    return '<span class="' + (c ? 'c' : s ? 's' : 'k') + '">' + m + '</span>';
+  });
+}
+function codeOf(id){
+  var el = $('script[data-code="' + id + '"]');
+  return el ? el.textContent.replace(/^\n+|\s+$/g, '') : '';
+}
+function subsTable(){
+  var subs = [
+    ['OrderPlaced', ['PaymentHandler']],
+    ['PaymentCompleted', ['OrderService','InventoryHandler','NotifyHandler'].concat(couponOn() ? ['CouponHandler'] : [])],
+    ['StockReserved', ['OrderService']],
+    ['PaymentFailed', ['OrderService','NotifyHandler']]
+  ];
+  return '<h3>지금 등록된 구독 목록</h3><table class="subs"><tr><th>토픽</th><th>구독자</th></tr>' +
+    subs.map(function(r){ return '<tr><td>' + r[0] + '</td><td>' + r[1].join(', ') + '</td></tr>'; }).join('') + '</table>';
+}
+function showIntro(){
+  detail.innerHTML = '<div class="sec-label">상세</div>' +
+    '<p class="hint">박스를 클릭해 보세요. 그 요소의 역할과 핵심 코드가 여기에 나옵니다.</p>' +
+    '<div class="rules"><b>핵심 규칙</b><ul>' +
+    '<li>발행자는 누가 듣는지 모릅니다. 누가 무엇을 구독하는지는 Event Bus 만 압니다.</li>' +
+    '<li>비동기입니다. 클라이언트는 “접수됨(202)” 응답을 먼저 받고, 결제·재고·알림은 그 뒤에 일어납니다.</li>' +
+    '</ul></div>';
+}
+function showDetail(id){
+  var d = DETAILS[id];
+  if (!d) return;
+  selected = id;
+  $all('.node').forEach(function(n){ n.classList.toggle('selected', n.getAttribute('data-node') === id); n.setAttribute('aria-pressed', n.getAttribute('data-node') === id ? 'true' : 'false'); });
+  detail.innerHTML = '<div class="sec-label">상세</div>' +
+    '<h2>' + esc(d.ko) + '</h2><div class="d-en">' + esc(d.en) + '</div>' +
+    '<h3>역할(책임)</h3><ul>' + d.role.map(function(r){ return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' +
+    '<h3>핵심 코드 예시</h3><pre><code>' + highlight(codeOf(id)) + '</code></pre>' +
+    '<dl class="know"><dt class="yes">아는 것</dt><dd>' + esc(d.knows) + '</dd>' +
+    '<dt class="no">모르는 것</dt><dd>' + esc(d.unknown) + '</dd></dl>' +
+    (d.subs ? subsTable() : '');
+  detail.scrollTop = 0;
+}
+$all('.node').forEach(function(n){
+  n.setAttribute('aria-pressed', 'false');
+  n.addEventListener('click', function(){ showDetail(n.getAttribute('data-node')); });
+});
+
+/* ---------- 초기화 ---------- */
+showIntro();
+drawWires();
+updateButtons();
+window.addEventListener('resize', drawWires);
+if (window.ResizeObserver) new ResizeObserver(drawWires).observe(stage);
+})();
+</script>
+</body>
+</html>

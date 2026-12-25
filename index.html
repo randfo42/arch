@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>눌러 보며 배우는 아키텍처 — 기초 · ML 시스템 · 오픈소스 내부</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c; --accent:#b4552d;
+  --request:#2563a8; --response:#2e7d4f; --event:#7a4fb0; --error:#c0392b;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;display:flex;flex-direction:column}
+header{padding:12px 24px 0;background:var(--surface);border-bottom:1px solid var(--border)}
+.top{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+h1{font-size:18px;margin:0;white-space:nowrap}
+.groups{display:flex;gap:0;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.group{appearance:none;border:0;border-right:1px solid var(--border);background:var(--surface);font:inherit;font-size:14px;color:var(--muted);padding:6px 14px;cursor:pointer;white-space:nowrap}
+.group:last-child{border-right:0}
+.group:hover{color:var(--text)}
+.group[aria-pressed="true"]{background:#f6e9e2;color:var(--text);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent)}
+.group .c{font-family:var(--mono);font-size:12px;color:var(--muted);margin-left:5px}
+.open{margin-left:auto;font-size:13px;color:var(--accent);text-decoration:none;white-space:nowrap}
+.open:hover{text-decoration:underline}
+.sub{color:var(--muted);font-size:13px;margin:8px 0 0}
+.tabs{display:flex;gap:2px;margin-top:6px;overflow-x:auto;scrollbar-width:thin}
+.tab{appearance:none;border:0;background:none;font:inherit;font-size:14px;color:var(--muted);padding:8px 11px;cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap;display:flex;gap:6px;align-items:baseline}
+.tab .n{font-family:var(--mono);font-size:11px}
+.tab:hover{color:var(--text)}
+.tab[aria-selected="true"]{color:var(--text);font-weight:600;border-bottom-color:var(--accent)}
+.tab:focus-visible,.open:focus-visible,.group:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:4px}
+.tab.cmp{margin-left:auto}
+main{flex:1;min-height:0;display:flex}
+iframe{flex:1;border:0;width:100%;height:100%;background:var(--bg)}
+#compare{flex:1;overflow:auto;padding:24px;outline:0}
+#compare[hidden],iframe[hidden]{display:none}
+.wrap{max-width:1240px;margin:0 auto}
+h2{font-size:18px;margin:0 0 4px}
+.lead{color:var(--muted);margin:0 0 18px}
+.tbl{overflow-x:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+table{border-collapse:collapse;width:100%;min-width:900px;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:11px 14px;border-bottom:1px solid var(--border)}
+thead th{font-size:12px;color:var(--muted);font-weight:600;background:var(--surface-2);white-space:nowrap}
+tbody tr:last-child td,tbody tr:last-child th{border-bottom:0}
+tbody th{font-weight:600;white-space:nowrap}
+button.lnk{appearance:none;border:0;background:none;font:inherit;color:var(--accent);cursor:pointer;padding:0;text-align:left}
+tbody th button.lnk{font-weight:600}
+button.lnk:hover{text-decoration:underline}
+tbody th small{display:block;color:var(--muted);font-weight:400;font-family:var(--mono);font-size:12px}
+td .lnk{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 7px;margin:0 4px 4px 0;white-space:nowrap}
+td .note{display:block;color:var(--muted);font-size:13px}
+.how{margin-top:22px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+.card h3{margin:0 0 4px;font-size:14px}
+.card p{margin:0;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>눌러 보며 배우는 아키텍처</h1>
+    <div class="groups" id="groups" role="group" aria-label="묶음 선택"></div>
+    <a class="open" id="open" href="#" target="_blank" rel="noopener">새 창에서 열기</a>
+  </div>
+  <p class="sub" id="sub"></p>
+  <div class="tabs" role="tablist" aria-label="시뮬레이터 선택" id="tabs"></div>
+</header>
+<main>
+  <iframe id="frame" title="아키텍처 시뮬레이터"></iframe>
+  <section id="compare" role="tabpanel" hidden>
+    <div class="wrap">
+      <h2 id="cmp-title"></h2>
+      <p class="lead" id="cmp-lead"></p>
+      <div class="tbl"><table>
+        <thead><tr id="cmp-head"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+      <div class="how" id="how"></div>
+    </div>
+  </section>
+</main>
+<script>
+/* 기초 8종의 이름 → id (ML 표의 "적용된 패턴" 링크에 사용) */
+const P = {layered:['01-layered','Layered'], mvc:['02-mvc-mvvm','MVC/MVVM'], clean:['03-clean','Clean'], hex:['04-hexagonal','Hexagonal'],
+  event:['05-event-driven','Event-Driven'], msa:['06-microservices','MSA'], cqrs:['07-cqrs','CQRS'], pipe:['08-pipe-filter','Pipe & Filter']};
+
+const GROUPS = [
+ {id:'basic', name:'기초 아키텍처', sub:'같은 커피 주문 흐름(메뉴 선택 → 주문 → 결제 → 완료)이 구조에 따라 어떻게 달라지는지 비교합니다.',
+  title:'기초 아키텍처 8종 한눈에 비교',
+  lead:'이름을 누르면 해당 시뮬레이터로 이동합니다. 어느 것이 "더 좋은" 구조인지가 아니라, 어떤 문제를 풀려고 생긴 구조인지에 주목하세요.',
+  head:['아키텍처','핵심 아이디어','장점','이럴 땐 오버엔지니어링','어울리는 상황'],
+  how:[['1. 주문하기를 눌러 흐름 보기','요청이 어느 박스를 거쳐 가고 응답이 어떻게 돌아오는지 애니메이션과 로그로 따라가세요. 다음 단계 버튼으로 한 칸씩 볼 수도 있습니다.'],
+       ['2. 박스를 눌러 역할 읽기','각 구성 요소가 무엇을 책임지고 무엇을 모르는지, 코드로는 어떻게 생겼는지 옆 패널에서 확인하세요.'],
+       ['3. 결제 실패를 켜고 다시 보기','실패를 처리하는 방식에서 아키텍처 사이의 차이가 가장 크게 드러납니다. 같은 실패를 탭마다 비교해 보세요.']],
+  items:[
+  {id:'01-layered', name:'레이어드', en:'Layered', cells:['역할별로 층을 쌓고, 위층이 바로 아래층만 호출한다.','구조가 단순해서 누구나 금방 이해하고 코드 위치를 찾는다.','단순 조회 하나에도 모든 층을 그냥 통과하는 코드를 써야 할 때.','작은~중간 규모의 일반적인 업무 앱, 첫 프로젝트']},
+  {id:'02-mvc-mvvm', name:'MVC / MVVM', en:'MVC / MVVM', cells:['화면(View)과 데이터·로직(Model)을 나누고, 그 사이를 Controller 또는 ViewModel이 잇는다.','화면을 바꿔도 로직이 그대로이고, 로직을 화면 없이 테스트한다.','버튼 하나짜리 정적 화면에 ViewModel과 바인딩을 모두 얹을 때.','화면이 있는 거의 모든 앱 (웹, 모바일, 데스크톱 UI)']},
+  {id:'03-clean', name:'클린', en:'Clean Architecture', cells:['핵심 업무 규칙을 가운데 두고, 의존성은 항상 안쪽으로만 향한다.','프레임워크나 DB 없이 핵심 규칙을 테스트하고, 바깥 기술을 교체한다.','CRUD 몇 개뿐인 앱에서 요청 하나에 DTO·인터페이스·매퍼가 줄줄이 생길 때.','업무 규칙이 복잡하고 오래 유지보수할 시스템']},
+  {id:'04-hexagonal', name:'헥사고날', en:'Ports & Adapters', cells:['핵심은 포트(인터페이스)만 알고, 외부 기술은 어댑터로 꽂는다.','결제사나 DB를 어댑터만 갈아 끼워 교체하고, 가짜 어댑터로 테스트한다.','입구도 하나, 바꿀 일 없는 DB도 하나뿐인데 포트와 어댑터를 다 만들 때.','외부 연동이 많거나 연동 대상이 바뀔 수 있는 시스템']},
+  {id:'05-event-driven', name:'이벤트 기반', en:'Event-Driven', cells:['"무슨 일이 일어났다"는 이벤트를 발행하고, 관심 있는 쪽이 구독해 반응한다.','기존 코드를 고치지 않고 구독자를 추가해 새 기능을 붙인다.','순서대로 한 번에 끝나면 되는 흐름을 쪼개서 추적과 디버깅만 어려워질 때.','여러 후속 작업이 느슨하게 이어지는 흐름, 비동기 처리']},
+  {id:'06-microservices', name:'마이크로서비스', en:'MSA', cells:['기능별로 독립된 서비스와 DB로 나누고, 네트워크로 통신한다.','주문이 몰리면 주문 서비스만 늘리고, 서비스별로 따로 배포한다.','두세 명이 만드는 매장 한 곳짜리 앱을 여러 서비스로 쪼갤 때.','여러 팀이 함께 만드는 큰 시스템, 부분별 확장이 필요한 경우']},
+  {id:'07-cqrs', name:'CQRS', en:'Command / Query 분리', cells:['상태를 바꾸는 명령과 읽기만 하는 조회를 서로 다른 모델로 나눈다.','조회가 훨씬 많은 화면을 읽기 전용 모델로 빠르게 만들고 따로 확장한다.','읽기와 쓰기 모양이 똑같은 단순 CRUD에 모델과 저장소를 두 벌 만들 때.','읽기와 쓰기의 양이나 모양이 크게 다른 시스템']},
+  {id:'08-pipe-filter', name:'파이프 앤 필터', en:'Pipe & Filter', cells:['데이터가 작은 처리 단계(필터)를 차례로 통과하며 변형된다.','필터를 재사용하고, 순서를 바꾸거나 새 필터를 끼워 넣기 쉽다.','사용자와 여러 번 주고받는 대화형 흐름을 억지로 일렬로 세울 때.','데이터 변환·가공 흐름 (빌드, 로그 처리, 미디어 처리)']},
+ ]},
+ {id:'ml', name:'ML 시스템', sub:'MLOps, 학습, 최적화, 서빙에서 실제로 쓰이는 구조입니다. 기초 아키텍처의 어떤 패턴이 어디에 쓰였는지 함께 보세요.',
+  title:'ML 시스템 9종 한눈에 비교',
+  lead:'"적용된 패턴"의 배지를 누르면 그 패턴의 기초 시뮬레이터(커피 주문 앱)로 이동합니다. 같은 패턴이 ML 시스템에서는 어떤 모습이 되는지 비교해 보세요.',
+  head:['주제','핵심 구조','적용된 패턴','직접 바꿔 볼 것','이럴 땐 오버엔지니어링'],
+  how:[['1. 실행을 눌러 흐름 보기','데이터·모델·요청이 어느 구성 요소를 거치는지 따라가고, 아래 상태 패널에서 단계마다 무엇이 만들어지고 바뀌는지 확인하세요.'],
+       ['2. 토글로 구조를 바꿔 보기','도메인 전환, 배칭, 배포 전략처럼 파일마다 있는 고유 토글을 바꾸면 무엇이 달라지고 무엇이 그대로인지가 그 구조의 요점입니다.'],
+       ['3. 실패를 켜고 다시 보기','평가 탈락, 워커 사망, 큐 타임아웃 같은 실패가 어디에서 잡히고 어디까지 퍼지는지 비교해 보세요.']],
+  items:[
+  {id:'ml-01-mlops-pipeline', name:'MLOps 파이프라인', en:'Continuous Training', cells:['검증 → 피처 → 학습 → 평가 게이트 → 레지스트리 → 배포 → 모니터링. 단계마다 아티팩트를 넘기고, 드리프트 이벤트가 재학습을 다시 시작시킨다.',[['pipe','event'],'단계는 파이프, 루프를 닫는 것은 이벤트'],'드리프트 감지로 재학습 트리거 / 평가 게이트 탈락','모델 하나를 분기에 한 번 손으로 재학습해도 충분할 때.']},
+  {id:'ml-02-feature-store', name:'Feature Store', en:'offline / online store', cells:['피처 정의 하나에서 학습용 이력 저장소와 서빙용 최신 값 저장소가 함께 만들어진다. 쓰기 경로 1개, 읽기 경로 2개.',[['cqrs'],'읽기 모델이 둘(시점 정확 / 저지연)'],'Feature Store 없이 따로 계산 → 학습·서빙 값 불일치 / 오래된 피처','배치 예측만 하고 온라인 서빙이 없을 때.']},
+  {id:'ml-03-experiment-tracking', name:'실험 추적', en:'tracking · lineage', cells:['코드·데이터·파라미터·지표·모델이 run 하나로 묶인다. 메타데이터는 DB에, 큰 파일은 객체 저장소에 나눠 둔다.',[['layered'],'클라이언트 → 추적 서버 → 저장소, 기록은 덧붙이기만'],'데이터 버전 오류 → 영향받은 모델 역추적 / 학습 중 예외','혼자 하는 일회성 분석일 때.']},
+  {id:'ml-04-training-framework', name:'학습 프레임워크', en:'Trainer · Callback', cells:['학습 루프의 뼈대는 Trainer가 갖고, 사용자는 Module·DataModule·Callback만 끼운다(제어의 역전).',[['hex'],'Template Method + 플러그인. 포트에 어댑터를 끼우는 것과 닮음'],'직접 쓴 루프 ↔ Trainer / 콜백 끼우기 / NaN loss','30줄짜리 실험 스크립트이거나 훅 순서를 벗어나는 학습 절차일 때.']},
+  {id:'ml-05-distributed-training', name:'분산 학습', en:'DDP · Parameter Server', cells:['워커들이 각자 gradient를 계산하고 동기화한다. 중앙 서버 없이 서로 평균하는 방식과 서버에 올리고 받는 방식.',[['msa','event'],'독립 프로세스·부분 실패는 MSA, 비동기 갱신은 이벤트'],'all-reduce ↔ 파라미터 서버 / 워커 사망','GPU 한 장으로 한 시간이면 끝나는 학습일 때.']},
+  {id:'ml-06-metaheuristic', name:'Metaheuristic', en:'표현 · 연산자 · 평가 분리', cells:['탐색 루프는 해가 무엇인지 모르고 포트 3개(Representation, Operators, Evaluator)만 안다. 도메인과 알고리즘이 서로 독립적으로 바뀐다.',[['hex'],'포트 3개 + Strategy'],'도메인(TSP / 배낭 / 연속 함수) × 알고리즘(GA / SA / PSO) / 제약 위반 해','문제도 알고리즘도 하나로 고정돼 있을 때.']},
+  {id:'ml-07-model-serving', name:'모델 서빙', en:'inference server', cells:['요청 단위의 프런트엔드와 배치 단위의 모델 실행 사이에 큐와 dynamic batcher가 있다.',[['pipe','layered'],'전처리 → 추론 → 후처리는 파이프, 프런트엔드 → 스케줄러 → 백엔드는 층'],'dynamic batching 켜기·끄기 / 큐 과부하','하루 한 번 배치 예측이면 충분할 때.']},
+  {id:'ml-08-deploy-monitoring', name:'배포 · 모니터링', en:'shadow · canary', cells:['라우터가 전략에 따라 트래픽을 나누고, 모니터링이 두 버전을 비교해 승격이나 롤백 이벤트를 낸다.',[['event','msa'],'경보 이벤트에 컨트롤러가 반응, 구성 요소는 독립 서비스'],'Shadow / Canary / 전체 교체 / 지표 악화 → 롤백','사용자가 사내 몇 명뿐인 내부 모델일 때.']},
+  {id:'ml-09-llm-rag-serving', name:'LLM · RAG 서빙', en:'retrieve → generate', cells:['임베딩 → 검색 → 리랭크 → 프롬프트 조립 → LLM 스트리밍. 색인 경로와 질의 경로가 같은 임베딩 모델로 묶여 있다.',[['pipe','msa'],'질의 경로는 파이프, 각 모델은 독립 서비스'],'질의 경로 ↔ 색인 경로 / 시맨틱 캐시 적중 / 검색 점수 미달','문서가 몇 장뿐이라 프롬프트에 통째로 넣어도 될 때.']},
+ ]},
+ {id:'oss', name:'오픈소스 내부 구조', sub:'NumPy, pandas, PyTorch 같은 라이브러리의 내부를, 그 라이브러리의 설계 철학이 구조에 어떻게 드러나는지 중심으로 봅니다.',
+  title:'오픈소스 내부 구조 15종 한눈에 비교',
+  lead:'라이브러리마다 설계 철학이 다르고, 그 철학이 내부 구조와 사용법을 정합니다. "대비"의 배지를 누르면 철학이 다른 라이브러리의 시뮬레이터로 이동합니다.',
+  head:['라이브러리','설계 철학','구조에서 드러나는 곳','대비','이 철학의 대가'],
+  how:[
+   ['시나리오를 바꿔 보세요','파일마다 시나리오가 4~7개 있습니다. 같은 다이어그램 위에서 다른 코드가 다른 경로로 지나갑니다.'],
+   ['"공식"과 "해석" 표시','설계 철학 카드의 원칙에는 공식 문서의 문구인지, 소스 구조에서 읽어 낸 해석인지가 표시돼 있습니다.'],
+   ['내부 상태 패널','단계마다 shape·strides, 블록 구성, grad_fn, 파라미터의 위치처럼 평소에 보이지 않는 내부 값이 바뀌는 것을 보여 줍니다.'],
+  ],
+  items:[
+  {id:'oss-01-numpy', name:'NumPy', en:'strided buffer · ufunc', cells:['값은 버퍼 하나에, 읽는 방법은 작은 헤더(shape·strides·dtype)에 둔다. 반복은 C에, 구현은 프로토콜 너머에 맡긴다.','reshape·슬라이스·전치는 헤더만 새로 만들고 버퍼는 그대로다. a + b 는 Python↔C 경계를 한 번만 넘는다.',[['oss-02-pandas','oss-08-jax'],'pandas는 라벨, JAX는 불변'],'view 별칭과 숨은 복사가 호출문만으로는 안 보인다. 같은 reshape가 view일 수도 copy일 수도 있다.']},
+  {id:'oss-02-pandas', name:'pandas', en:'labels · blocks · CoW', cells:['라벨이 붙은 표를 실무 데이터에 맞게 유연하게 다루되, 가능한 곳에서는 불변(Copy-on-Write).','모든 요청이 Index에서 라벨 → 위치로 바뀐 뒤 dtype별 Block으로 내려가고, 쓰기 직전에 공유 여부를 확인한다.',[['oss-03-polars'],'즉시 실행 ↔ 쿼리 계획'],'즉시 실행이라 쿼리 최적화가 없고, apply는 그룹 수만큼 Python을 호출하며, 결측 때문에 int가 float로 바뀐다.']},
+  {id:'oss-03-polars', name:'Polars', en:'lazy query engine', cells:['쿼리를 계획으로 먼저 받아 스키마를 확정하고 최적화한 뒤 모든 코어로 실행한다.','Python 쪽(Expr, LazyFrame)은 계획만 만드는 껍질이고, Rust에서 스키마 검사 → 옵티마이저 → 실행 엔진 순으로 돈다.',[['oss-02-pandas'],'쿼리 계획 ↔ 즉시 실행'],'collect() 전에는 중간 결과가 없어 탐색이 불편하고, pandas·NumPy로 넘길 때 기본적으로 복사한다.']},
+  {id:'oss-04-pytorch-autograd', name:'PyTorch autograd', en:'dispatcher · dynamic graph', cells:['쓰기 쉬움이 먼저(Usability over Performance), 자동보다 명시(Simple over Easy), Python에 깊이 통합(Python First).','그래프는 실행하면서 텐서의 grad_fn에 기록되고, 기능은 dispatcher 키의 층으로 쌓인다. 디바이스가 섞이면 옮겨 주지 않고 그 줄에서 에러.',[['oss-08-jax'],'기록된 그래프 ↔ 함수 변환 grad(f)'],'모든 연산이 바인딩 → dispatcher → Autograd 커널을 거친다. 디바이스 이동, .grad 초기화, in-place 주의는 사용자 몫.']},
+  {id:'oss-05-pytorch-functional-vs-module', name:'PyTorch 함수 vs 클래스', en:'F.* ↔ nn.Module', cells:['계산은 상태를 인자로 받는 함수에 두고, 클래스는 그 상태를 들고 있다가 넘겨 주는 껍질로 둔다(소스 구조에서 읽은 해석).','nn.Linear.forward가 F.linear(x, self.weight, self.bias) 한 줄이고, SGD.step()이 모듈 수준 함수 sgd(params, …)를 부른다.',[['oss-08-jax','oss-06-pytorch-nn-module'],'JAX는 함수만, nn.Module은 객체 쪽 상세'],'함수가 순수하지 않아 train 모드 BatchNorm에 vmap이 실패하고, 상태가 Module·Optimizer·사용자 dict에 흩어진다.']},
+  {id:'oss-06-pytorch-nn-module', name:'PyTorch nn.Module', en:'module tree', cells:['모델은 Parameter·buffer·자식 Module을 담는 dict 3개짜리 파이썬 객체의 트리이고, 프레임워크는 그 트리를 걷기만 한다.','self.x = … 가 __setattr__로 곧 등록이 되고, to()·train()·parameters()·state_dict()가 모두 같은 재귀 하나다.',[['oss-11-keras','oss-08-jax'],'Keras는 fit()까지 제공, JAX는 pytree'],'list 속 레이어나 평범한 텐서가 조용히 트리에서 빠지고, 체크포인트 키가 속성 이름에 묶인다.']},
+  {id:'oss-07-pytorch-dataloader', name:'PyTorch DataLoader', en:'Dataset · Sampler · collate', cells:['Dataset·Sampler·collate_fn은 파이썬 규약의 작은 부품이고 DataLoader는 조립자다. 성능(워커·pin_memory)은 인자 하나로 뒤에서 켠다.','같은 fetcher가 num_workers=0이면 메인에서, 아니면 워커 프로세스에서 그대로 돈다. 경계를 건너는 것은 인덱스와 배치뿐.',[['oss-14-ray'],'전용 워커·큐 ↔ 범용 프리미티브'],'프로세스 경계가 사용자에게 드러난다(pickle, 워커 수만큼 메모리). IterableDataset은 직접 나누지 않으면 에러 없이 데이터가 중복된다.']},
+  {id:'oss-08-jax', name:'JAX', en:'pure functions · transformations', cells:['순수 함수를 받아 새 함수를 돌려주는 변환(grad·jit·vmap)을 겹쳐 쓴다. 배열은 불변이고 상태는 인자와 반환값으로만 오간다.','변환이 f를 고치지 않고 Tracer를 넣어 한 번 실행한 기록(jaxpr)만 XLA로 넘긴다. 그래서 jit(vmap(grad(f)))가 프로그램 하나가 된다.',[['oss-05-pytorch-functional-vs-module','oss-04-pytorch-autograd'],'PyTorch는 객체가 상태를 든다'],'순수성은 사용자가 지켜야 하고 어기면 조용히 틀린다. 값 의존 분기는 lax.cond로 다시 써야 하고 shape이 바뀌면 재컴파일한다.']},
+  {id:'oss-09-scikit-learn', name:'scikit-learn', en:'estimator API', cells:['알고리즘만 클래스로 만들고, 모든 객체가 "생성자는 저장만, fit이 학습, 결과는 _ 접미 속성"이라는 한 규약을 따른다.','clone이 get_params로 생성자만 다시 불러 미학습 사본을 만들기 때문에 Pipeline·GridSearchCV가 상대 클래스를 모른 채 조립·복제한다.',[['oss-10-xgboost','oss-13-optuna','oss-04-pytorch-autograd'],'PyTorch는 루프를 사용자가 쓴다'],'검증이 fit 시점까지 늦어지고, Pipeline 밖 전처리 누수를 막지 못하며, 학습 루프에 끼어들 수 없다.']},
+  {id:'oss-10-xgboost', name:'XGBoost', en:'DMatrix · C++ core', cells:['Gradient boosted tree 하나를 위해 데이터 구조·C++ 코어·장치별 구현을 수직으로 쌓고, Python과 scikit-learn 호환은 얇은 층으로만 둔다.','Python은 DMatrix·Booster 핸들만 들고 한 라운드가 C 호출 1번으로 끝난다. tree_method·device가 updater와 전용 데이터 표현을 정한다.',[['oss-09-scikit-learn'],'알고리즘 하나를 깊게 ↔ 인터페이스를 넓게'],'데이터가 반드시 DMatrix로 변환돼야 하고 표현이 알고리즘에 묶인다. 코어 오류는 C 경계에서 문자열 하나로 줄어든다.']},
+  {id:'oss-11-keras', name:'Keras', en:'progressive disclosure', cells:['쉬운 길(fit())에서 시작해 필요한 만큼만 내려가고, 계산은 고른 백엔드에 맡긴다.','Model이 백엔드별 Trainer를 상속하고 레이어는 keras.ops까지만 안다. fit → train_step → 직접 루프로 갈 때 책임이 한 칸씩 사용자로 넘어간다.',[['oss-06-pytorch-nn-module','oss-09-scikit-learn'],'PyTorch는 루프부터, scikit-learn은 fit만'],'train_step부터는 백엔드마다 시그니처가 달라 중립이 깨지고, trainer를 백엔드마다 따로 유지한다.']},
+  {id:'oss-12-hf-transformers', name:'HF Transformers', en:'one model, one file', cells:['모델 코드는 모델마다 자립한 파일 하나에 두고, 불러오기·저장·공유만 공통 메서드로 표준화한다.','from_pretrained 구현은 PreTrainedModel 한 곳에 있다. modular_*.py(상속)를 변환기가 다른 모델 import가 없는 modeling_*.py로 펼친다.',[['oss-09-scikit-learn'],'모델별 자립 파일 ↔ 공통 부품 재사용'],'같은 코드가 모델 수만큼 복제되어 변환기와 CI 검사를 따로 유지해야 하고, 생성 파일은 손으로 못 고친다.']},
+  {id:'oss-13-optuna', name:'Optuna', en:'define-by-run', cells:['탐색 공간을 미리 선언하지 않고 objective가 실행되며 부르는 suggest_*로 정의한다. storage만 바꿔 분산까지.','Study는 objective를 호출하기 전까지 파라미터 이름조차 모르고, Trial·Sampler·Pruner는 모든 기록을 Storage로만 읽고 쓴다.',[['oss-09-scikit-learn','ml-06-metaheuristic'],'GridSearchCV는 공간을 미리 선언'],'Sampler가 공간 전체를 미리 알 수 없어 과거 trial에서 역산한다. 실행 전에 공간을 검증할 수 없다.']},
+  {id:'oss-14-ray', name:'Ray', en:'task · actor · object', cells:['Python 함수는 Task, 클래스는 Actor, 값은 불변 Object. 세 가지 범용 프리미티브로 분산 프로그램을 짠다.','ObjectRef를 넘기면 값이 driver를 거치지 않는다. 상태가 어디 있느냐(없음 / actor 프로세스 / owner)가 복구 가능 여부를 정한다.',[['oss-07-pytorch-dataloader','oss-05-pytorch-functional-vs-module'],'전용 워커·큐 / 함수·클래스 축은 같은 유비'],'Task와 Actor의 장애 의미가 달라 사용자가 알아야 한다. actor 상태는 직접 checkpoint, owner가 죽으면 복구 불가.']},
+  {id:'oss-15-onnxruntime', name:'ONNX Runtime', en:'execution providers', cells:['그래프는 프레임워크·하드웨어 중립으로 두고, 하드웨어는 Execution Provider로 끼우며 CPU EP가 나머지를 받는다.','세션 생성 때 Level 1 최적화 → 우선순위 순 GetCapability() 분할 → Level 2·3 순으로 돌고, 무상태 커널을 여러 스레드가 공유한다.',[['oss-08-jax'],'세션 생성 때 최적화 ↔ 첫 호출 때 추적·컴파일'],'EP 경계마다 복사가 생기고, 배정이 조용히 정해지며(순서를 잘못 쓰면 GPU 노드 0개), 세션 생성이 무겁다.']},
+ ]},
+];
+</script>
+<script>
+const tabsEl = document.getElementById('tabs'), groupsEl = document.getElementById('groups');
+const frame = document.getElementById('frame'), compare = document.getElementById('compare'), openLink = document.getElementById('open');
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const groupOf = id => GROUPS.find(g => id === 'compare-' + g.id || g.items.some(a => a.id === id));
+let tabs = [], curGroup = null;
+
+GROUPS.forEach(g => {
+  const b = el('button', g.name, 'group'); b.dataset.g = g.id;
+  b.appendChild(el('span', g.items.length + '종', 'c'));
+  b.addEventListener('click', () => select(g.last || g.items[0].id));
+  groupsEl.appendChild(b);
+});
+
+function linkBtn(text, id) { const b = el('button', text, 'lnk'); b.type = 'button'; b.addEventListener('click', () => select(id, true)); return b; }
+
+function renderGroup(g) {
+  curGroup = g;
+  [...groupsEl.children].forEach(b => b.setAttribute('aria-pressed', b.dataset.g === g.id));
+  document.getElementById('sub').textContent = g.sub;
+  tabsEl.textContent = '';
+  g.items.forEach((a, i) => {
+    const b = el('button', null, 'tab'); b.dataset.id = a.id;
+    b.append(el('span', String(i + 1).padStart(2, '0'), 'n'), el('span', a.name));
+    tabsEl.appendChild(b);
+  });
+  const c = el('button', '한눈에 비교', 'tab cmp'); c.dataset.id = 'compare-' + g.id; tabsEl.appendChild(c);
+  tabs = [...tabsEl.querySelectorAll('.tab')];
+  tabs.forEach(t => { t.setAttribute('role', 'tab'); t.addEventListener('click', () => select(t.dataset.id)); });
+  // 비교 표
+  document.getElementById('cmp-title').textContent = g.title;
+  document.getElementById('cmp-lead').textContent = g.lead;
+  const head = document.getElementById('cmp-head'); head.textContent = '';
+  g.head.forEach(h => head.appendChild(el('th', h)));
+  const rows = document.getElementById('rows'); rows.textContent = '';
+  g.items.forEach(a => {
+    const tr = el('tr'), th = el('th'); th.scope = 'row';
+    th.append(linkBtn(a.name, a.id), el('small', a.en)); tr.appendChild(th);
+    a.cells.forEach(cell => {
+      const td = el('td');
+      if (Array.isArray(cell)) { // [링크 id 목록, 설명] — 다른 시뮬레이터로 가는 배지
+        cell[0].forEach(k => { const p = P[k] || [k, (allItems[k] || {}).name || k]; td.appendChild(linkBtn(p[1], p[0])); });
+        if (cell[1]) td.appendChild(el('span', cell[1], 'note'));
+      } else td.textContent = cell;
+      tr.appendChild(td);
+    });
+    rows.appendChild(tr);
+  });
+  const how = document.getElementById('how'); how.textContent = '';
+  g.how.forEach(h => { const d = el('div', null, 'card'); d.append(el('h3', h[0]), el('p', h[1])); how.appendChild(d); });
+}
+const allItems = {}; GROUPS.forEach(g => g.items.forEach(a => allItems[a.id] = a));
+
+function select(id, focus) {
+  if (id === 'compare') id = 'compare-basic';            // 예전 해시 호환
+  let g = groupOf(id);
+  if (!g) { g = GROUPS[0]; id = g.items[0].id; }
+  if (g !== curGroup) renderGroup(g);
+  g.last = id;
+  tabs.forEach(t => {
+    const on = t.dataset.id === id;
+    t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1;
+    if (on) { t.scrollIntoView({block: 'nearest', inline: 'nearest'}); if (focus) t.focus(); }
+  });
+  const isCmp = id.startsWith('compare-');
+  compare.hidden = !isCmp; frame.hidden = isCmp; openLink.hidden = isCmp;
+  if (isCmp) compare.scrollTop = 0;
+  else {
+    const src = id + '.html';
+    if (frame.getAttribute('src') !== src) frame.setAttribute('src', src);
+    openLink.href = src;
+  }
+  if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
+}
+tabsEl.addEventListener('keydown', e => {
+  const i = tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
+  let n = null;
+  if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
+  else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'Home') n = 0;
+  else if (e.key === 'End') n = tabs.length - 1;
+  if (n === null) return;
+  e.preventDefault(); select(tabs[n].dataset.id, true);
+});
+addEventListener('hashchange', () => select(location.hash.slice(1)));
+select(location.hash.slice(1) || GROUPS[0].items[0].id);
+</script>
+</body>
+</html>

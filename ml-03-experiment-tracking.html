@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>실험 추적과 데이터/모델 버전 관리 (lineage)</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden;word-break:keep-all;overflow-wrap:anywhere}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;color:var(--muted);font-size:12px}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.9em;background:var(--surface-2);padding:0 4px;border-radius:4px}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:2px 8px;line-height:1.5;font-weight:600}
+.tag{display:inline-block;font-size:11px;border:1px solid var(--border);border-radius:5px;padding:0 5px;color:var(--muted);line-height:1.5}
+
+#context{margin-bottom:14px;display:grid;gap:6px}
+#context .row{display:flex;gap:10px;align-items:baseline;font-size:14px}
+#context .row .badge{flex:none}
+
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:10px}
+.ctl-label{font-size:13px;color:var(--muted);margin-right:6px}
+.seg{display:inline-flex}
+.seg button{font:inherit;font-size:14px;padding:5px 12px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;position:relative}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#f8ebe4;color:var(--accent);font-weight:600;z-index:1}
+.seg button:disabled{opacity:.5;cursor:default}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{opacity:.5;cursor:default}
+.sc-box{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 14px;align-items:start;margin-bottom:14px}
+#scenario-code{min-width:0}
+#scenario-principle{display:flex;flex-direction:column;gap:5px;align-items:flex-start;max-width:300px}
+pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:12.5px;line-height:1.6;overflow-x:auto;white-space:pre;word-break:normal;overflow-wrap:normal}
+pre code{background:none;padding:0;font-size:inherit;color:inherit}
+pre .c{color:#9aa3b5}
+
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} .sc-box{grid-template-columns:minmax(0,1fr)} }
+
+#diagram{position:relative;padding:14px 22px 14px 30px}
+.dgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:30px;row-gap:44px;position:relative;z-index:1}
+.group{background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:6px 8px 8px;display:grid;grid-template-rows:auto;gap:22px;align-content:stretch}
+.group.two{grid-template-rows:auto 1fr 1fr}
+.group.one{grid-template-rows:auto 1fr}
+.group.boundary{border-style:dashed;border-color:#a9a292}
+.g-label{font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4;margin-bottom:-14px}
+.node{font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;cursor:pointer;min-height:74px;display:flex;flex-direction:column;justify-content:center;min-width:0;margin:0;transition:opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13px;line-height:1.3}
+.node .sb{font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:3px}
+.node.dim{opacity:.38}
+.node.selected{border:2px solid var(--accent);padding:9px 13px}
+.node.active{border-width:2px;padding:9px 13px}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ecf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+#wires{position:absolute;left:0;top:0;z-index:2;pointer-events:none;overflow:visible}
+.wire{fill:none;stroke:#a9a292;stroke-width:1.5}
+.wire.dim{opacity:.25}
+.wire.dim.bus{display:none}
+.wire.request{stroke:var(--request);stroke-width:2.5}
+.wire.response{stroke:var(--response);stroke-width:2.5}
+.wire.event{stroke:var(--event);stroke-width:2.5;stroke-dasharray:5 4}
+.wire.error{stroke:var(--error);stroke-width:2.5}
+#token{display:none;stroke:#fff;stroke-width:2}
+.legend{grid-column:3 / span 2;align-self:center;display:grid;grid-template-columns:1fr 1fr;gap:3px 12px;font-size:12px;color:var(--muted);line-height:1.4}
+.legend div{display:flex;align-items:center;gap:7px}
+.legend .note{grid-column:1 / -1;margin-top:4px}
+.sw{flex:none;width:22px;height:0;border-top:3px solid}
+
+#state .st-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:1000px){ #state .st-grid{grid-template-columns:minmax(0,1fr)} }
+.sub{font-size:12.5px;color:var(--muted);margin:0 0 6px;font-weight:600}
+table.kv{width:100%;border-collapse:collapse;font-size:12.5px}
+table.kv th,table.kv td{border-bottom:1px solid var(--border);padding:4px 6px;text-align:left;vertical-align:top}
+table.kv th{color:var(--muted);font-weight:500;white-space:nowrap}
+table.kv td{font-family:var(--mono);font-size:12px}
+table.kv thead th{font-weight:600}
+.chg{background:#fbf0cf}
+.bad{background:#fbecea;color:var(--error)}
+.empty{color:#b3ad9f}
+.st-FAILED{color:var(--error);font-weight:700}.st-FINISHED{color:var(--response);font-weight:700}.st-RUNNING{color:var(--request);font-weight:700}
+.lin{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-family:var(--mono);font-size:12px}
+.lin .col{display:grid;gap:4px}
+.chip{padding:3px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);white-space:nowrap}
+.chip.off{opacity:.35;border-style:dashed;background:none}
+.chip.bad{border-color:var(--error)}
+.chip.chg{background:#fbf0cf}
+.ar{color:var(--muted)}
+.stores{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.lin-box{margin-bottom:12px}
+.store{border:1px solid var(--border);border-radius:8px;padding:5px 8px;font-size:12px}
+.store b{display:block;font-size:12px;color:var(--muted);font-weight:600}
+.store div{font-family:var(--mono);font-size:11.5px;line-height:1.5}
+.st-note{font-size:12.5px;color:var(--muted);margin:10px 0 0}
+
+#log{max-height:230px;overflow-y:auto;font-size:13px}
+.log-line{display:grid;grid-template-columns:26px minmax(120px,190px) minmax(0,1fr);gap:8px;padding:3px 0;border-bottom:1px solid var(--surface-2)}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px}
+.log-line .rt{font-weight:600;font-size:12.5px}
+.log-line.request .rt{color:var(--request)}.log-line.response .rt{color:var(--response)}.log-line.event .rt{color:var(--event)}.log-line.error .rt{color:var(--error)}
+.log-line.sum{background:var(--surface-2);border-radius:6px;padding:6px 8px;grid-template-columns:minmax(0,1fr);font-weight:600;margin-top:4px}
+.log-line.sum.error{color:var(--error)}
+.log-empty{color:var(--muted)}
+
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind{font-size:12.5px;color:var(--muted);margin-bottom:8px}
+#detail h3{font-size:13px;font-weight:600;color:var(--muted);margin:12px 0 4px}
+#detail p{margin:0 0 6px;font-size:14px}
+#detail .know{font-size:13.5px;margin:3px 0}
+#detail .know b{color:var(--muted);font-weight:600}
+#detail ul{margin:6px 0;padding-left:18px;font-size:14px}
+
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h2{font-size:15px;margin:0 0 4px}
+.cards p{margin:0;font-size:14px}
+.wide{margin-top:16px;font-size:14px}
+.wide p{margin:0 0 6px}
+.wide ul{margin:0;padding-left:18px;font-size:13.5px}
+.wide a{color:var(--request)}
+@media (prefers-reduced-motion: reduce){ .node{transition:none} }
+</style>
+</head>
+<body>
+<h1>실험 추적과 데이터/모델 버전 관리 (lineage)</h1>
+<p class="lead">학습 한 번을 run 하나로 묶어 "어떤 코드 + 어떤 데이터 + 어떤 설정으로 어떤 모델을 만들었나"를 남기고, 나중에 그 연결을 앞뒤로 따라갈 수 있게 하는 구조.</p>
+<p class="ver">MLflow 3.19 문서, DVC 3 캐시 구조(<span style="font-family:var(--mono)">files/md5/</span>) 기준 · run id, 해시 앞자리, 파일 크기는 설명용 예시 값</p>
+
+<section id="context" class="panel" aria-label="적용된 패턴">
+  <div class="label">적용된 패턴</div>
+  <div class="row"><span class="badge">Layered</span><span>클라이언트 → 추적 서버 → 저장소. 학습 코드는 <code>mlflow.*</code> 만 부르고 DB나 S3가 어디 있는지 모른다. 저장소를 바꿔도 학습 코드는 그대로다.</span></div>
+  <div class="row"><span class="badge">추가만 하는 기록 (Event log 성격)</span><span>기초 8종에는 없는 패턴. metric은 덮어쓰지 않고 (step, timestamp)와 함께 한 줄씩 쌓이고, 데이터는 내용 해시가 곧 주소라서 "v7"이 가리키는 내용이 나중에 바뀌지 않는다.</span></div>
+  <div class="row"><span class="badge">저장소 분리</span><span>작고 검색해야 하는 것(메타데이터)은 DB에, 크고 통째로 읽는 것(모델 파일, 데이터)은 객체 스토리지에. 둘을 잇는 것은 URI와 해시뿐이다.</span></div>
+</section>
+
+<div class="controls">
+  <span><span class="ctl-label">시나리오</span><span id="scenario" class="seg">
+    <button data-scenario="run" aria-pressed="true">학습 1회 기록</button><button data-scenario="impact" aria-pressed="false">데이터 버전 변경 → 영향 추적</button>
+  </span></span>
+  <span><span class="ctl-label">아티팩트 업로드</span><span class="seg" id="tg-access">
+    <button data-toggle="artifact-access" data-value="proxied" aria-pressed="true">서버 경유</button><button data-toggle="artifact-access" data-value="direct" aria-pressed="false">저장소로 직접</button>
+  </span></span>
+</div>
+<div class="sc-box">
+  <div id="scenario-code"></div>
+  <div id="scenario-principle"></div>
+</div>
+<div class="controls">
+  <button id="btn-order" class="btn primary">train.py 실행</button>
+  <button id="btn-step" class="btn">다음 단계</button>
+  <button id="btn-reset" class="btn">리셋</button>
+  <span><span class="ctl-label">속도</span><span id="speed" class="seg">
+    <button data-speed="slow" aria-pressed="false">느리게</button><button data-speed="normal" aria-pressed="true">보통</button><button data-speed="fast" aria-pressed="false">빠르게</button>
+  </span></span>
+  <label class="check" id="lbl-fail"><input type="checkbox" id="chk-fail"> 학습 중 예외 발생 (run이 FAILED로 남음)</label>
+</div>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" class="panel" aria-label="구조 다이어그램">
+      <div class="dgrid">
+        <div class="group two" style="grid-column:1;grid-row:1">
+          <div class="g-label">Git 저장소</div>
+          <button class="node" data-node="dvcfile"><span class="nm">.dvc 파일</span><span class="sb">데이터의 해시 포인터</span></button>
+          <button class="node" data-node="git"><span class="nm">Git commit</span><span class="sb">코드 버전</span></button>
+        </div>
+        <div class="group two boundary" style="grid-column:2;grid-row:1">
+          <div class="g-label">학습 프로세스</div>
+          <button class="node" data-node="script"><span class="nm">train.py</span><span class="sb">학습 스크립트</span></button>
+          <button class="node" data-node="client"><span class="nm">MLflow 클라이언트</span><span class="sb">mlflow.* API, run 열고 닫기</span></button>
+        </div>
+        <div class="group two boundary" style="grid-column:3;grid-row:1">
+          <div class="g-label">추적 서버</div>
+          <button class="node" data-node="registry"><span class="nm">Model Registry</span><span class="sb">이름 + 버전 + alias</span></button>
+          <button class="node" data-node="server"><span class="nm">Tracking Server</span><span class="sb">REST API, 저장소로 분배</span></button>
+        </div>
+        <div class="group two" style="grid-column:4;grid-row:1">
+          <div class="g-label">저장소 (분리)</div>
+          <button class="node" data-node="backend"><span class="nm">Backend store</span><span class="sb">메타데이터 (DB)</span></button>
+          <button class="node" data-node="artifact"><span class="nm">Artifact store</span><span class="sb">큰 파일 (S3 등)</span></button>
+        </div>
+        <div class="group one" style="grid-column:1;grid-row:2">
+          <div class="g-label">객체 스토리지</div>
+          <button class="node" data-node="dvcremote"><span class="nm">DVC remote</span><span class="sb">실제 데이터, 해시가 경로</span></button>
+        </div>
+        <div class="group one boundary" style="grid-column:2;grid-row:2">
+          <div class="g-label" style="text-align:center">조회하는 쪽</div>
+          <button class="node" data-node="ui"><span class="nm">조회 스크립트 / UI</span><span class="sb">run 검색, 계보 역추적</span></button>
+        </div>
+        <div class="legend" style="grid-row:2">
+          <div><span class="sw" style="border-color:var(--request)"></span>요청</div>
+          <div><span class="sw" style="border-color:var(--response)"></span>응답</div>
+          <div><span class="sw" style="border-color:var(--event);border-top-style:dashed"></span>같은 경로 반복</div>
+          <div><span class="sw" style="border-color:var(--error)"></span>실패</div>
+          <div class="note">점선 테두리 = 프로세스 경계. 흐린 박스는 이 시나리오에서 쓰이지 않는다.</div>
+        </div>
+      </div>
+      <svg id="wires" aria-hidden="true">
+        <defs>
+          <marker id="m-request" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563a8"/></marker>
+          <marker id="m-response" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d4f"/></marker>
+          <marker id="m-event" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a4fb0"/></marker>
+          <marker id="m-error" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+        </defs>
+        <g id="wire-g"></g>
+        <circle id="token" r="7"></circle>
+      </svg>
+    </section>
+
+    <section id="state" class="panel" aria-label="내부 상태"></section>
+
+    <section class="panel" aria-label="단계별 로그">
+      <div class="label">단계별 로그</div>
+      <div id="log"><div class="log-empty">실행 버튼을 누르면 단계가 여기에 쌓입니다.</div></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-live="polite"></aside>
+</div>
+
+<div class="cards">
+  <section class="panel"><div class="label">장점</div>
+    <h2>석 달 뒤에도 "이 모델, 뭘로 만들었지?"에 답할 수 있다</h2>
+    <p>모델 버전 → run → (commit, 데이터 해시, params) 로 이어지는 연결이 기록으로 남아서, 같은 코드와 같은 데이터를 다시 꺼내 재현할 수 있다. 반대 방향으로도 따라갈 수 있어서 데이터에 문제가 생겼을 때 영향받은 모델만 골라낼 수 있다.</p></section>
+  <section class="panel"><div class="label">이럴 땐 오버엔지니어링</div>
+    <h2>혼자 하는 일회성 분석</h2>
+    <p>노트북에서 한 번 돌리고 끝낼 분석에 추적 서버 + DB + 객체 스토리지를 세우면 운영할 것만 늘어난다. 이럴 땐 서버 없이 로컬 저장만 쓰거나, 결과 표 한 장과 commit 해시를 적어 두는 것으로 충분하다. 여러 사람이 같은 실험을 비교하거나 모델이 실제로 배포되기 시작하면 그때 서버를 세운다.</p></section>
+</div>
+
+<section class="panel wide"><div class="label">실제 도구</div>
+  <p><b>MLflow</b> — Tracking: <code>experiment</code>(run 묶음), <code>run</code>, <code>backend store</code>, <code>artifact store</code>, tracking server. Model Registry: <code>registered model</code>(이름), <code>model version</code>(번호), <code>alias</code>(예: champion). stage(Staging/Production)는 deprecated 이고 alias를 쓴다. MLflow 3 에서 모델은 run 의 아티팩트가 아니라 별도 엔티티 <code>LoggedModel</code>(<code>model_id</code>)이고, 파일은 <code>…/&lt;experiment_id&gt;/models/&lt;model_id&gt;/artifacts/</code> 에 놓이며 run 과는 id 로 이어진다.</p>
+  <p><b>DVC</b> — <code>.dvc</code> 파일(Git이 추적하는 포인터), cache(<code>.dvc/cache</code>), remote(<code>dvc push</code> / <code>dvc pull</code> 대상). 이 화면의 ".dvc 파일"과 "DVC remote" 박스가 그것이다.</p>
+  <p><b>Weights &amp; Biases</b> 등 호스팅형 추적 도구도 같은 자리에 들어간다(이 페이지에서는 용어를 확인하지 않았다).</p>
+</section>
+
+<section class="panel wide"><div class="label">참고 출처</div>
+  <ul>
+    <li><a href="https://mlflow.org/docs/latest/ml/tracking/" target="_blank" rel="noopener">MLflow Tracking</a> — run, experiment, backend store, artifact store</li>
+    <li><a href="https://mlflow.org/docs/latest/self-hosting/architecture/tracking-server/" target="_blank" rel="noopener">MLflow Tracking Server</a> — <span style="font-family:var(--mono)">--backend-store-uri</span>, <span style="font-family:var(--mono)">--artifacts-destination</span>, <span style="font-family:var(--mono)">--no-serve-artifacts</span></li>
+    <li><a href="https://mlflow.org/docs/latest/ml/tracking/tracking-api/" target="_blank" rel="noopener">MLflow Tracking APIs</a> — system tag(<span style="font-family:var(--mono)">mlflow.source.git.commit</span>), search_runs 필터</li>
+    <li><a href="https://mlflow.org/docs/latest/ml/model-registry/workflow/" target="_blank" rel="noopener">MLflow Model Registry Workflows</a> — register_model, alias, stage deprecated</li>
+    <li><a href="https://mlflow.org/docs/latest/ml/mlflow-3/" target="_blank" rel="noopener">MLflow 3</a> — LoggedModel, 모델 아티팩트 위치(models/&lt;model_id&gt;/artifacts), runs:/ URI deprecated</li>
+    <li><a href="https://github.com/mlflow/mlflow/blob/master/mlflow/tracking/context/git_context.py" target="_blank" rel="noopener">mlflow/tracking/context/git_context.py</a> — 메인 스크립트 경로 기준 git 정보, 실패 시 cwd 폴백</li>
+    <li><a href="https://mlflow.org/docs/latest/ml/dataset/" target="_blank" rel="noopener">MLflow Dataset Tracking</a> — <span style="font-family:var(--mono)">mlflow.log_input</span></li>
+    <li><a href="https://github.com/mlflow/mlflow/blob/master/mlflow/tracking/fluent.py" target="_blank" rel="noopener">mlflow/tracking/fluent.py</a> — ActiveRun.__exit__ 의 FINISHED / FAILED 결정</li>
+    <li><a href="https://doc.dvc.org/start" target="_blank" rel="noopener">DVC Get Started</a> — dvc add, cache 경로, push / pull, 버전 전환</li>
+    <li><a href="https://doc.dvc.org/user-guide/project-structure/dvc-files" target="_blank" rel="noopener">DVC .dvc files</a> — outs, md5, path 필드</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const MD5='22a1a2931c8370d3aeedd7183606fd7f';
+
+const NAMES={dvcfile:'.dvc 파일',git:'Git commit',dvcremote:'DVC remote',script:'train.py',client:'MLflow 클라이언트',ui:'조회 스크립트 / UI',registry:'Model Registry',server:'Tracking Server',backend:'Backend store',artifact:'Artifact store'};
+
+/* ---------- 연결선 정의 ---------- */
+const EDGES=[
+  ['script','dvcfile'],['dvcfile','dvcremote','left'],['script','client'],['client','git'],
+  ['client','server'],['server','backend'],['server','artifact'],['server','registry'],
+  ['registry','backend'],['client','artifact','under'],['ui','git'],['ui','server']
+];
+const edgeId=(a,b)=>a+'~'+b;
+
+/* ---------- 시나리오 ---------- */
+const SC={
+  run:{
+    button:'train.py 실행',
+    code:
+`with mlflow.start_run(tags={"data_md5": data_md5}):        <span class="c"># run 하나에 전부 묶는다</span>
+    mlflow.log_params(params)
+    mlflow.log_metric("val_auc", auc, step=epoch)
+    mlflow.sklearn.log_model(model, name="model", registered_model_name="churn-clf")`,
+    principles:['Layered: 클라이언트 → 서버 → 저장소','메타데이터는 DB, 큰 파일은 객체 스토리지','run 하나 = 코드 + 데이터 + 설정 + 결과'],
+    dim:['ui']
+  },
+  impact:{
+    button:'영향 추적 실행',
+    code:
+`runs = mlflow.search_runs(experiment_names=["churn"],   <span class="c"># 빼면 활성 experiment 만 검색</span>
+                          filter_string="tags.data_md5 = '22a1a293…'")
+versions = client.search_model_versions("name='churn-clf'")
+affected = [v for v in versions if v.run_id in set(runs["run_id"])]   <span class="c"># 계보를 거꾸로</span>`,
+    principles:['계보를 거꾸로 따라가기: data → run → model','기록이 남아 있어야 질의할 수 있다'],
+    dim:['script','client','dvcfile','dvcremote','artifact']
+  }
+};
+
+function runSteps(fail,direct){
+  const s=[];
+  const add=(from,to,kind,text,state)=>s.push({from,to,kind,text,state});
+  add('script','dvcfile','request','<code>data/train.parquet.dvc</code> 를 읽어 데이터 버전(md5 <code>22a1a293…</code>)을 얻는다. Git에 들어 있는 것은 이 포인터뿐이다.',{'hl.git':1});
+  add('dvcfile','dvcremote','request','<code>dvc pull</code>: 포인터의 해시로 경로 <code>files/md5/22/a1a2931c…</code> 를 계산해 실제 파일을 요청한다.',{'hl.dvc':1});
+  add('dvcremote','dvcfile','response','2.1 GB 파일이 cache를 거쳐 workspace에 놓인다. 해시가 같으면 내용도 같다.');
+  add('dvcfile','script','response','학습 데이터 준비 완료. 스크립트는 <code>data_md5</code> 값을 손에 쥐고 있다.');
+  add('script','client','request','<code>mlflow.start_run(tags={"data_md5": …})</code> — run을 열어 달라고 한다.');
+  add('client','git','request','클라이언트가 실행 중인 메인 스크립트(<code>train.py</code>)가 속한 저장소의 git commit 해시를 읽는다(사용자가 시키지 않아도). 거기서 못 찾을 때만 현재 작업 디렉터리로 폴백한다.');
+  add('git','client','response','<code>c2f9e10</code> → system tag <code>mlflow.source.git.commit</code> 로 붙는다.');
+  add('client','server','request','run 생성 요청(REST). 클라이언트는 서버 주소(tracking URI)만 안다.');
+  add('server','backend','request','runs 테이블에 한 행 추가: status=RUNNING, tag 2개.',{
+    'run.run_id':'e41b7a…','run.status':'RUNNING','run.commit':'c2f9e10','run.data':'train.parquet · md5 22a1a293… (v7)',
+    'lin.data':1,'lin.code':1,'lin.run':1,
+    'store.backend+':['run e41b · RUNNING','tag mlflow.source.git.commit = c2f9e10','tag data_md5 = 22a1a293…']});
+  add('server','client','response','run_id <code>e41b7a…</code> 반환. 이후 모든 기록에 이 id가 붙는다.');
+  add('script','client','request','<code>mlflow.log_params({"lr": 0.05, "max_depth": 6})</code>');
+  add('client','server','request','param 기록 요청(run_id 포함).');
+  add('server','backend','request','params 행 2개 추가.',{'run.params':'lr=0.05, max_depth=6','store.backend+':['param lr = 0.05','param max_depth = 6']});
+  add('script','client','request','epoch 0 종료: <code>mlflow.log_metric("val_auc", 0.81, step=0)</code>');
+  add('client','server','request','metric 기록 요청.');
+  add('server','backend','request','metrics 행 추가 (key, value, step, timestamp).',{'run.metrics':'val_auc: 0.81 (1개)','store.backend+':['metric val_auc = 0.81 · step 0']});
+  add('client','server','event','epoch 1: val_auc=0.86 이 같은 경로로 간다. 앞의 값을 덮어쓰지 않고 한 줄 더 쌓인다.',{'run.metrics':'val_auc: 0.81 → 0.86 (2개)','store.backend+':['metric val_auc = 0.86 · step 1']});
+  if(fail){
+    add('script','client','error','epoch 2 도중 <code>RuntimeError</code>(메모리 부족). <code>with</code> 블록을 예외로 빠져나가며 <code>__exit__(exc_type=RuntimeError)</code> 가 불린다.');
+    add('client','server','error','<code>end_run("FAILED")</code> — 예외가 있었으므로 FINISHED 가 아니라 FAILED 로 닫는다.');
+    add('server','backend','error','runs 행의 status 를 FAILED 로 바꾼다. 그때까지 쌓인 기록은 그대로 남는다.',{'run.status':'FAILED','run.artifact':'(없음)','run.registry':'(없음)','lin.model':'none','store.backend+':['run e41b · status → FAILED']});
+    add('client','script','error','예외는 삼켜지지 않고 다시 스크립트로 전파되어 프로세스가 종료된다.');
+    return s;
+  }
+  add('client','server','event','epoch 2: val_auc=0.89 도 같은 경로로 쌓인다.',{'run.metrics':'val_auc: 0.81 → 0.86 → 0.89 (3개)','store.backend+':['metric val_auc = 0.89 · step 2']});
+  add('script','client','request','<code>mlflow.sklearn.log_model(model, name="model", registered_model_name="churn-clf")</code> — MLflow 3 에서 모델은 run 의 아티팩트가 아니라 자기 id(<code>model_id</code>)를 가진 별도 엔티티 LoggedModel 이다.');
+  if(direct){
+    add('client','artifact','request','클라이언트가 <code>s3://ml-artifacts/…/models/m-8f3c…/artifacts/</code> 로 모델 파일을 직접 올린다. run 폴더 아래가 아니라 model_id 폴더다. 학습 머신에 S3 자격증명이 있어야 한다.',{'run.artifact':'m-8f3c… · s3://ml-artifacts/…/models/m-8f3c…/artifacts/  (단순화)','store.artifact+':['…/models/m-8f3c…/artifacts/  (180 MB)']});
+    add('client','server','request','서버에는 "모델이 어디 있는지"만 알린다.');
+  }else{
+    add('client','server','request','모델 파일을 HTTP로 서버에 올린다. 클라이언트는 S3 자격증명이 없다.');
+    add('server','artifact','request','서버가 자기 자격증명으로 객체 스토리지의 <code>…/models/m-8f3c…/artifacts/</code> 에 저장한다. run 폴더 아래가 아니라 model_id 폴더다.',{'run.artifact':'m-8f3c… · mlflow-artifacts:/…/models/m-8f3c…/artifacts/  (단순화)','store.artifact+':['…/models/m-8f3c…/artifacts/  (180 MB)']});
+  }
+  add('server','backend','request','DB에는 파일이 아니라 LoggedModel 행만 기록한다: model_id, 위치(URI), 그리고 만든 run 을 가리키는 source_run_id. 모델과 run 은 경로가 아니라 이 id 로 이어진다.',{'store.backend+':['logged_model m-8f3c… → source_run e41b','model 위치 = '+(direct?'s3://ml-artifacts/…':'mlflow-artifacts:/…')+'/models/m-8f3c…']});
+  add('client','server','request','<code>registered_model_name</code> 이 있으므로 모델 버전 등록을 요청한다.');
+  add('server','registry','request','registered model <code>churn-clf</code> 에 새 버전을 만든다(이미 v1, v2 가 있음).');
+  add('registry','backend','request','model version 행 추가: version=3, model_id=m-8f3c…, source=<code>models:/m-8f3c…</code>, run_id=e41b(LoggedModel 의 source_run_id 에서 채운다).',{'run.registry':'churn-clf · version 3','lin.model':1,'store.backend+':['model_version churn-clf v3 → model m-8f3c…, run e41b']});
+  add('script','client','request','<code>with</code> 블록이 정상 종료 → <code>__exit__(None)</code> → <code>end_run("FINISHED")</code>');
+  add('client','server','request','run 종료 요청.');
+  add('server','backend','request','status 를 FINISHED 로 바꾸고 종료 시각을 기록한다.',{'run.status':'FINISHED','store.backend+':['run e41b · status → FINISHED']});
+  add('server','client','response','완료 응답.');
+  add('client','script','response','스크립트 종료. 학습 프로세스가 사라져도 기록은 서버 쪽에 남는다.');
+  return s;
+}
+function impactSteps(){
+  const s=[];
+  const add=(from,to,kind,text,state)=>s.push({from,to,kind,text,state});
+  add('ui','git','request','dataset v7 에 라벨 오류가 발견됐다. <code>git show data-v7:data/train.parquet.dvc</code> 로 v7 의 포인터를 꺼낸다.');
+  add('git','ui','response','v7 = md5 <code>22a1a293…</code>. "v7"이라는 이름이 아니라 이 해시가 추적의 열쇠다.',{'q.md5':1});
+  add('ui','server','request','<code>mlflow.search_runs(experiment_names=["churn"], filter_string="tags.data_md5 = \'22a1a293…\'")</code> — experiment 를 지정하지 않으면 활성 experiment 만 검색한다.');
+  add('server','backend','request','tags 테이블에서 조건에 맞는 run 을 찾는다. DB라서 이런 질의가 가능하다.');
+  add('backend','server','response','run 3건이 일치.');
+  add('server','ui','response','<code>7c9e</code>, <code>e41b</code>, <code>0b6d</code>(FAILED) — v7 로 학습한 run 들.',{'q.runs':1});
+  add('ui','server','request','<code>client.search_model_versions("name=\'churn-clf\'")</code> — 각 버전이 어느 run 에서 나왔는지 본다.');
+  add('server','registry','request','registered model <code>churn-clf</code> 의 버전 목록 조회.');
+  add('registry','backend','request','model version 행 조회 (version, model_id, run_id, source).');
+  add('registry','server','response','v1 ← a1f3, v2 ← 7c9e, v3 ← e41b. 버전의 run_id 는 등록할 때 LoggedModel 의 source_run_id 에서 채워진 값이다.');
+  add('server','ui','response','run_id 가 일치하는 버전은 v2, v3. 그중 v3 에 alias <code>champion</code> 이 걸려 있다 = 지금 서빙 중.',{'q.versions':1});
+  add('ui','server','request','<code>client.set_registered_model_alias("churn-clf", "champion", 1)</code> — 깨끗한 v1 로 되돌린다.');
+  add('server','registry','request','alias champion 의 대상을 v3 → v1 로 변경.');
+  add('registry','backend','event','alias 행만 바뀐다. 모델 파일은 건드리지 않고, v2, v3 기록도 지우지 않는다.',{'q.alias':1});
+  add('server','ui','response','완료. 서빙 쪽은 <code>models:/churn-clf@champion</code> 을 다시 읽으면 v1 을 받는다.');
+  return s;
+}
+
+/* ---------- 상세 패널 ---------- */
+function details(direct){ return {
+script:{kind:'학습 프로세스',role:'모델을 학습하는 사용자 코드. 추적에 관해서는 <code>with mlflow.start_run()</code> 블록을 열고 그 안에서 <code>log_*</code> 를 부르는 것이 전부다. 블록 하나가 run 하나이고, 그 안에서 기록한 것은 모두 같은 run_id 에 묶인다.',
+code:`import mlflow
+mlflow.set_tracking_uri("http://mlflow.internal:5000")
+mlflow.set_experiment("churn")
+with mlflow.start_run(tags={"data_md5": data_md5}):   <span class="c"># 이 블록 = run 하나</span>
+    mlflow.log_params({"lr": 0.05, "max_depth": 6})
+    for epoch in range(3):
+        mlflow.log_metric("val_auc", train_one_epoch(), step=epoch)
+    mlflow.sklearn.log_model(model, name="model",
+                             registered_model_name="churn-clf")`,
+know:'학습 로직, 어떤 값을 남길지, 서버 주소 하나',dont:'DB 종류, 버킷 이름, 기록이 어떤 테이블에 들어가는지'},
+client:{kind:'학습 프로세스 안의 라이브러리',role:'<code>mlflow.*</code> 호출을 추적 서버의 REST 요청으로 바꾼다. run 을 열 때 git commit 같은 system tag 를 자동으로 붙이고, <code>with</code> 블록을 빠져나올 때 예외 여부를 보고 run 을 FINISHED 또는 FAILED 로 닫는다. 프로세스가 강제 종료되어 <code>__exit__</code> 가 실행되지 못하면 닫는 요청을 보낼 주체가 없어 run 이 RUNNING 으로 남는다(소스 구조에서 읽어 낸 해석).',
+code:`<span class="c"># 단순화: mlflow/tracking/fluent.py 의 ActiveRun</span>
+class ActiveRun(Run):
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        <span class="c"># 예외로 빠져나오면 FAILED, 아니면 FINISHED</span>
+        status = RunStatus.FINISHED if exc_type is None else RunStatus.FAILED
+        end_run(RunStatus.to_string(status))
+        return exc_type is None`,
+know:'현재 활성 run, tracking URI, 실행 환경(git commit, 소스 파일 이름)',dont:'서버 뒤의 저장소 구성'},
+git:{kind:'Git 저장소',role:'코드의 버전. 실행한 메인 스크립트가 git 저장소 안에 있으면(거기서 못 찾으면 현재 작업 디렉터리를 본다) 클라이언트가 commit 해시를 <code>mlflow.source.git.commit</code> tag 로 남긴다. 그래서 run 에서 출발해 그때의 코드를 정확히 꺼낼 수 있다. 커밋하지 않은 수정이 있으면 해시만으로는 재현되지 않는다는 점은 그대로 남는다.',
+code:`<span class="c"># 단순화: 클라이언트가 run 시작 시 자동으로 붙이는 system tag</span>
+import subprocess
+commit = subprocess.check_output(
+    ["git", "rev-parse", "HEAD"], text=True,
+    cwd=main_script_dir).strip()          <span class="c"># 메인 스크립트 위치 기준, 실패하면 cwd</span>
+tags = {
+    "mlflow.source.git.commit": commit,   <span class="c"># 저장소를 찾았을 때만</span>
+    "mlflow.source.name": "train.py",
+}`,
+know:'코드와 .dvc 포인터의 모든 과거 버전',dont:'데이터 내용, 학습 결과'},
+dvcfile:{kind:'Git 저장소 안의 작은 파일',role:'<code>dvc add</code> 가 만드는 몇 줄짜리 YAML. 데이터 파일의 md5 해시와 경로만 담고, Git 은 데이터 대신 이 파일을 버전 관리한다. 데이터를 바꾸면 해시가 바뀌고, 그 변경이 Git diff 한 줄로 남는다. 특정 commit 을 checkout 한 뒤 <code>dvc checkout</code> 을 하면 그때의 데이터가 돌아온다.',
+code:`<span class="c"># data/train.parquet.dvc — Git이 추적하는 것은 이 몇 줄뿐</span>
+<span class="c"># outs:</span>
+<span class="c"># - md5: 22a1a2931c8370d3aeedd7183606fd7f</span>
+<span class="c">#   path: train.parquet</span>
+import yaml
+meta = yaml.safe_load(open("data/train.parquet.dvc"))
+data_md5 = meta["outs"][0]["md5"]      <span class="c"># 데이터 버전 = 내용의 해시</span>`,
+know:'데이터의 해시와 상대 경로',dont:'데이터 내용 자체, 누가 이 데이터로 학습했는지'},
+dvcremote:{kind:'객체 스토리지',role:'실제 데이터 파일이 있는 곳. 파일 이름이 아니라 내용의 해시로 경로가 정해진다(content-addressed). <code>dvc push</code> 가 로컬 cache 의 파일을 여기에 올리고 <code>dvc pull</code> 이 내려받는다. 로컬 cache 와 remote 가 같은 <code>files/md5/</code> 배치를 쓴다.',
+code:`<span class="c"># 단순화: DVC가 해시로 저장 경로를 정하는 방식</span>
+def cache_path(md5):
+    return f"files/md5/{md5[:2]}/{md5[2:]}"
+
+cache_path("22a1a2931c8370d3aeedd7183606fd7f")
+<span class="c"># → files/md5/22/a1a2931c8370d3aeedd7183606fd7f</span>
+<span class="c"># 내용이 같으면 해시가 같고, 해시가 같으면 경로가 같다</span>`,
+know:'해시 → 바이트',dont:'이 파일의 원래 이름, 몇 번째 버전인지 (그건 Git 쪽 .dvc 파일이 안다)'},
+server:{kind:'추적 서버',role:'클라이언트의 REST 요청을 받아 종류에 따라 두 저장소로 나눈다. 작고 구조화된 것(run, param, metric, tag)은 backend store 로, 파일은 artifact store 로 보낸다. '+(direct?'지금 설정(<code>--no-serve-artifacts</code>)에서는 파일 업로드에 관여하지 않고, 클라이언트가 받은 <code>s3://</code> 주소로 직접 올린다.':'지금 설정(<code>--artifacts-destination</code>)에서는 파일도 서버를 거치므로 저장소 자격증명을 서버만 가진다.'),
+code:direct?
+`<span class="c"># 서버 실행(셸): mlflow server \\</span>
+<span class="c">#   --backend-store-uri postgresql://…/mlflow \\</span>
+<span class="c">#   --no-serve-artifacts --default-artifact-root s3://ml-artifacts</span>
+<span class="c"># 단순화: 메타데이터만 받고, 파일은 클라이언트가 직접 올린다</span>
+def handle(req):
+    if req.kind in ("run", "param", "metric", "tag"):
+        backend_store.write(req)          <span class="c"># 작은 구조화 데이터 → DB</span>
+    else:
+        raise NotServed("artifact 는 s3:// 로 직접")`:
+`<span class="c"># 서버 실행(셸): mlflow server \\</span>
+<span class="c">#   --backend-store-uri postgresql://…/mlflow \\</span>
+<span class="c">#   --artifacts-destination s3://ml-artifacts</span>
+<span class="c"># 단순화: 서버가 요청을 두 저장소로 나누는 규칙</span>
+def handle(req):
+    if req.kind in ("run", "param", "metric", "tag"):
+        backend_store.write(req)          <span class="c"># 작은 구조화 데이터 → DB</span>
+    else:
+        artifact_store.put(req.path, req.stream)   <span class="c"># 큰 파일 → 객체 스토리지</span>`,
+know:'두 저장소의 주소'+(direct?'':'와 자격증명'),dont:'학습이 어떻게 진행되는지, 모델 파일의 내용'},
+registry:{kind:'추적 서버의 일부',role:'run 이 만든 모델에 사람이 부르는 이름과 번호를 붙인다. registered model(이름) 아래에 model version 이 1, 2, 3 으로 쌓이고, 각 버전은 등록한 LoggedModel 의 model_id 와, 그 모델을 만든 run_id 를 갖고 있다. alias(예: champion)는 특정 버전을 가리키는 옮길 수 있는 포인터라서, 서빙 쪽은 번호를 몰라도 된다. 레지스트리 데이터는 DB 형태의 backend store 에 저장된다.',
+code:`from mlflow import MlflowClient
+info = mlflow.sklearn.log_model(model, name="model")       <span class="c"># LoggedModel 생성</span>
+mv = mlflow.register_model(info.model_uri, "churn-clf")     <span class="c"># models:/m-8f3c… (runs:/ 형식은 deprecated)</span>
+print(mv.version, mv.run_id)       <span class="c"># 3, e41b7a… ← LoggedModel 의 source_run_id</span>
+client = MlflowClient()
+client.set_registered_model_alias("churn-clf", "champion", mv.version)
+<span class="c"># 서빙 쪽은 버전 번호 대신 alias 로 읽는다</span>
+model = mlflow.pyfunc.load_model("models:/churn-clf@champion")`,
+know:'이름 → 버전 → model_id · run_id, alias → 버전',dont:'그 run 의 metric 이 좋은지 나쁜지(승격 판단은 사람이나 파이프라인이 한다)'},
+backend:{kind:'저장소 · 메타데이터',role:'run 의 메타데이터(run id, 시작·종료 시각, status, params, metrics, tags)와 레지스트리 정보를 담는다. 값 하나하나는 작지만 "val_auc 가 0.85 넘는 run", "이 데이터 해시로 학습한 run" 같은 조건 검색을 해야 하므로 DB 가 맞다. 모델 파일은 여기 없고 LoggedModel 행(model_id, source_run_id, 위치 URI)만 있다.',
+code:`<span class="c"># 단순화: backend store(DB)에 쌓이는 행</span>
+runs    = [("e41b", "RUNNING", "c2f9e10")]       <span class="c"># run_id, status, commit tag</span>
+params  = [("e41b", "lr", "0.05")]
+metrics = [("e41b", "val_auc", 0.81, 0),         <span class="c"># (run, key, value, step)</span>
+           ("e41b", "val_auc", 0.86, 1)]         <span class="c"># 덮어쓰지 않고 한 줄씩 추가</span>
+<span class="c"># 그래서 조건으로 run 을 찾을 수 있다</span>
+df = mlflow.search_runs(experiment_names=["churn"],
+                        filter_string="tags.data_md5 = '22a1a293…'")`,
+know:'모든 run 의 작은 값들, 아티팩트의 위치',dont:'아티팩트의 내용'},
+artifact:{kind:'저장소 · 큰 파일',role:'모델 가중치, 이미지, 데이터 파일처럼 크고 통째로 읽고 쓰는 것을 담는다. 조건 검색이 필요 없고 용량 단가가 중요하므로 객체 스토리지가 맞다. DB 에 수백 MB 짜리 파일을 넣으면 백업, 복제, 질의가 모두 느려진다. '+(direct?'지금 설정에서는 클라이언트가 직접 올리므로 학습 머신마다 자격증명이 필요하다.':'지금 설정에서는 서버만 이 저장소에 접근한다.'),
+code:`with mlflow.start_run():
+    mlflow.log_artifact("reports/confusion.png")    <span class="c"># → …/&lt;run_id&gt;/artifacts/</span>
+    mlflow.sklearn.log_model(model, name="model")   <span class="c"># → …/models/&lt;model_id&gt;/artifacts/</span>
+<span class="c"># 나중에 다른 프로세스에서: 레지스트리 이름으로 꺼내기</span>
+model = mlflow.pyfunc.load_model("models:/churn-clf@champion")
+<span class="c"># artifact store 는 경로와 바이트만 안다</span>`,
+know:'경로 → 바이트',dont:'그 파일을 만든 run 의 params, metrics(그건 backend store 에)'},
+ui:{kind:'조회하는 쪽',role:'학습이 끝난 뒤 기록을 읽는 사람이나 스크립트. 추적 서버에 조건을 보내 run 을 찾고, 레지스트리에서 그 run 이 만든 모델 버전을 찾는다. 학습 프로세스는 이미 사라졌어도 기록만으로 "데이터 → run → 모델" 연결을 양방향으로 따라갈 수 있다.',
+code:`bad_md5 = "22a1a2931c8370d3aeedd7183606fd7f"      <span class="c"># dataset v7</span>
+runs = mlflow.search_runs(
+    experiment_names=["churn"],
+    filter_string=f"tags.data_md5 = '{bad_md5}'")
+bad_runs = set(runs["run_id"])
+<span class="c"># 레지스트리에서 그 run 이 만든 모델 버전 찾기</span>
+versions = client.search_model_versions("name='churn-clf'")
+affected = [v for v in versions if v.run_id in bad_runs]`,
+know:'찾고 싶은 조건(데이터 해시), 서버 주소',dont:'당시 학습 머신의 상태(기록에 없는 것은 알 수 없다)'}
+};}
+
+/* ---------- 상태 ---------- */
+let scenario='run', access='proxied', speed='normal';
+let steps=[], idx=0, playing=false, timer=null, selected=null, raf=0;
+const SPEED={slow:1400,normal:800,fast:400};
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const diagram=$('#diagram'), svg=$('#wires'), wireG=$('#wire-g'), token=$('#token');
+const btnOrder=$('#btn-order'), btnStep=$('#btn-step'), chkFail=$('#chk-fail'), logEl=$('#log');
+const paths={};
+
+function buildSteps(){
+  steps = scenario==='run' ? runSteps(chkFail.checked, access==='direct') : impactSteps();
+}
+
+/* ---------- 연결선 그리기 ---------- */
+function rect(id){
+  const d=diagram.getBoundingClientRect(), r=$('.node[data-node="'+id+'"]').getBoundingClientRect();
+  return {l:r.left-d.left,t:r.top-d.top,r:r.right-d.left,b:r.bottom-d.top,cx:(r.left+r.right)/2-d.left,cy:(r.top+r.bottom)/2-d.top,w:r.width,h:r.height};
+}
+function clip(a,b){ // a 중심에서 b 중심 방향으로 a 테두리와 만나는 점
+  const dx=b.cx-a.cx, dy=b.cy-a.cy;
+  const tx=dx?(a.w/2)/Math.abs(dx):Infinity, ty=dy?(a.h/2)/Math.abs(dy):Infinity, t=Math.min(tx,ty);
+  return [a.cx+dx*t, a.cy+dy*t];
+}
+function drawWires(){
+  const d=diagram.getBoundingClientRect();
+  svg.setAttribute('width',d.width); svg.setAttribute('height',d.height);
+  wireG.innerHTML='';
+  const used=usedEdges();
+  for(const [a,b,route] of EDGES){
+    const A=rect(a), B=rect(b); let dstr;
+    if(route==='left'){ const x=Math.min(A.l,B.l)-19; dstr=`M${A.l},${A.cy} L${x},${A.cy} L${x},${B.cy} L${B.l},${B.cy}`; }
+    else if(route==='under'){ const y=Math.max(A.b,B.b)+24; dstr=`M${A.cx},${A.b} L${A.cx},${y} L${B.cx},${y} L${B.cx},${B.b}`; }
+    else { const p=clip(A,B), q=clip(B,A); dstr=`M${p[0]},${p[1]} L${q[0]},${q[1]}`; }
+    const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d',dstr); p.setAttribute('class','wire'+(used.has(edgeId(a,b))?'':' dim')+(route==='under'?' bus':''));
+    wireG.appendChild(p); paths[edgeId(a,b)]=p;
+  }
+  if(idx>0) markEdge(steps[idx-1],false);
+}
+function usedEdges(){
+  const u=new Set();
+  for(const s of steps){ u.add(edgeId(s.from,s.to)); u.add(edgeId(s.to,s.from)); }
+  return u;
+}
+function findPath(from,to){
+  if(paths[edgeId(from,to)]) return {p:paths[edgeId(from,to)],fwd:true};
+  if(paths[edgeId(to,from)]) return {p:paths[edgeId(to,from)],fwd:false};
+  return null;
+}
+function clearEdges(){
+  for(const k in paths){ const p=paths[k]; p.classList.remove('request','response','event','error'); p.removeAttribute('marker-end'); p.removeAttribute('marker-start'); }
+}
+function markEdge(step,animate){
+  clearEdges();
+  const f=findPath(step.from,step.to); if(!f) return;
+  f.p.classList.add(step.kind);
+  f.p.setAttribute(f.fwd?'marker-end':'marker-start','url(#m-'+step.kind+')');
+  cancelAnimationFrame(raf);
+  if(!animate||reduce){ token.style.display='none'; return; }
+  const len=f.p.getTotalLength(), dur=Math.min(SPEED[speed]*0.7,600), t0=performance.now();
+  token.setAttribute('fill',getComputedStyle(document.documentElement).getPropertyValue('--'+step.kind).trim());
+  token.style.display='block';
+  const tick=now=>{
+    const k=Math.min(1,(now-t0)/dur), e=k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;
+    const pt=f.p.getPointAtLength(f.fwd?len*e:len*(1-e));
+    token.setAttribute('cx',pt.x); token.setAttribute('cy',pt.y);
+    if(k<1) raf=requestAnimationFrame(tick);
+  };
+  tick(t0);
+}
+
+/* ---------- 내부 상태 패널 ---------- */
+function computeState(){
+  const st={}, hl=new Set();
+  if(scenario==='run'){
+    st['store.git']=['train.py @ c2f9e10','data/train.parquet.dvc (약 100 B)'];
+    st['store.dvc']=['files/md5/22/a1a2931c… (2.1 GB)'];
+    st['store.backend']=[]; st['store.artifact']=[];
+  }
+  for(let i=0;i<idx;i++){
+    const p=steps[i].state||{}; const last=i===idx-1;
+    for(const k in p){
+      if(k.endsWith('+')){ const key=k.slice(0,-1); st[key]=st[key].concat(p[k]); if(last) p[k].forEach(v=>hl.add(key+'|'+v)); }
+      else { st[k]=p[k]; if(last) hl.add(k); }
+    }
+  }
+  return {st,hl};
+}
+const FIELDS=[['run_id','run_id'],['status','status'],['commit','코드 (git commit)'],['data','데이터 버전'],['params','params'],['metrics','metrics'],['artifact','모델 (model_id · 위치)'],['registry','registry version']];
+function renderState(){
+  const {st,hl}=computeState(); const el=$('#state');
+  if(scenario==='run'){
+    const rows=FIELDS.map(([k,lab])=>{
+      const v=st['run.'+k]; let cls=hl.has('run.'+k)?'chg':'';
+      let cell=v==null?'<span class="empty">아직 없음</span>':esc(v);
+      if(k==='status'&&v) cell='<span class="st-'+v+'">'+v+'</span>';
+      if(v==='(없음)') cell='<span class="st-FAILED">없음 — 기록되지 못함</span>';
+      return `<tr><th>${lab}</th><td class="${cls}">${cell}</td></tr>`;
+    }).join('');
+    const chip=(k,txt)=>{ const v=st['lin.'+k]; return `<span class="chip ${v===1?'':(v==='none'?'bad off':'off')} ${hl.has('lin.'+k)?'chg':''}">${txt}</span>`; };
+    const store=(k,title)=>`<div class="store"><b>${title}</b>${(st['store.'+k]||[]).slice(-4).map(v=>`<div class="${hl.has('store.'+k+'|'+v)||hl.has('hl.'+k)?'chg':''}">${esc(v)}</div>`).join('')||'<div class="empty">비어 있음</div>'}${(st['store.'+k]||[]).length>4?`<div class="empty">… 외 ${(st['store.'+k]||[]).length-4}행</div>`:''}</div>`;
+    el.innerHTML=`<div class="label">내부 상태 — run 레코드가 채워지는 과정</div>
+    <div class="lin-box"><p class="sub">계보 그래프</p>
+      <div class="lin"><span class="col">${chip('data','data train.parquet@v7')}${chip('code','code @c2f9e10')}</span><span class="ar">→</span>${chip('run','run e41b')}<span class="ar">→</span>${chip('model',st['lin.model']==='none'?'model 없음 (끊김)':'model m-8f3c… · churn-clf@v3')}</div></div>
+    <div class="st-grid"><div><p class="sub">run 레코드 (experiment: churn)</p><table class="kv"><tbody>${rows}</tbody></table></div>
+    <div><p class="sub">무엇이 어디에 저장됐나</p>
+      <div class="stores">${store('git','Git (작은 텍스트)')}${store('dvc','DVC remote (큰 데이터)')}${store('backend','Backend store (최근 4행)')}${store('artifact','Artifact store (큰 파일)')}</div>
+    </div></div>`;
+  }else{
+    const RUNS=[['a1f3','FINISHED','v6 · 9c1e04b7…','4be2a71','v1'],['7c9e','FINISHED','v7 · 22a1a293…','8d03f5c','v2'],['e41b','FINISHED','v7 · 22a1a293…','c2f9e10','v3'],['0b6d','FAILED','v7 · 22a1a293…','c2f9e10','—'],['5d20','FINISHED','v8 · f07b62d1…','e7a11d4','—']];
+    const rows=RUNS.map(r=>{
+      const v7=r[2].startsWith('v7');
+      const dCls=v7&&st['q.md5']?(hl.has('q.md5')?'chg':'bad'):'';
+      const rCls=v7&&st['q.runs']?(hl.has('q.runs')?'chg':'bad'):'';
+      let mv=r[4], mCls='';
+      if(mv!=='—'){
+        const champ=st['q.alias']?'v1':'v3';
+        if(mv===champ) mv+=' @champion';
+        if(v7&&st['q.versions']) mCls=hl.has('q.versions')?'chg':'bad';
+        if(st['q.alias']&&hl.has('q.alias')&&(r[4]==='v1'||r[4]==='v3')) mCls='chg';
+      }
+      return `<tr><td class="${rCls}">${r[0]}</td><td><span class="st-${r[1]}">${r[1]}</span></td><td class="${dCls}">${r[2]}</td><td>${r[3]}</td><td class="${mCls}">${mv}</td></tr>`;
+    }).join('');
+    const c=(on,txt,h)=>`<span class="chip ${on?'bad':'off'} ${h?'chg':''}">${txt}</span>`;
+    el.innerHTML=`<div class="label">내부 상태 — 이미 쌓여 있는 기록에서 거꾸로 찾기</div>
+    <div class="lin-box"><p class="sub">계보 역추적 (오른쪽으로 갈수록 영향 범위)</p>
+      <div class="lin">${c(st['q.md5'],'data@v7 22a1a293…',hl.has('q.md5'))}<span class="ar">→</span><span class="col">${c(st['q.runs'],'run 7c9e',hl.has('q.runs'))}${c(st['q.runs'],'run e41b',hl.has('q.runs'))}${c(st['q.runs'],'run 0b6d (FAILED)',hl.has('q.runs'))}</span><span class="ar">→</span><span class="col">${c(st['q.versions'],'model v2',hl.has('q.versions'))}${c(st['q.versions'],'model v3'+(st['q.alias']?'':' @champion'),hl.has('q.versions'))}</span></div></div>
+    <p class="sub">backend store 의 run 들 (experiment: churn)</p>
+    <table class="kv"><thead><tr><th>run</th><th>status</th><th>tag data_md5</th><th>commit</th><th>churn-clf 버전</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="st-note">${st['q.alias']?'alias champion 은 이제 v1 을 가리킨다. v2, v3 의 기록과 파일은 그대로 남아 있어 나중에 원인을 다시 조사할 수 있다.':'run 에 데이터 해시가 남아 있지 않았다면 이 표의 셋째 열이 비어서, 어떤 모델이 오염됐는지 알 방법이 없다.'}</p>`;
+  }
+}
+
+/* ---------- 재생 ---------- */
+function setActive(step){
+  $$('.node.active').forEach(n=>{n.classList.remove('active');n.removeAttribute('data-kind');});
+  if(!step) return;
+  const n=$('.node[data-node="'+step.to+'"]'); n.classList.add('active'); n.dataset.kind=step.kind;
+}
+function addLog(html,cls){
+  const e=logEl.querySelector('.log-empty'); if(e) e.remove();
+  const d=document.createElement('div'); d.className='log-line '+cls; d.innerHTML=html; logEl.appendChild(d);
+  logEl.scrollTop=logEl.scrollHeight;
+}
+function summary(){
+  if(scenario==='impact') return ['결과: data@v7(22a1a293…) → run 3개(7c9e, e41b, 0b6d) → 모델 버전 2개(v2, v3). 서빙 중이던 v3 에서 alias champion 을 v1 로 옮겼다.','response'];
+  if(chkFail.checked) return ['결과: run e41b 가 FAILED 로 남았다. commit, 데이터 해시, params, metric 2개는 기록되어 있어 "어디까지 갔다가 죽었는지"를 볼 수 있다. 모델 아티팩트와 registry version 은 없다. 추적 없이 돌렸다면 이 시도는 흔적 없이 사라진다.','error'];
+  return ['결과: run e41b FINISHED. 메타데이터는 backend store 에, 모델 파일(180 MB)은 artifact store 의 models/m-8f3c…/ 아래에(run 폴더 아래가 아니다) 저장됐고, churn-clf version 3 이 model_id 와 run_id 로 이 run 에 이어진다. data@v7 + code@c2f9e10 → run e41b → model m-8f3c… (churn-clf@v3) 계보가 완성됐다.','response'];
+}
+function doStep(){
+  if(idx>=steps.length) return false;
+  const s=steps[idx]; idx++;
+  setActive(s); markEdge(s,true);
+  addLog(`<span class="no">${idx}</span><span class="rt">${NAMES[s.from]} → ${NAMES[s.to]}</span><span class="tx">${s.text}</span>`,s.kind);
+  renderState();
+  if(idx>=steps.length){ const [t,k]=summary(); addLog(esc(t),'sum '+k); }
+  return idx<steps.length;
+}
+function stopTimer(){ clearTimeout(timer); timer=null; }
+function finish(){ playing=false; stopTimer(); btnOrder.disabled=false; }
+function tick(){
+  const more=doStep();
+  if(!more){ finish(); return; }
+  timer=setTimeout(tick,SPEED[speed]);
+}
+function reset(){
+  stopTimer(); playing=false; btnOrder.disabled=false; idx=0;
+  cancelAnimationFrame(raf); token.style.display='none';
+  buildSteps(); setActive(null);
+  logEl.innerHTML='<div class="log-empty">실행 버튼을 누르면 단계가 여기에 쌓입니다.</div>';
+  applyScenarioUI(); drawWires(); renderState();
+}
+function play(){ reset(); playing=true; btnOrder.disabled=true; timer=setTimeout(tick,150); }
+
+/* ---------- UI 반영 ---------- */
+function applyScenarioUI(){
+  const sc=SC[scenario];
+  btnOrder.textContent=sc.button;
+  $('#scenario-code').innerHTML='<pre>'+sc.code+'</pre>';
+  $('#scenario-principle').innerHTML=sc.principles.map(p=>'<span class="badge">'+esc(p)+'</span>').join('');
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===scenario)));
+  $$('[data-toggle="artifact-access"]').forEach(b=>{b.setAttribute('aria-pressed',String(b.dataset.value===access)); b.disabled=scenario!=='run';});
+  chkFail.disabled=scenario!=='run'; if(chkFail.disabled) chkFail.checked=false;
+  $('#lbl-fail').classList.toggle('off',chkFail.disabled);
+  const dim=new Set(sc.dim);
+  $$('.node').forEach(n=>n.classList.toggle('dim',dim.has(n.dataset.node)));
+}
+function showDetail(id){
+  selected=id;
+  $$('.node').forEach(n=>n.classList.toggle('selected',n.dataset.node===id));
+  const el=$('#detail');
+  if(!id){
+    el.innerHTML=`<div class="label">상세</div><h2>박스를 클릭해 보세요</h2>
+    <p>각 구성 요소의 역할, 핵심 코드, 아는 것과 모르는 것이 여기에 나옵니다.</p>
+    <h3>핵심 규칙</h3>
+    <ul><li>학습 코드는 클라이언트만 부르고, 클라이언트는 서버만 안다. 저장소는 서버 뒤에 숨는다.</li>
+    <li>작은 값은 DB(backend store)에, 큰 파일은 객체 스토리지(artifact store, DVC remote)에. 둘은 URI와 해시로만 이어진다.</li>
+    <li>run 하나가 commit, 데이터 해시, params, metrics 를 한데 묶고, 모델(LoggedModel)은 model_id ↔ run_id 링크로 여기에 이어진다. 이 묶음이 계보의 마디다.</li></ul>`;
+    return;
+  }
+  const d=details(access==='direct')[id];
+  el.innerHTML=`<div class="label">상세</div><h2>${NAMES[id]}</h2><div class="kind">${d.kind}</div>
+  <h3>역할(책임)</h3><p>${d.role}</p>
+  <h3>핵심 코드</h3><pre><code>${d.code}</code></pre>
+  <p class="know" style="margin-top:10px"><b>아는 것</b> · ${d.know}</p>
+  <p class="know"><b>모르는 것</b> · ${d.dont}</p>`;
+}
+
+/* ---------- 이벤트 ---------- */
+btnOrder.addEventListener('click',play);
+btnStep.addEventListener('click',()=>{
+  if(playing){ playing=false; stopTimer(); btnOrder.disabled=false; }
+  doStep();
+});
+$('#btn-reset').addEventListener('click',reset);
+chkFail.addEventListener('change',reset);
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{
+  speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+}));
+$$('#scenario [data-scenario]').forEach(b=>b.addEventListener('click',()=>{
+  scenario=b.dataset.scenario; chkFail.checked=false; reset(); if(selected) showDetail(selected);
+}));
+$$('[data-toggle="artifact-access"]').forEach(b=>b.addEventListener('click',()=>{
+  access=b.dataset.value; reset(); if(selected) showDetail(selected);
+}));
+$$('.node').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+let rz=0; window.addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(drawWires,60); });
+window.addEventListener('load',drawWires);
+
+showDetail(null); reset();
+})();
+</script>
+</body>
+</html>

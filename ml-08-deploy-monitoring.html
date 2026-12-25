@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>모델 배포 전략과 모니터링 — Shadow / Canary / Blue-Green</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --wire:#b3ac9c;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+.wrap{max-width:1400px;margin:0 auto}
+h1{font-size:22px;font-weight:700;margin:0 0 2px;line-height:1.35}
+.lead{margin:0 0 4px;color:var(--muted)}
+.ver{margin:0 0 14px;color:var(--muted);font-size:12px}
+.sec-label{font-size:13px;letter-spacing:.04em;color:var(--muted);font-weight:600;margin:0 0 10px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 8px;font-weight:600;white-space:nowrap}
+a{color:var(--request)}
+
+/* 맥락 카드 */
+#context{margin-bottom:14px}
+#context .row{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px}
+#context .why{flex:1 1 420px;min-width:0}
+#context .key{margin:10px 0 0;background:var(--surface-2);border-radius:8px;padding:9px 12px;font-size:14px}
+#context .key b{color:var(--error)}
+
+/* 컨트롤 바 */
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:14px}
+.btns{display:flex;gap:8px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;padding:6px 14px;cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn.primary:hover:not(:disabled){background:#9c4824;border-color:#9c4824}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,.node:focus-visible,.seg button:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.field{display:inline-flex;align-items:center;gap:8px;font-size:13.5px}
+.field .lbl{color:var(--muted);font-size:13px}
+.seg{display:inline-flex}
+.seg button{font:inherit;font-size:13.5px;border:1px solid var(--border);background:var(--surface);color:var(--text);padding:5px 12px;cursor:pointer;margin-left:-1px;white-space:nowrap}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#f9ece5;color:var(--accent);font-weight:600;position:relative;z-index:1}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;cursor:pointer}
+.check input{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+.strategy-note{margin:-4px 0 14px;font-size:13.5px;color:var(--muted)}
+.strategy-note b{color:var(--text)}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+@media (max-width:819px){.main{grid-template-columns:minmax(0,1fr)}}
+
+/* 다이어그램 */
+.phases{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;background:var(--surface-2);border-radius:8px;padding:7px 10px;font-size:12.5px;margin-bottom:14px}
+.phases .ph{border:1px solid var(--border);background:var(--surface);border-radius:6px;padding:0 8px;color:var(--muted);white-space:nowrap}
+.phases .ph.reached{border-color:var(--response);color:var(--response)}
+.phases .ph.now{background:var(--response);border-color:var(--response);color:#fff;font-weight:600}
+.phases .ph.now.bad{background:var(--error);border-color:var(--error)}
+.phases .sep{color:var(--muted);font-size:11px}
+#stage{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 98px;gap:30px;align-items:stretch}
+#wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+#tokens{position:absolute;inset:0;pointer-events:none}
+.left{min-width:0}
+.gap{height:44px}
+.grid{display:grid;gap:10px 38px}
+.row1{grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:38px;align-items:end}
+.cols2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cols3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.group{background:var(--surface-2);border:1px dashed var(--border);border-radius:var(--radius);padding:6px 10px 10px;min-width:0}
+.group > .g-name{font-size:11.5px;color:var(--muted);font-weight:600;margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.group.label-right > .g-name{text-align:right}
+.group.label-bottom{padding:10px 10px 6px}
+.group.label-bottom > .g-name{margin:6px 0 0}
+.inner-gap{height:34px}
+
+.node{font:inherit;color:var(--text);display:block;width:100%;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 6px;cursor:pointer;text-align:center;line-height:1.35;min-width:0;position:relative}
+.node:hover{border-color:var(--muted)}
+.node .n-name{display:block;font-weight:700;font-size:13px}
+.node .n-sub{display:block;font-size:11px;color:var(--muted)}
+.node .n-did{display:block;margin-top:5px;padding-top:4px;border-top:1px dashed var(--border);font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node .n-did.on{color:var(--text);font-weight:600}
+.node .n-did.bad{color:var(--error);font-weight:600}
+.node.active{border-width:2px;padding:9px 5px}
+.node.active.k-request{border-color:var(--request);background:#eef3fa}
+.node.active.k-response{border-color:var(--response);background:#eef6f1}
+.node.active.k-event{border-color:var(--event);background:#f3eef9}
+.node.active.k-error{border-color:var(--error);background:#fbeeec}
+.node.selected{border:2px solid var(--accent);padding:9px 5px}
+.node.idle-skip{border-style:dashed;opacity:.5}
+.node.bus{height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:6px;border-style:solid;background:#faf8fc}
+.node.bus .topic{font-family:var(--mono);font-size:10.5px;border:1px solid var(--border);border-radius:6px;padding:1px 6px;color:var(--muted);background:var(--surface)}
+.node.bus .topic.on{background:var(--event);border-color:var(--event);color:#fff}
+.node.bus .topic.on.err{background:var(--error);border-color:var(--error)}
+.tbar{display:flex;height:8px;border-radius:4px;overflow:hidden;margin:6px 4px 0;background:var(--surface-2);border:1px solid var(--border)}
+.tbar i{display:block;height:100%;transition:width .3s}
+.tbar .b1{background:var(--request)}
+.tbar .b2{background:var(--accent)}
+@media (prefers-reduced-motion:reduce){.tbar i{transition:none}}
+
+.legend{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:12px}
+.legend i{display:inline-block;width:16px;height:0;border-top:3px solid;vertical-align:middle;margin-right:5px}
+.legend .l-request i{border-color:var(--request)}
+.legend .l-response i{border-color:var(--response)}
+.legend .l-event i{border-color:var(--event);border-top-style:dashed}
+.legend .l-error i{border-color:var(--error)}
+.legend .l-mirror i{border-color:var(--wire);border-top-style:dashed;border-top-width:2px}
+
+.token{position:absolute;left:0;top:0;transform:translate(-50%,-50%);font-family:var(--mono);font-size:11px;font-weight:600;color:#fff;border-radius:6px;padding:1px 7px;white-space:nowrap;line-height:1.5}
+.token.k-request{background:var(--request)}
+.token.k-response{background:var(--response)}
+.token.k-event{background:var(--event)}
+.token.k-error{background:var(--error)}
+
+/* 상세 패널 */
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.4}
+#detail .d-en{font-family:var(--mono);font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:12.5px;color:var(--muted);font-weight:600;margin:14px 0 4px;letter-spacing:.03em}
+#detail p{margin:0 0 8px}
+#detail .kn{margin:3px 0;font-size:14px}
+#detail .kn b{display:inline-block;min-width:74px}
+.hint{color:var(--muted)}
+.rules{background:var(--surface-2);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:14px}
+.rules b{color:var(--event)}
+pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:11px 13px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6;tab-size:2}
+pre code{font-family:inherit;white-space:pre}
+pre .c{color:#98a2b3}
+
+/* 상태 패널 */
+.below{margin-top:16px;display:grid;gap:16px}
+#state table{border-collapse:collapse;width:100%;font-size:13.5px;table-layout:fixed}
+#state th,#state td{border:1px solid var(--border);padding:5px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+#state th{background:var(--surface-2);font-weight:600;font-size:12.5px;color:var(--muted)}
+#state td.num{font-family:var(--mono);font-size:12.5px}
+#state td.chg{background:#fbf0e9;box-shadow:inset 0 0 0 2px var(--accent)}
+#state .verdict{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+#state .vbox{border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:13.5px}
+#state .vbox.chg{background:#fbf0e9;border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+#state .vbox .k{display:block;font-size:12px;color:var(--muted)}
+#state .vbox.bad .v{color:var(--error);font-weight:600}
+#state .vbox.good .v{color:var(--response);font-weight:600}
+#state .foot{font-size:12px;color:var(--muted);margin:8px 0 0}
+
+/* 로그 */
+#log{max-height:230px;overflow-y:auto;font-size:13.5px}
+.log-line{display:grid;grid-template-columns:26px 190px minmax(0,1fr);gap:8px;padding:3px 0;border-bottom:1px solid var(--surface-2)}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.log-line .path{font-family:var(--mono);font-size:12px;font-weight:600}
+.log-line.k-request .path{color:var(--request)}
+.log-line.k-response .path{color:var(--response)}
+.log-line.k-event .path{color:var(--event)}
+.log-line.k-error .path{color:var(--error)}
+.log-line.sum{background:var(--surface-2);border-radius:6px;padding:5px 6px;font-weight:600;border-bottom:0;margin-top:4px}
+.log-line.sum.bad .path{color:var(--error)}
+.log-line.sum.good .path{color:var(--response)}
+.log-empty{color:var(--muted);font-size:13.5px}
+@media (max-width:640px){.log-line{grid-template-columns:22px minmax(0,1fr)}.log-line .txt{grid-column:2}}
+
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+@media (max-width:819px){.cards{grid-template-columns:minmax(0,1fr)}}
+.cards h4{margin:0 0 4px;font-size:15px}
+.cards p{margin:0}
+.tools p{margin:0 0 6px}
+.tools p:last-child{margin:0}
+.refs ul{margin:0;padding-left:18px;font-size:13.5px}
+.refs li{overflow-wrap:anywhere}
+code.in{font-family:var(--mono);font-size:12.5px;background:var(--surface-2);border-radius:4px;padding:0 4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>모델 배포 전략과 모니터링 (Shadow · Canary · Blue-Green)</h1>
+    <p class="lead">새 모델 버전을 얼마나 많은 사용자에게, 어떤 순서로 노출할지 정하고, 지표가 나빠지면 경보 이벤트로 되돌리는 구조.</p>
+    <p class="ver">KServe 0.21 문서, Argo Rollouts stable 문서, Istio latest 문서, Evidently 현행 문서(새 Report API) 기준 · 예시 모델: 카페 수요 예측 demand-model v1 → v2 · 화면의 지표 숫자는 모두 설명용 예시</p>
+  </header>
+
+  <section id="context" class="panel" aria-label="적용된 패턴">
+    <p class="sec-label">적용된 패턴</p>
+    <div class="row">
+      <span class="badge">Event-Driven</span>
+      <span class="badge">MSA</span>
+      <span class="why">모니터링은 "지표가 나빠졌다"는 <b>경보 이벤트를 발행</b>할 뿐이고 롤백은 그것을 구독한 컨트롤러가 한다(Event-Driven). 라우터·서빙 인스턴스 v1/v2·모니터링이 <b>따로 배포되는 독립 서비스</b>라서 v2만 띄우고, v2만 내릴 수 있다(MSA).</span>
+    </div>
+    <p class="key">코드 배포와 다른 점: 모델은 <b>오류 없이 HTTP 200으로 응답하면서 예측만 나쁜</b> 실패가 있다. 오류율·지연으로는 안 보이므로 <b>예측 분포(드리프트)</b>를 따로 감시하고, 정답(ground truth)은 며칠 뒤에야 오므로 <b>지연 라벨</b>로 정확도를 나중에 확인한다.</p>
+  </section>
+
+  <div class="controls" aria-label="컨트롤">
+    <div class="btns">
+      <button id="btn-order" class="btn primary" type="button">v2 배포 시작</button>
+      <button id="btn-step" class="btn" type="button">다음 단계</button>
+      <button id="btn-reset" class="btn" type="button">리셋</button>
+    </div>
+    <div class="field"><span class="lbl">배포 전략</span>
+      <div class="seg" id="strategy" role="group" aria-label="배포 전략">
+        <button type="button" data-toggle="strategy" data-value="shadow" aria-pressed="false">Shadow</button>
+        <button type="button" data-toggle="strategy" data-value="canary" aria-pressed="true">Canary</button>
+        <button type="button" data-toggle="strategy" data-value="full" aria-pressed="false">전체 교체 (Blue-Green)</button>
+      </div>
+    </div>
+    <div class="field"><span class="lbl">속도</span>
+      <div class="seg" id="speed" role="group" aria-label="속도">
+        <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+        <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+        <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+      </div>
+    </div>
+    <label class="check"><input type="checkbox" id="chk-fail"> v2 예측 품질 악화 (오류는 없음)</label>
+  </div>
+  <p class="strategy-note" id="strategy-note"></p>
+
+  <div class="main">
+    <section class="panel" aria-label="다이어그램">
+      <p class="sec-label">구조와 흐름</p>
+      <div class="phases" id="phases"></div>
+      <div id="diagram">
+        <div id="stage">
+          <div class="left">
+            <div class="grid row1">
+              <div class="group"><div class="g-name">사용자</div>
+                <button class="node" data-node="client" type="button"><span class="n-name">주문 앱</span><span class="n-sub">예측을 요청하는 쪽</span></button>
+              </div>
+              <div class="group label-right"><div class="g-name">제어 영역 (Control plane) — 요청 경로 밖</div>
+                <div class="grid cols2">
+                  <button class="node" data-node="registry" type="button"><span class="n-name">Model Registry</span><span class="n-sub">v1, v2 아티팩트</span></button>
+                  <button class="node" data-node="controller" type="button"><span class="n-name">배포 컨트롤러</span><span class="n-sub">전략 실행 · 롤백</span></button>
+                </div>
+              </div>
+            </div>
+            <div class="gap"></div>
+            <div class="group"><div class="g-name">데이터 영역 — 각각 독립 서비스</div>
+              <div class="grid cols3">
+                <button class="node" data-node="v1" type="button"><span class="n-name">demand-model v1</span><span class="n-sub">현재 버전 (stable)</span><span class="n-did" id="did-v1"></span></button>
+                <button class="node" data-node="router" type="button"><span class="n-name">트래픽 라우터</span><span class="n-sub">가중치 · mirror</span><span class="tbar" aria-hidden="true"><i class="b1" id="bar1"></i><i class="b2" id="bar2"></i></span><span class="n-did" id="did-router"></span></button>
+                <button class="node" data-node="v2" type="button"><span class="n-name">demand-model v2</span><span class="n-sub">새 버전 (후보)</span><span class="n-did" id="did-v2"></span></button>
+              </div>
+            </div>
+            <div class="gap"></div>
+            <div class="group label-bottom">
+              <div class="grid cols3">
+                <button class="node" data-node="labels" type="button"><span class="n-name">지연 라벨 조인</span><span class="n-sub">실제 판매량 → MAE</span></button>
+                <button class="node" data-node="metrics" type="button"><span class="n-name">지표 수집기</span><span class="n-sub">지연 · 오류율</span></button>
+                <button class="node" data-node="drift" type="button"><span class="n-name">예측 분포 검사</span><span class="n-sub">드리프트 (PSI)</span></button>
+              </div>
+              <div class="inner-gap"></div>
+              <button class="node" data-node="analysis" type="button"><span class="n-name">판정기 (Analysis)</span><span class="n-sub">임계값과 비교해 통과/실패를 정하고 이벤트로 발행</span></button>
+              <div class="g-name">모니터링 — 요청 경로 밖, 독립 서비스</div>
+            </div>
+          </div>
+          <button class="node bus" data-node="bus" type="button"><span class="n-name">경보<br>이벤트 채널</span><span class="n-sub">발행 / 구독</span><span class="topic" id="tp-pass">Passed</span><span class="topic" id="tp-fail">Failed</span></button>
+          <svg id="wires" aria-hidden="true"></svg>
+          <div id="tokens" aria-hidden="true"></div>
+        </div>
+        <div class="legend">
+          <span class="l-request"><i></i>요청</span>
+          <span class="l-response"><i></i>응답</span>
+          <span class="l-event"><i></i>이벤트·비동기</span>
+          <span class="l-error"><i></i>실패·롤백</span>
+          <span class="l-mirror"><i></i>회색 점선: 응답이 돌아오지 않는 경로</span>
+        </div>
+      </div>
+    </section>
+
+    <aside id="detail" class="panel" aria-live="polite" aria-label="상세"></aside>
+  </div>
+
+  <div class="below">
+    <section id="state" class="panel" aria-label="내부 상태"></section>
+
+    <section class="panel" aria-label="단계별 로그">
+      <p class="sec-label">단계별 로그</p>
+      <div id="log"><div class="log-empty">아직 실행하지 않았습니다. "v2 배포 시작" 또는 "다음 단계"를 누르세요.</div></div>
+    </section>
+
+    <div class="cards">
+      <section class="panel"><p class="sec-label">장점</p>
+        <h4>나쁜 모델이 닿는 사용자 수를 전략으로 정한다</h4>
+        <p>라우터와 서빙 인스턴스가 분리되어 있어서 v1을 건드리지 않고 v2를 옆에 띄우고, 노출 비율만 바꿀 수 있다. 판정은 경보 이벤트로 전달되므로 사람이 대시보드를 보고 있지 않아도 컨트롤러가 트래픽을 v1로 되돌린다. Shadow는 영향 0%, Canary는 설정한 비율만큼, 전체 교체는 100%로 위험의 크기가 다르다.</p>
+      </section>
+      <section class="panel"><p class="sec-label">이럴 땐 오버엔지니어링</p>
+        <h4>사용자가 사내 5명인 내부 모델, 오프라인 배치 예측</h4>
+        <p>요청이 하루 수십 건이면 10% 카나리에는 표본이 몇 건뿐이라 지표 비교가 통계적으로 의미가 없다. 밤에 한 번 도는 배치 예측은 실시간 트래픽이 없으니, 새 모델로 한 번 더 돌려 결과 테이블을 비교하고 문제가 있으면 이전 결과를 쓰면 된다. 이런 경우 라우터·판정기·이벤트 채널을 운영하는 비용이 얻는 안전보다 크다.</p>
+      </section>
+    </div>
+
+    <section class="panel tools" aria-label="실제 도구">
+      <p class="sec-label">실제 도구</p>
+      <p><b>KServe (Knative 모드 기준)</b>: <code class="in">InferenceService</code>의 <code class="in">spec.predictor.canaryTrafficPercent</code>가 이 화면의 "라우터 가중치"다. 새 revision에 그 비율을, 나머지를 직전에 100%를 받던 revision(LatestRolledoutRevision)에 보낸다. 필드를 지우면 승격, <code class="in">0</code>으로 두면 롤백. Standard 모드(구 RawDeployment)는 방식이 다르다: <code class="in">spec.canary</code> 항목마다 별도 Deployment·Service를 만들고 <code class="in">trafficPercent</code>가 Gateway API <code class="in">HTTPRoute</code>의 가중치가 되며, 롤백은 그 항목을 지우는 것이다. KServe의 canary 문서가 보여 주는 승격·롤백은 설정을 고쳐 적용하는 방식이고, 지표를 보고 자동으로 판정하는 기능은 그 문서에 나오지 않는다. · <b>Argo Rollouts</b>: 컨트롤러 = Rollout(<code class="in">canary.steps</code>의 <code class="in">setWeight</code>/<code class="in">pause</code>, 또는 <code class="in">blueGreen.activeService</code>), 판정기 = <code class="in">AnalysisTemplate</code>/AnalysisRun. 분석이 실패하면 rollout이 abort되고 canary weight가 0으로 돌아간다.</p>
+      <p><b>이 화면과 실제 도구의 차이</b>: 판정기 → 이벤트 채널 → 컨트롤러로 이어지는 발행/구독 구조는 판정과 반응의 분리를 보여 주는 개념 모델이다. Argo Rollouts에서는 Rollout이 <code class="in">AnalysisTemplate</code>을 참조해 AnalysisRun을 직접 만들고 소유한다(컨트롤러가 판정기를 아는 방향). KServe에는 분석·자동 롤백이 내장돼 있지 않아 <code class="in">on_event(...)</code> 같은 반응 로직은 직접 만들거나 Argo Rollouts 같은 다른 도구를 붙여야 한다.</p>
+      <p><b>Istio</b>: 라우터 = <code class="in">VirtualService</code>의 <code class="in">weight</code>(분할)와 <code class="in">mirror</code>/<code class="in">mirrorPercentage</code>(Shadow, 응답은 버려짐). · <b>Seldon Core 2</b>: <code class="in">Experiment</code>의 <code class="in">candidates</code>(가중치)와 <code class="in">mirror</code>(응답이 호출자에게 가지 않음). · <b>Prometheus</b>: 지표 수집기, <b>Evidently</b>: 예측 분포 검사(<code class="in">ValueDrift</code>, <code class="in">DataDriftPreset</code>).</p>
+      <p>이어서 보기: v2가 레지스트리에 등록되기까지는 <a href="ml-01-mlops-pipeline.html" target="_blank">ml-01 MLOps 파이프라인</a>, 서빙 인스턴스 하나의 내부는 <a href="ml-07-model-serving.html" target="_blank">ml-07 모델 서빙</a>.</p>
+    </section>
+
+    <section class="panel refs" aria-label="참고 출처">
+      <p class="sec-label">참고 출처</p>
+      <ul>
+        <li><a href="https://kserve.github.io/website/docs/model-serving/predictive-inference/rollout-strategies/canary" target="_blank" rel="noopener">KServe 0.21 — Canary Rollout Strategy</a></li>
+        <li><a href="https://kserve.github.io/website/docs/model-serving/predictive-inference/rollout-strategies/canary-example" target="_blank" rel="noopener">KServe — Canary Rollout Example (canaryTrafficPercent, 승격·롤백)</a></li>
+        <li><a href="https://argo-rollouts.readthedocs.io/en/stable/features/canary/" target="_blank" rel="noopener">Argo Rollouts — Canary (setWeight, pause)</a></li>
+        <li><a href="https://argo-rollouts.readthedocs.io/en/stable/features/bluegreen/" target="_blank" rel="noopener">Argo Rollouts — BlueGreen (activeService, postPromotionAnalysis)</a></li>
+        <li><a href="https://argo-rollouts.readthedocs.io/en/stable/features/analysis/" target="_blank" rel="noopener">Argo Rollouts — Analysis (AnalysisTemplate, 실패 시 abort)</a></li>
+        <li><a href="https://istio.io/latest/docs/tasks/traffic-management/mirroring/" target="_blank" rel="noopener">Istio — Mirroring (fire and forget, 응답 폐기)</a></li>
+        <li><a href="https://docs.evidentlyai.com/metrics/explainer_drift" target="_blank" rel="noopener">Evidently — Data drift 설명 (기본 검정과 임계값)</a></li>
+        <li><a href="https://mlflow.org/docs/latest/ml/model-registry/workflow/" target="_blank" rel="noopener">MLflow — Model Registry workflow (register_model, alias)</a></li>
+      </ul>
+    </section>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- 박스 정보 ---------- */
+const NAMES={client:'주문 앱',registry:'Registry',controller:'컨트롤러',router:'라우터',v1:'v1',v2:'v2',
+  metrics:'지표 수집기',drift:'분포 검사',labels:'지연 라벨',analysis:'판정기',bus:'이벤트 채널'};
+
+const NODES={
+client:{name:'주문 앱 (클라이언트)',en:'client',
+  role:'내일 시간대별 수요 예측을 요청한다. 주소는 하나뿐이고 어떤 버전이 답하는지 알지 못한다. 그래서 Canary나 전체 교체에서 v2가 나쁜 예측을 내면 이 앱의 사용자가 그대로 영향을 받는다.',
+  code:()=>`import requests
+# 클라이언트는 버전을 모른다 — 주소는 하나
+URL = ("http://demand-model.cafe.example.com"
+       "/v1/models/demand-model:predict")
+r = requests.post(URL, json={
+    "instances": [[9, 1, 23.5]],   # 시각, 요일, 기온
+})
+print(r.json())   # {"predictions": [118]}`,
+  knows:'라우터의 주소 하나와 요청·응답 형식',
+  not:'v1/v2의 존재, 트래픽 비율, 자신이 카나리 대상인지'},
+registry:{name:'Model Registry',en:'model registry · MLflow',
+  role:'학습 파이프라인이 평가 게이트를 통과시킨 모델 아티팩트와 버전 번호를 보관한다. v2가 등록되면 그 사실이 배포 컨트롤러를 깨우는 출발점이 된다(웹훅이나 CI 트리거 등 연결 방식은 조직마다 다르다). 레지스트리는 "무엇이 있는가"만 책임지고 "누가 트래픽을 받는가"는 책임지지 않는다.',
+  code:()=>`import mlflow
+from mlflow import MlflowClient
+# 학습 파이프라인(ml-01)이 평가 게이트 통과 후 등록
+mv = mlflow.register_model("runs:/<run_id>/model",
+                           "demand-model")
+client = MlflowClient()
+client.set_registered_model_alias(
+    "demand-model", "challenger", mv.version)
+# 서빙 쪽은 "models:/demand-model@challenger" 로 찾는다`,
+  knows:'모델 이름, 버전, 아티팩트 위치, alias',
+  not:'지금 어느 버전이 몇 %의 트래픽을 받는지'},
+controller:{name:'배포 컨트롤러',en:'rollout controller · KServe / Argo Rollouts',
+  role:'선택한 전략을 단계로 실행한다. v2 인스턴스를 띄우고, 라우터 규칙을 바꾸고, 경보 이벤트 채널을 구독하다가 통과면 다음 단계로, 실패면 트래픽을 v1로 되돌린다. 요청 경로 밖에 있어서 컨트롤러가 죽어도 예측 요청은 계속 처리된다. 이벤트 구독은 이 화면의 개념 모델이다. Argo Rollouts에서는 Rollout이 AnalysisTemplate을 참조해 AnalysisRun을 직접 만들고 소유한다(컨트롤러가 판정기를 아는 방향). KServe에는 분석·자동 롤백이 내장돼 있지 않아 on_event 같은 반응 로직은 직접 만들거나 다른 도구를 붙여야 한다.',
+  code:s=>({
+shadow:`# 단순화: Shadow에서는 판정이 사용자 트래픽을 바꾸지 않는다
+def on_event(event, vs):
+    http = vs["spec"]["http"][0]
+    if event.type == "AnalysisFailed":
+        http.pop("mirror")             # 복사 중단
+        scale("demand-model-v2", 0)    # v2만 폐기
+    else:
+        mark_canary_candidate("v2")    # 다음 단계 후보
+    apply(vs)`,
+canary:`# 직접 만드는 반응 로직 (KServe Knative 모드 필드, 내장 기능 아님)
+def on_event(event, isvc):
+    p = isvc["spec"]["predictor"]
+    if event.type == "AnalysisFailed":
+        p["canaryTrafficPercent"] = 0     # 롤백: v1로 100%
+    elif p["canaryTrafficPercent"] < 50:
+        p["canaryTrafficPercent"] = 50    # 단계적 확대
+    else:
+        del p["canaryTrafficPercent"]     # 승격: v2가 100%
+    apply(isvc)`,
+full:`# Argo Rollouts blueGreen 전략 (YAML을 dict로 표기)
+strategy = {"blueGreen": {
+    "activeService": "demand-model-active",    # 실제 트래픽
+    "previewService": "demand-model-preview",  # 전환 전 시험용
+    "autoPromotionEnabled": True,              # 기본값 true
+    "postPromotionAnalysis": {
+        "templates": [{"templateName": "prediction-psi"}]},
+}}  # scaleDownDelaySeconds는 일부러 생략: 분석이 끝날 때까지 v1 유지
+# 명시하면 그 시간 뒤 분석이 취소되고 v1이 축소된다(되돌릴 곳이 없어짐)
+# 분석이 실패하면 Rollout이 abort되고 트래픽이 v1로 돌아간다`})[s],
+  knows:'전략의 단계, 현재 가중치, 구독한 이벤트 종류',
+  not:'지표를 어떻게 계산했는지, 모델이 무엇을 예측하는지'},
+router:{name:'트래픽 라우터',en:'traffic router · Istio VirtualService / Knative',
+  role:'들어온 요청을 규칙에 따라 v1과 v2로 나눈다. 규칙은 컨트롤러가 바꾸고, 라우터는 그 규칙만 따른다. Shadow에서는 v1 응답만 돌려주고 v2에는 복사본을 보낸 뒤 응답을 버린다. Canary에서는 가중치대로 나누고, 전체 교체에서는 한 번에 전부 넘긴다.',
+  code:s=>({
+shadow:`# Istio VirtualService의 http 규칙 (YAML을 dict로 표기)
+rule = {
+    "route": [{"destination": {"host": "demand-model",
+                               "subset": "v1"},
+               "weight": 100}],           # 실제 응답은 v1만
+    "mirror": {"host": "demand-model", "subset": "v2"},
+    "mirrorPercentage": {"value": 100.0},
+}
+# mirror 요청은 fire-and-forget: 응답은 버려진다`,
+canary:`# KServe InferenceService, Knative 모드 (YAML을 dict로 표기)
+isvc = {"apiVersion": "serving.kserve.io/v1beta1",
+        "kind": "InferenceService",
+        "metadata": {"name": "demand-model"},
+        "spec": {"predictor": {
+            "model": {"modelFormat": {"name": "sklearn"},
+                      "storageUri": "s3://models/demand/v2"},
+            "canaryTrafficPercent": 10,   # 새 revision에 10%
+        }}}
+# 나머지 90%는 직전에 100%를 받던 revision으로 간다`,
+full:`# 단순화: blue-green 전환은 Service selector 교체
+active = {"kind": "Service",
+          "metadata": {"name": "demand-model-active"},
+          "spec": {"selector": {"app": "demand-model",
+                                "version": "v1"}}}
+# 가중치 분할이 없다 — 한 번에 전부 넘어간다
+active["spec"]["selector"]["version"] = "v2"
+apply(active)`})[s],
+  knows:'현재 규칙(가중치, mirror 대상)과 각 버전의 주소',
+  not:'규칙이 왜 그렇게 정해졌는지, 예측이 좋은지 나쁜지'},
+v1:{name:'demand-model v1',en:'serving instance (stable) · KServe predictor',
+  role:'지금 운영 중인 버전의 서빙 인스턴스. 배포가 진행되는 동안에도 바뀌지 않고 그대로 떠 있기 때문에 롤백은 "라우터 가중치를 되돌리는 것"만으로 끝난다. 전체 교체에서도 일정 시간 살려 두는 이유가 이것이다.',
+  code:()=>`# 단순화: KServe 사용자 정의 predictor의 뼈대
+from kserve import Model, ModelServer
+import joblib
+class DemandModel(Model):
+    def load(self):
+        self.model = joblib.load("/mnt/models/model.joblib")
+        self.ready = True    # 준비 전에는 트래픽을 받지 않는다
+    def predict(self, payload, headers=None):
+        y = self.model.predict(payload["instances"])
+        return {"predictions": y.tolist()}`,
+  knows:'자기 모델 가중치와 입력·출력 형식',
+  not:'v2의 존재, 자신이 몇 %의 트래픽을 받는지'},
+v2:{name:'demand-model v2',en:'serving instance (candidate) · KServe predictor',
+  role:'새 버전의 서빙 인스턴스. v1과 별개의 프로세스라서 v2만 띄우고 v2만 내릴 수 있다. 자신이 shadow인지 canary인지 모르고 받은 요청에 똑같이 답한다. 버전 라벨을 붙여 예측을 로그로 남기는 것이 모니터링이 두 버전을 비교할 수 있는 근거다.',
+  code:()=>`# 단순화: 예측을 응답과 별도로 로그에도 남긴다
+def predict(self, payload, headers=None):
+    y = self.model.predict(payload["instances"]).tolist()
+    log.info({
+        "model_version": "v2",           # 비교의 열쇠
+        "request_id": headers.get("x-request-id"),
+        "prediction": y,                 # 나중에 실제값과 조인
+    })
+    return {"predictions": y}`,
+  knows:'자기 모델 가중치, 자기 버전 라벨',
+  not:'응답이 사용자에게 갔는지 버려졌는지(Shadow), 판정 결과'},
+metrics:{name:'지표 수집기',en:'metrics · Prometheus',
+  role:'서빙 인스턴스의 지연과 오류율을 버전 라벨별로 모은다. 코드 배포에서도 쓰는 운영 지표다. 인스턴스가 죽거나 느려지는 실패는 여기서 잡히지만, 정상 응답 안에 든 숫자가 틀린 경우는 잡지 못한다.',
+  code:()=>`from prometheus_client import Histogram, Counter
+LATENCY = Histogram("predict_latency_seconds", "지연",
+                    ["model_version"])
+ERRORS = Counter("predict_errors_total", "오류",
+                 ["model_version"])
+# 버전별 p95 지연 (PromQL)
+P95 = """histogram_quantile(0.95, sum by (le, model_version) (
+  rate(predict_latency_seconds_bucket[5m])))"""
+# 이 지표로는 "200 OK인데 틀린 예측"을 못 잡는다`,
+  knows:'버전별 요청 수, 지연 분포, 오류 수',
+  not:'예측값이 맞는지, 예측 분포가 달라졌는지'},
+drift:{name:'예측 분포 검사',en:'prediction drift · Evidently',
+  role:'v2가 낸 예측값의 분포를 기준(v1의 예측 로그)과 비교한다. 정답 라벨이 없어도 바로 계산할 수 있어서 "오류 없이 응답하지만 예측이 나쁜" 실패를 가장 먼저 알아챈다. 분포가 달라졌다는 것이 곧 틀렸다는 뜻은 아니므로 경고 신호로 쓴다.',
+  code:()=>`from evidently import Report
+from evidently.metrics import ValueDrift
+# reference = v1의 예측 로그, current = v2의 예측 로그
+report = Report([
+    ValueDrift(column="prediction",
+               method="psi", threshold=0.1),
+])
+snapshot = report.run(current, reference)
+# PSI >= 0.1 이면 drift — 라벨 없이 바로 계산된다`,
+  knows:'두 버전의 예측값 분포, 임계값',
+  not:'실제 판매량(정답), 그래서 어느 쪽이 맞는지'},
+labels:{name:'지연 라벨 조인',en:'delayed labels · ground truth join',
+  role:'수요 예측의 정답인 실제 판매량은 예측한 시점이 지나야 생긴다. 예측 로그를 저장해 두었다가 라벨이 도착하면 조인해서 버전별 오차(MAE)를 계산한다. 가장 확실한 지표지만 가장 늦게 나오므로, 그 전까지는 분포 검사에 의존한다.',
+  code:()=>`import pandas as pd
+# 예측 로그와 며칠 뒤 도착한 실제 판매량을 조인
+preds = pd.read_parquet("logs/predictions.parquet")
+actual = pd.read_parquet("warehouse/sales_actual.parquet")
+df = preds.merge(actual, on="request_id", how="inner")
+df["abs_err"] = (df["prediction"] - df["actual"]).abs()
+mae = df.groupby("model_version")["abs_err"].mean()
+# 라벨이 오기 전까지 MAE는 "모름"이다`,
+  knows:'예측 로그, 뒤늦게 도착한 실제값',
+  not:'라벨이 아직 안 온 최근 요청의 정확도'},
+analysis:{name:'판정기 (Analysis)',en:'analysis · Argo Rollouts AnalysisTemplate',
+  role:'지표 수집기·분포 검사·지연 라벨의 결과를 임계값과 비교해 통과/실패를 정하고 결과를 이벤트로 발행한다. 트래픽을 직접 바꾸지 않는다는 점이 핵심이다. 판정과 반응이 분리되어 있어서 같은 경보를 컨트롤러, 알림, 대시보드가 각자 구독할 수 있다. 단, 발행/구독은 이 화면의 개념 모델이다. 아래 코드의 Argo Rollouts에서는 Rollout이 AnalysisTemplate을 참조해 AnalysisRun을 직접 만들고 소유하며, 실패하면 그 Rollout이 스스로 abort한다(pub/sub 아님).',
+  code:()=>`# Argo Rollouts AnalysisTemplate의 metric (YAML을 dict로 표기)
+metric = {
+    "name": "prediction-psi",
+    "interval": "5m",                    # 5분마다 측정
+    "successCondition": "result[0] < 0.1",
+    "failureLimit": 3,                   # 실패 허용 횟수
+    "provider": {"prometheus": {
+        "address": "http://prometheus:9090",
+        "query": "prediction_psi{model_version='v2'}"}},
+}`,
+  knows:'지표 질의, 성공 조건, 실패 허용 횟수',
+  not:'실패했을 때 무엇을 할지(개념 모델에서는 구독자의 일, Argo Rollouts에서는 이 분석을 소유한 Rollout의 일)'},
+bus:{name:'경보 이벤트 채널',en:'event channel · webhook / topic',
+  role:'판정기가 발행한 통과/실패 이벤트를 구독자에게 전달한다. 발행자는 누가 듣는지 모르고, 구독자는 누가 발행했는지 몰라도 된다. Argo Rollouts처럼 판정기와 컨트롤러가 한 제품 안에 있으면 이 채널은 Kubernetes 리소스의 상태 변화(watch)가 대신한다.',
+  code:()=>`# 단순화: 발행/구독 채널 (webhook, topic 등으로 구현)
+subscribers = {"AnalysisPassed": [], "AnalysisFailed": []}
+def subscribe(event_type, handler):
+    subscribers[event_type].append(handler)
+def publish(event):
+    # 개념 모델: 발행자는 누가 듣는지 모른다 (Argo Rollouts는 다름)
+    for handler in subscribers[event.type]:
+        handler(event)
+subscribe("AnalysisFailed", controller.on_event)`,
+  knows:'이벤트 종류별 구독자 목록',
+  not:'이벤트의 의미, 구독자가 그것으로 무엇을 하는지'}
+};
+
+/* ---------- 전략 설명 ---------- */
+const STRATEGY={
+  shadow:{label:'Shadow',note:'<b>Shadow</b>: v2는 실제 트래픽의 복사본을 받지만 응답은 버려진다. 사용자는 v1 응답만 받는다. 위험은 0%, 대신 v2 응답에 대한 사용자 반응은 볼 수 없다.'},
+  canary:{label:'Canary',note:'<b>Canary</b>: 트래픽의 10%만 v2로 보내고 지표가 좋으면 50% → 100%로 늘린다. 나빠지면 그 10%만 영향을 받고 되돌린다.'},
+  full:{label:'전체 교체 (Blue-Green)',note:'<b>전체 교체 (Blue-Green)</b>: v2가 준비되면 트래픽 100%를 한 번에 넘긴다. 단순하고 빠르지만 문제가 있으면 모든 사용자가 이미 영향을 받은 뒤다.'}
+};
+const PHASES=['v2 등록','인스턴스 기동','트래픽 분할','지표 수집·비교','판정'];
+const INIT={t1:100,t2:0,mirror:0,v1st:'서빙 중 (stable)',v2st:'없음',
+  p1:'42ms',e1:'0.1%',mean1:'118잔',mae1:'9.8',
+  p2:'—',e2:'—',mean2:'—',psi:'—',mae2:'라벨 대기',
+  verdict:'대기',vclass:'',impact:'없음',iclass:''};
+
+/* ---------- 단계 만들기 ---------- */
+function buildSteps(st,fail){
+  const y2=fail?'187잔':'121잔';
+  const S=[];
+  const add=(from,to,kind,ph,text,state,tok)=>S.push({from,to,kind,ph,text,state:state||{},tok});
+  add('registry','controller','event',0,'demand-model v2가 등록됨 → 등록 이벤트가 배포 컨트롤러를 깨운다',{verdict:'v2 배포 시작'},'v2 등록');
+  add('controller','v2','request',1,'v2 서빙 인스턴스 기동. readiness를 통과해도 아직 트래픽은 0%',{v2st:'준비됨 (트래픽 0%)'},'기동');
+  const collect=(withV1)=>{
+    if(withV1) add('v1','metrics','event',3,'v1의 지연·오류율 수집 (model_version="v1")',{},'지표');
+    add('v2','metrics','event',3,'v2의 지연·오류율 수집 (model_version="v2")',{p2:'45ms',e2:'0.1%'},'지표');
+  };
+  const failTail=(rollbackText,rollbackState,impact)=>{
+    add('drift','analysis','error',3,'예측 분포: PSI 0.34 ≥ 0.1. v2 예측 평균 187잔 (v1 118잔). 오류율은 정상인데 예측이 다르다',{psi:'0.34 (drift)'},'PSI 0.34');
+    add('analysis','bus','error',4,'판정 실패 → AnalysisFailed 경보 이벤트 발행. 판정기는 트래픽을 직접 건드리지 않는다',{verdict:'경보: 예측 분포 이탈',vclass:'bad'},'Failed');
+    add('bus','controller','error',4,'구독 중이던 컨트롤러가 경보 이벤트를 받는다',{},'Failed');
+    add('controller','router','error',4,rollbackText,Object.assign({impact:impact,iclass:impact.startsWith('0%')?'good':'bad'},rollbackState),'롤백');
+    add('controller','v2','error',4,'v2 인스턴스 폐기 (scale 0). v1은 건드리지 않았으므로 그대로 서빙',{v2st:'폐기됨',verdict:'자동 롤백 완료 — v1 100%',vclass:'bad',impact:impact,iclass:impact.startsWith('0%')?'good':'bad'},'폐기');
+  };
+  if(st==='shadow'){
+    add('controller','router','request',2,'mirror 규칙 설정: 실제 트래픽은 v1 100%, 그 복사본 100%를 v2로',{mirror:100,v2st:'shadow (복사본만 받음)',verdict:'shadow 관찰 중',impact:'0% (v2 응답은 사용자에게 가지 않음)',iclass:'good'},'mirror');
+    add('client','router','request',2,'예측 요청: 내일 9시 아메리카노 수요는?',{},'요청');
+    add('router','v1','request',2,'실제 요청은 v1으로 (100%)',{},'요청');
+    add('router','v2','event',2,'같은 요청의 복사본을 v2로 (fire-and-forget: 응답을 기다리지 않는다)',{},'복사본');
+    add('v1','router','response',2,'v1 응답: 118잔',{},'118잔');
+    add('router','client','response',2,'사용자는 v1 응답만 받는다. v2가 있는지도 모른다',{},'118잔');
+    add('v2','drift','event',3,'v2 예측 '+y2+'은 응답으로 나가지 않고 예측 로그로만 남는다',{mean2:y2},y2);
+    collect(true);
+    add('metrics','analysis','response',3,'지연·오류율 비교: v1 p95 42ms / v2 45ms, 오류율 둘 다 0.1% → 통과'+(fail?' (여기서는 문제가 안 보인다)':''),{},'통과');
+    if(!fail){
+      add('drift','analysis','response',3,'예측 분포: PSI 0.03 < 0.1 → 통과',{psi:'0.03'},'PSI 0.03');
+      add('labels','analysis','event',3,'(3일 뒤) 실제 판매량 도착 → MAE v1 9.8 / v2 7.9. Shadow는 사용자 위험이 없어 라벨을 기다릴 수 있다',{mae2:'7.9'},'MAE 7.9');
+      add('analysis','bus','event',4,'판정 통과 → AnalysisPassed 이벤트 발행',{verdict:'분석 통과',vclass:'good'},'Passed');
+      add('bus','controller','event',4,'구독 중이던 컨트롤러가 이벤트를 받는다',{},'Passed');
+      add('controller','router','request',4,'v2를 Canary 후보로 표시. 트래픽은 여전히 v1 100% — Shadow는 검증일 뿐 전환이 아니다',{verdict:'shadow 통과 → canary 후보',vclass:'good'},'유지');
+    }else{
+      failTail('mirror 규칙 제거. 사용자 트래픽은 처음부터 v1 100%였으므로 바뀌는 것이 없다',{mirror:0},'0% (v2 응답은 한 번도 사용자에게 나가지 않음)');
+    }
+  }else if(st==='canary'){
+    add('controller','router','request',2,'canaryTrafficPercent: 10 설정 → v1 90% / v2 10%',{t1:90,t2:10,v2st:'canary 10%',verdict:'canary 1단계(10%) 관찰 중',impact:'요청의 10%가 v2 응답을 받는 중'},'10%');
+    add('client','router','request',2,'예측 요청: 내일 9시 아메리카노 수요는?',{},'요청');
+    add('router','v1','request',2,'10건 중 9건은 v1으로',{},'90%');
+    add('v1','router','response',2,'v1 응답: 118잔',{},'118잔');
+    add('router','v2','request',2,'10건 중 1건은 v2로 — 이 사용자는 실제로 v2 응답을 받는다',{},'10%');
+    add('v2','router','response',2,'v2 응답: '+y2+' (HTTP 200, 오류 없음)',{mean2:y2},y2);
+    add('router','client','response',2,'사용자에게 응답 전달. 어느 버전이 답했는지 사용자는 모른다',{},'응답');
+    collect(true);
+    add('v2','drift','event',3,'v2의 예측값을 예측 로그로 보냄 (v1의 예측 분포와 비교)',{},'예측 로그');
+    add('metrics','analysis','response',3,'지연·오류율 비교: v1 p95 42ms / v2 45ms, 오류율 둘 다 0.1% → 통과'+(fail?' (여기서는 문제가 안 보인다)':''),{},'통과');
+    if(!fail){
+      add('drift','analysis','response',3,'예측 분포: PSI 0.03 < 0.1 → 통과',{psi:'0.03'},'PSI 0.03');
+      add('analysis','bus','event',4,'1단계 통과 → AnalysisPassed 이벤트 발행',{verdict:'1단계 통과',vclass:'good'},'Passed');
+      add('bus','controller','event',4,'구독 중이던 컨트롤러가 이벤트를 받는다',{},'Passed');
+      add('controller','router','request',2,'canaryTrafficPercent: 50 으로 확대 → v1 50% / v2 50%',{t1:50,t2:50,v2st:'canary 50%',verdict:'canary 2단계(50%) 관찰 중',vclass:'',impact:'요청의 50%가 v2 응답을 받는 중'},'50%');
+      add('metrics','analysis','response',3,'50%에서 다시 측정: 지연·오류율·PSI 모두 임계값 안',{},'통과');
+      add('analysis','bus','event',4,'2단계 통과 → AnalysisPassed 이벤트 발행',{verdict:'2단계 통과',vclass:'good'},'Passed');
+      add('bus','controller','event',4,'컨트롤러가 이벤트를 받는다',{},'Passed');
+      add('controller','router','request',4,'canaryTrafficPercent 필드를 제거 → v2 100% (승격). 트래픽이 없어진 이전 revision v1은 0으로 축소된다',{t1:0,t2:100,v1st:'축소됨 (이전 revision)',v2st:'서빙 중 (새 stable)',verdict:'승격됨 — v2 100%',vclass:'good',impact:'100%가 v2 응답 (검증됨)',iclass:'good'},'승격');
+      add('labels','analysis','event',3,'(3일 뒤) 실제 판매량 도착 → MAE v1 9.8 / v2 7.9. 승격 뒤에도 감시는 계속된다',{mae2:'7.9'},'MAE 7.9');
+    }else{
+      failTail('canaryTrafficPercent: 0 → 트래픽을 v1로 100% 복귀 (자동 롤백)',{t1:100,t2:0},'경보 전까지 요청의 10%가 나쁜 예측(187잔)을 받음');
+    }
+  }else{
+    add('controller','router','request',2,'v2 readiness만 확인하고 active Service를 v2로 전환 → v2 100%. 가중치 단계가 없다',{t1:0,t2:100,v1st:'대기 (트래픽 0%, 아직 살아 있음)',v2st:'서빙 중 (100%)',verdict:'전환 완료 — 전환 후 분석 중',impact:'100%가 v2 응답을 받는 중'},'100%');
+    add('client','router','request',2,'예측 요청: 내일 9시 아메리카노 수요는?',{},'요청');
+    add('router','v2','request',2,'모든 요청이 v2로 간다',{},'100%');
+    add('v2','router','response',2,'v2 응답: '+y2+' (HTTP 200, 오류 없음)',{mean2:y2},y2);
+    add('router','client','response',2,'모든 사용자가 v2 응답을 받는다',{},y2);
+    collect(false);
+    add('v2','drift','event',3,'v2의 예측값을 예측 로그로 보냄. 비교 기준은 전환 전 v1의 기록뿐이다(동시 비교 불가)',{},'예측 로그');
+    add('metrics','analysis','response',3,'지연·오류율: v2 p95 45ms, 오류율 0.1% (전환 전 v1 기록과 비교) → 통과'+(fail?' (여기서는 문제가 안 보인다)':''),{},'통과');
+    if(!fail){
+      add('drift','analysis','response',3,'예측 분포: PSI 0.03 < 0.1 → 통과',{psi:'0.03'},'PSI 0.03');
+      add('analysis','bus','event',4,'전환 후 분석 통과 → AnalysisPassed 이벤트 발행',{verdict:'전환 후 분석 통과',vclass:'good'},'Passed');
+      add('bus','controller','event',4,'구독 중이던 컨트롤러가 이벤트를 받는다',{},'Passed');
+      add('controller','router','request',4,'전환 확정. 분석(AnalysisRun)이 끝난 뒤에야 v1 축소(최소 30초) — 그 전까지는 즉시 되돌릴 수 있다. scaleDownDelaySeconds를 명시하면 그 시간 뒤 분석이 취소되므로 생략한다',{v1st:'축소됨',verdict:'교체 완료 — v2 100%',vclass:'good',impact:'100%가 v2 응답 (검증됨)',iclass:'good'},'확정');
+      add('labels','analysis','event',3,'(3일 뒤) 실제 판매량 도착 → MAE v1 9.8 / v2 7.9. 교체 뒤에도 감시는 계속된다',{mae2:'7.9'},'MAE 7.9');
+    }else{
+      failTail('active Service를 v1로 되돌림 → v1 100%. v1이 아직 살아 있어서 바로 가능하다',{t1:100,t2:0,v1st:'서빙 중 (stable)'},'전환부터 경보까지 모든 사용자(100%)가 나쁜 예측(187잔)을 받음');
+    }
+  }
+  return S;
+}
+function summary(st,fail){
+  if(st==='shadow') return fail
+    ? '실패: v2의 예측 분포 이탈(PSI 0.34)을 Shadow 단계에서 발견. v2만 폐기, 사용자 영향 0%, 최종 트래픽 v1 100%'
+    : '완료: v2가 실제 트래픽의 복사본으로 검증됨(지연·오류율·PSI·MAE 통과). 트래픽은 v1 100% 그대로, v2는 Canary 후보';
+  if(st==='canary') return fail
+    ? '실패: 오류율은 정상이었지만 예측 분포 이탈로 경보 → 자동 롤백. 영향 범위는 요청의 10%, 최종 트래픽 v1 100%'
+    : '완료: 10% → 50% → 100% 단계마다 분석을 통과해 v2가 승격됨. 최종 트래픽 v2 100%, v1은 축소';
+  return fail
+    ? '실패: 전환 후에야 예측 분포 이탈을 발견 → v1로 복귀. 그 사이 모든 사용자(100%)가 나쁜 예측을 받았음, 최종 트래픽 v1 100%'
+    : '완료: 한 번에 v2 100%로 전환, 전환 후 분석 통과. v1은 대기 시간 뒤 축소';
+}
+
+/* ---------- 실행 상태 ---------- */
+let strategy='canary', fail=false, speed='normal';
+let steps=[], idx=0, playing=false, timer=null, done=false, cur=null, prev=null, selected=null;
+const DELAY={slow:1400,normal:800,fast:400};
+const btnOrder=$('#btn-order'), btnStep=$('#btn-step'), btnReset=$('#btn-reset'), chkFail=$('#chk-fail');
+const stage=$('#stage'), svg=$('#wires'), tokens=$('#tokens'), logEl=$('#log');
+const nodeEl=id=>document.querySelector('.node[data-node="'+id+'"]');
+
+/* ---------- 연결선 ---------- */
+function rectOf(id){
+  const r=nodeEl(id).getBoundingClientRect(), s=stage.getBoundingClientRect();
+  return {l:r.left-s.left,t:r.top-s.top,r:r.right-s.left,b:r.bottom-s.top,cx:(r.left+r.right)/2-s.left,cy:(r.top+r.bottom)/2-s.top};
+}
+function clip(R,x,y){ // 중심에서 (x,y) 방향으로 나가는 경계점
+  const dx=x-R.cx, dy=y-R.cy; if(!dx&&!dy) return [R.cx,R.cy];
+  const hw=(R.r-R.l)/2, hh=(R.b-R.t)/2;
+  const k=Math.min(dx?hw/Math.abs(dx):Infinity, dy?hh/Math.abs(dy):Infinity);
+  return [R.cx+dx*k,R.cy+dy*k];
+}
+function anchors(a,b){
+  const A=rectOf(a), B=rectOf(b);
+  const oy0=Math.max(A.t,B.t), oy1=Math.min(A.b,B.b);
+  const ox0=Math.max(A.l,B.l), ox1=Math.min(A.r,B.r);
+  if(oy1-oy0>8 && !(ox1-ox0>8)){ const y=(oy0+oy1)/2; return A.cx<B.cx?[A.r,y,B.l,y]:[A.l,y,B.r,y]; }
+  if(ox1-ox0>8){ const x=(ox0+ox1)/2; return A.cy<B.cy?[x,A.b,x,B.t]:[x,A.t,x,B.b]; }
+  const p=clip(A,B.cx,B.cy), q=clip(B,A.cx,A.cy); return [p[0],p[1],q[0],q[1]];
+}
+const NS='http://www.w3.org/2000/svg';
+function mk(tag,attrs){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);return e;}
+const COLORS={base:'#b3ac9c',request:'#2563a8',response:'#2e7d4f',event:'#7a4fb0',error:'#c0392b'};
+function drawWires(){
+  const s=stage.getBoundingClientRect();
+  svg.setAttribute('width',s.width); svg.setAttribute('height',s.height);
+  svg.innerHTML='';
+  const defs=mk('defs',{});
+  for(const k in COLORS){
+    const m=mk('marker',{id:'ah-'+k,viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:k==='base'?'7':'6',markerHeight:k==='base'?'7':'6',orient:'auto-start-reverse',markerUnits:k==='base'?'userSpaceOnUse':'strokeWidth'});
+    if(k!=='base'){m.setAttribute('markerUnits','userSpaceOnUse');m.setAttribute('markerWidth','10');m.setAttribute('markerHeight','10');}
+    m.appendChild(mk('path',{d:'M0,1 L10,5 L0,9 z',fill:COLORS[k]}));
+    defs.appendChild(m);
+  }
+  svg.appendChild(defs);
+  // 방향 있는 쌍을 모아, 양방향이면 한 선에 화살촉 두 개
+  const pairs={};
+  steps.forEach(st=>{
+    const key=[st.from,st.to].sort().join('|');
+    const p=pairs[key]||(pairs[key]={a:[st.from,st.to].sort()[0],b:[st.from,st.to].sort()[1],fwd:false,back:false,oneway:null});
+    if(st.from===p.a) p.fwd=true; else p.back=true;
+  });
+  for(const key in pairs){
+    const p=pairs[key], [x1,y1,x2,y2]=anchors(p.a,p.b);
+    const ln=mk('line',{x1,y1,x2,y2,stroke:COLORS.base,'stroke-width':'1.5'});
+    if(p.fwd) ln.setAttribute('marker-end','url(#ah-base)');
+    if(p.back) ln.setAttribute('marker-start','url(#ah-base)');
+    // 응답이 돌아오지 않는 경로(mirror) 는 점선
+    if(strategy==='shadow' && key==='router|v2') ln.setAttribute('stroke-dasharray','5 4');
+    svg.appendChild(ln);
+  }
+  if(cur){
+    const [x1,y1,x2,y2]=anchors(cur.from,cur.to);
+    const ln=mk('line',{x1,y1,x2,y2,stroke:COLORS[cur.kind],'stroke-width':'2.5','marker-end':'url(#ah-'+cur.kind+')'});
+    if(cur.kind==='event') ln.setAttribute('stroke-dasharray','6 4');
+    svg.appendChild(ln);
+  }
+}
+
+/* ---------- 토큰 ---------- */
+function moveToken(st,dur){
+  tokens.innerHTML='';
+  if(reduce) return;
+  const [x1,y1,x2,y2]=anchors(st.from,st.to);
+  const t=document.createElement('span');
+  t.className='token k-'+st.kind; t.textContent=st.tok||'';
+  t.style.left=x1+'px'; t.style.top=y1+'px';
+  tokens.appendChild(t);
+  const d=Math.max(180,Math.min(dur*0.7,900));
+  t.style.transition='left '+d+'ms ease-in-out, top '+d+'ms ease-in-out';
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{t.style.left=x2+'px';t.style.top=y2+'px';}));
+}
+
+/* ---------- 렌더 ---------- */
+function renderPhases(ph,bad){
+  $('#phases').innerHTML=PHASES.map((p,i)=>{
+    let c='ph'; if(ph!=null){ if(i<ph) c+=' reached'; else if(i===ph) c+=' now'+(bad?' bad':''); }
+    return (i?'<span class="sep">→</span>':'')+'<span class="'+c+'">'+p+'</span>';
+  }).join('');
+}
+function renderState(){
+  const s=cur?cur._state:INIT, p=prev||s;
+  const c=k=>s[k]!==p[k]?' chg':'';
+  const traffic=(v,k)=>v+'%';
+  const t2=s.mirror?('0% + 복사본 '+s.mirror+'% (응답 버림)'):traffic(s.t2);
+  const p2=p.mirror?('0% + 복사본 '+p.mirror+'% (응답 버림)'):traffic(p.t2);
+  $('#state').innerHTML='<p class="sec-label">내부 상태 — 버전별 트래픽과 지표 (예시 숫자)</p>'+
+  '<table><thead><tr><th style="width:17%">버전</th><th>인스턴스 상태</th><th>사용자 트래픽</th><th style="width:9%">p95 지연</th><th style="width:9%">오류율</th><th style="width:10%">예측 평균</th><th style="width:12%">예측 분포 PSI</th><th style="width:11%">MAE (지연 라벨)</th></tr></thead><tbody>'+
+  '<tr><td><b>demand-model v1</b></td><td class="'+c('v1st')+'">'+esc(s.v1st)+'</td><td class="num'+c('t1')+'">'+s.t1+'%</td><td class="num">'+s.p1+'</td><td class="num">'+s.e1+'</td><td class="num">'+s.mean1+'</td><td class="num">기준</td><td class="num">'+s.mae1+'</td></tr>'+
+  '<tr><td><b>demand-model v2</b></td><td class="'+c('v2st')+'">'+esc(s.v2st)+'</td><td class="num'+(t2!==p2?' chg':'')+'">'+t2+'</td><td class="num'+c('p2')+'">'+s.p2+'</td><td class="num'+c('e2')+'">'+s.e2+'</td><td class="num'+c('mean2')+'">'+s.mean2+'</td><td class="num'+c('psi')+'">'+s.psi+'</td><td class="num'+c('mae2')+'">'+s.mae2+'</td></tr>'+
+  '</tbody></table>'+
+  '<div class="verdict"><div class="vbox '+s.vclass+c('verdict')+'"><span class="k">현재 판정 상태</span><span class="v">'+esc(s.verdict)+'</span></div>'+
+  '<div class="vbox '+s.iclass+c('impact')+'"><span class="k">v2 예측에 노출된 사용자</span><span class="v">'+esc(s.impact)+'</span></div></div>'+
+  '<p class="foot">오류율과 지연은 v1·v2가 거의 같다. 두 버전을 가르는 것은 예측 분포(PSI)와 뒤늦게 오는 MAE다.</p>';
+  // 다이어그램 안의 요약
+  $('#bar1').style.width=s.t1+'%'; $('#bar2').style.width=s.t2+'%';
+  $('#did-router').textContent=s.mirror?'v1 '+s.t1+'% · v2 복사본':'v1 '+s.t1+'% · v2 '+s.t2+'%';
+  $('#did-router').className='n-did on';
+  const d1=$('#did-v1'), d2=$('#did-v2');
+  d1.textContent=s.v1st.startsWith('축소')?'축소됨':'트래픽 '+s.t1+'%'; d1.className='n-did'+(s.t1>0?' on':'');
+  d2.textContent=s.v2st==='없음'?'아직 없음':s.v2st==='폐기됨'?'폐기됨':s.mirror?'복사본만 (응답 버림)':'트래픽 '+s.t2+'%';
+  d2.className='n-did'+(s.v2st==='폐기됨'?' bad':(s.t2>0||s.mirror)?' on':'');
+}
+function renderDetail(){
+  const d=$('#detail');
+  if(!selected){
+    d.innerHTML='<p class="sec-label">상세</p><p class="hint">박스를 클릭해 보세요. 역할, 핵심 코드, 그 요소가 아는 것과 모르는 것이 여기에 나옵니다.</p>'+
+    '<div class="rules"><b>핵심 규칙 1</b> 모니터링은 트래픽을 직접 바꾸지 않는다. 판정 결과를 이벤트로 발행하고, 구독한 컨트롤러가 라우터 규칙을 바꾼다.<br><b>핵심 규칙 2</b> v1과 v2는 서로를 모르는 별개의 서비스다. 그래서 롤백은 v1을 다시 배포하는 일이 아니라 라우터 가중치를 되돌리는 일이다.</div>';
+    return;
+  }
+  const n=NODES[selected];
+  const code=esc(n.code(strategy)).replace(/(#.*)$/gm,'<span class="c">$1</span>');
+  const dep=(selected==='controller'||selected==='router')?' <span class="badge">'+STRATEGY[strategy].label+' 기준</span>':'';
+  d.innerHTML='<p class="sec-label">상세</p><h2>'+esc(n.name)+'</h2><div class="d-en">'+esc(n.en)+'</div>'+
+  '<h3>역할(책임)</h3><p>'+esc(n.role)+'</p>'+
+  '<h3>핵심 코드 예시'+dep+'</h3><pre><code>'+code+'</code></pre>'+
+  '<h3>경계</h3><p class="kn"><b>아는 것</b> '+esc(n.knows)+'</p><p class="kn"><b>모르는 것</b> '+esc(n.not)+'</p>';
+}
+function markNodes(){
+  const used=new Set(); steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  $$('.node[data-node]').forEach(el=>{
+    const id=el.dataset.node;
+    el.classList.remove('active','k-request','k-response','k-event','k-error');
+    el.classList.toggle('idle-skip',!used.has(id));
+    el.classList.toggle('selected',id===selected);
+    if(cur && cur.to===id) el.classList.add('active','k-'+cur.kind);
+  });
+  const pass=$('#tp-pass'), fl=$('#tp-fail');
+  pass.className='topic'; fl.className='topic';
+  if(cur && (cur.to==='bus'||cur.from==='bus')){ if(cur.kind==='error') fl.className='topic on err'; else pass.className='topic on'; }
+}
+function addLog(no,path,text,kind,extra){
+  const empty=logEl.querySelector('.log-empty'); if(empty) empty.remove();
+  const div=document.createElement('div');
+  div.className='log-line k-'+kind+(extra?' '+extra:'');
+  div.innerHTML='<span class="no">'+no+'</span><span class="path">'+esc(path)+'</span><span class="txt">'+esc(text)+'</span>';
+  logEl.appendChild(div); logEl.scrollTop=logEl.scrollHeight;
+}
+function syncButtons(){
+  btnOrder.disabled=playing;
+  btnStep.disabled=done;
+}
+
+/* ---------- 흐름 제어 ---------- */
+function rebuild(){
+  steps=buildSteps(strategy,fail);
+  let acc=Object.assign({},INIT);
+  steps.forEach(s=>{acc=Object.assign({},acc,s.state); s._state=acc;});
+}
+function reset(){
+  clearTimeout(timer); timer=null; playing=false; done=false; idx=0; cur=null; prev=null;
+  rebuild();
+  tokens.innerHTML=''; logEl.innerHTML='<div class="log-empty">아직 실행하지 않았습니다. "v2 배포 시작" 또는 "다음 단계"를 누르세요.</div>';
+  renderPhases(null); renderState(); markNodes(); drawWires(); syncButtons();
+}
+function doStep(){
+  if(idx>=steps.length) return;
+  prev=cur?cur._state:INIT;
+  cur=steps[idx]; idx++;
+  renderPhases(cur.ph,cur.kind==='error');
+  renderState(); markNodes(); drawWires();
+  moveToken(cur,DELAY[speed]);
+  addLog(idx,NAMES[cur.from]+' → '+NAMES[cur.to],cur.text,cur.kind);
+  if(idx>=steps.length){
+    done=true; playing=false; clearTimeout(timer); timer=null;
+    addLog('■',fail?'결과: 롤백':'결과: 성공',summary(strategy,fail),fail?'error':'response','sum '+(fail?'bad':'good'));
+  }
+  syncButtons();
+}
+function loop(){
+  if(!playing) return;
+  doStep();
+  if(playing) timer=setTimeout(loop,DELAY[speed]);
+}
+btnOrder.addEventListener('click',()=>{ reset(); playing=true; syncButtons(); timer=setTimeout(loop,120); });
+btnStep.addEventListener('click',()=>{
+  if(playing){ clearTimeout(timer); timer=null; playing=false; }
+  if(done) return;
+  doStep(); syncButtons();
+});
+btnReset.addEventListener('click',reset);
+chkFail.addEventListener('change',()=>{ fail=chkFail.checked; reset(); });
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{
+  speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',x===b?'true':'false'));
+}));
+function setStrategy(v){
+  strategy=v;
+  $$('[data-toggle="strategy"]').forEach(x=>x.setAttribute('aria-pressed',x.dataset.value===v?'true':'false'));
+  $('#strategy-note').innerHTML=STRATEGY[v].note;
+  reset(); renderDetail();
+}
+$$('[data-toggle="strategy"]').forEach(b=>b.addEventListener('click',()=>setStrategy(b.dataset.value)));
+$$('.node[data-node]').forEach(el=>el.addEventListener('click',()=>{
+  selected=el.dataset.node; markNodes(); renderDetail();
+}));
+let rz=null;
+window.addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(()=>{drawWires(); tokens.innerHTML='';},60); });
+window.addEventListener('load',drawWires);
+
+setStrategy('canary');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>분산 학습의 구조 (Distributed Training) — ML 시스템</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg); color:var(--text); font-family:var(--font); font-size:15px; line-height:1.6; padding:20px; overflow-x:hidden}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.35}
+h1 .en{font-weight:600; color:var(--muted); font-size:17px; margin-left:6px}
+.lead{margin:0 0 2px; color:var(--muted); max-width:980px}
+.ver{margin:0 0 14px; color:var(--muted); font-size:12px}
+.label{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.04em; margin:0 0 8px}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+code{font-family:var(--mono); font-size:.92em}
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px}
+.badge{display:inline-block; font-size:12px; background:var(--surface-2); border-radius:6px; padding:1px 8px; white-space:nowrap; font-weight:600}
+
+/* 맥락 카드 */
+#context{margin-bottom:14px}
+#context ul{list-style:none; margin:0; padding:0; display:grid; gap:6px}
+#context li{display:grid; grid-template-columns:210px minmax(0,1fr); gap:10px; align-items:start; font-size:14px}
+#context li .badge{justify-self:start; margin-top:2px}
+@media (max-width:819px){ #context li{grid-template-columns:minmax(0,1fr); gap:2px} }
+
+/* 컨트롤 바 */
+.controls{display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; margin-bottom:14px}
+.btn{font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer; background:var(--surface); color:var(--text); border:1px solid var(--border)}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.btns{display:flex; gap:8px}
+.field{display:flex; align-items:center; gap:6px; font-size:13.5px}
+.field .cap{font-size:13px; color:var(--muted); font-weight:600}
+.seg{display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg button{font:inherit; font-size:13.5px; padding:5px 11px; border:0; background:var(--surface); color:var(--text); cursor:pointer; white-space:nowrap}
+.seg button + button{border-left:1px solid var(--border)}
+.seg button[aria-pressed="true"]{background:#f7e9e1; color:#8a3f1f; font-weight:600; box-shadow:inset 0 0 0 1.5px var(--accent)}
+.seg button:first-child[aria-pressed="true"]{border-radius:7px 0 0 7px}
+.seg button:last-child[aria-pressed="true"]{border-radius:0 7px 7px 0}
+.check{display:flex; align-items:center; gap:6px; font-size:13.5px; cursor:pointer}
+.check input{width:16px; height:16px; accent-color:var(--error); margin:0}
+
+/* 본문 2단 */
+.main{display:grid; grid-template-columns:minmax(0,1.63fr) minmax(0,1fr); gap:14px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+.left{display:grid; gap:14px; min-width:0}
+
+/* 다이어그램 */
+#diagram{position:relative; z-index:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px; display:grid; gap:46px}
+#edges{position:absolute; left:0; top:0; width:100%; height:100%; z-index:1; pointer-events:none; overflow:visible}
+#edges path.e{fill:none; stroke:#a39c8c; stroke-width:1.25}
+#edges path.e.dash{stroke-dasharray:4 4}
+#edges marker path{fill:#8f8878}
+.row{display:grid; gap:10px; align-items:stretch}
+.row.top{grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,2fr)}
+.row.bottom{grid-template-columns:minmax(0,2.4fr) minmax(0,1fr)}
+body[data-mode="ps"] .row.bottom{grid-template-columns:minmax(0,1fr) minmax(0,2.4fr)}
+.group{position:relative; background:#faf8f3; border:1px solid var(--border); border-radius:var(--radius); padding:8px; display:flex; flex-direction:column; gap:8px; min-width:0}
+.group.proc{border-style:solid; border-color:#c9c2b1}
+.group.noproc{border-style:dashed}
+.group-label{position:relative; z-index:2; align-self:center; background:#faf8f3; padding:0 6px; font-size:11.5px; color:var(--muted); font-weight:600; text-align:center; line-height:1.35}
+.group-label small{display:block; font-weight:400; font-size:11px}
+.slots{display:grid; gap:8px; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); flex:1}
+#grp-workers .group-label, .row.bottom .group-label{margin-bottom:9px}
+.group.dim{background:#fcfbf8}
+.group.dim .group-label{opacity:.5}
+.node{position:relative; z-index:2; display:block; min-width:0; width:100%; font:inherit; color:var(--text); text-align:center; cursor:pointer; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:9px 6px; line-height:1.3; overflow-wrap:anywhere; word-break:keep-all; transition:background-color .2s, border-color .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{display:block; font-size:12.5px; font-weight:700}
+.node .sb{display:block; font-size:11px; color:var(--muted); margin-top:2px}
+.node .chip{display:block; margin:5px auto 0; font-family:var(--mono); font-size:10.5px; background:var(--surface-2); border-radius:6px; padding:1px 4px; min-height:17px}
+.node.virtual{border-style:dashed}
+.node.dim{opacity:.38}
+.node.selected{border:2px solid var(--accent); padding:8px 5px}
+.node.active{border-width:2px; padding:8px 5px}
+.node.active.request{border-color:var(--request); background:#e9f0f8}
+.node.active.response{border-color:var(--response); background:#e8f3ec}
+.node.active.event{border-color:var(--event); background:#f1ebf8}
+.node.active.error{border-color:var(--error); background:#f9e9e7}
+.node.dead, .node.dead.active{border:2px solid var(--error); padding:8px 5px; background:#f9e9e7}
+.node.dead .nm{text-decoration:line-through}
+.token{position:absolute; left:0; top:0; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; z-index:5; pointer-events:none; border:2px solid #fff; transition-property:transform; transition-timing-function:ease-in-out}
+.token.request{background:var(--request)} .token.response{background:var(--response)} .token.event{background:var(--event)} .token.error{background:var(--error)}
+.legend{display:flex; flex-wrap:wrap; gap:4px 14px; font-size:11.5px; color:var(--muted); margin-top:-30px}
+.legend i{display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; vertical-align:middle}
+@media (prefers-reduced-motion: reduce){ .token{display:none} .node{transition:none} }
+
+/* 상세 패널 */
+#detail{min-width:0}
+#detail h2{font-size:16px; margin:0 0 2px}
+#detail .sub{font-size:12.5px; color:var(--muted); margin:0 0 8px}
+#detail p{margin:0 0 8px; font-size:14px}
+#detail .unused{font-size:12.5px; color:var(--error); margin:0 0 8px}
+#detail dl{margin:8px 0 0; font-size:13.5px}
+#detail dt{font-weight:700; float:left; margin-right:6px}
+#detail dd{margin:0 0 4px}
+pre{margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px; padding:10px 12px; font-family:var(--mono); font-size:12px; line-height:1.55; overflow:auto; max-height:300px; white-space:pre; tab-size:4}
+.rules{margin:6px 0 0; padding-left:18px; font-size:14px}
+
+/* 내부 상태 */
+#state table{width:100%; border-collapse:collapse; font-size:12.5px; table-layout:fixed}
+#state th{font-size:11.5px; color:var(--muted); font-weight:600; text-align:left; padding:4px 6px; border-bottom:1px solid var(--border); line-height:1.3; vertical-align:bottom}
+#state td{padding:4px 6px; border-bottom:1px solid var(--surface-2); font-family:var(--mono); font-size:12px; overflow-wrap:anywhere; word-break:keep-all; vertical-align:top}
+#state td:first-child{font-family:var(--font); font-weight:600}
+#state td:nth-child(2){font-family:var(--font)}
+#state tr.sep td{border-top:1px solid var(--border); background:#faf8f3}
+#state td.chg{background:#fbe7c8; box-shadow:inset 0 0 0 1px #e0b36a}
+#state td.bad{color:var(--error)}
+#state .note{font-size:12px; color:var(--muted); margin:6px 0 0}
+
+/* 로그 */
+.below{display:grid; gap:14px; margin-top:14px}
+#log{max-height:230px; overflow:auto; font-size:13.5px}
+.log-line{display:grid; grid-template-columns:26px 190px minmax(0,1fr); gap:8px; padding:4px 0; border-bottom:1px solid var(--surface-2)}
+.log-line .no{color:var(--muted); font-family:var(--mono); font-size:12px; text-align:right; padding-top:2px}
+.log-line .route{font-weight:600; font-size:13px}
+.log-line.request .route{color:var(--request)} .log-line.response .route{color:var(--response)}
+.log-line.event .route{color:var(--event)} .log-line.error .route{color:var(--error)}
+.log-line.summary{background:var(--surface-2); border-radius:6px; padding:6px 8px; grid-template-columns:minmax(0,1fr); font-weight:600; border-bottom:0; margin-top:4px}
+.log-empty{color:var(--muted); font-size:13.5px}
+.two{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px}
+@media (max-width:819px){ .two{grid-template-columns:minmax(0,1fr)} .log-line{grid-template-columns:22px 120px minmax(0,1fr)} }
+.card h3{font-size:14.5px; margin:0 0 4px}
+.card p{margin:0; font-size:14px}
+.tools ul, .refs ul{margin:0; padding-left:18px; font-size:13.5px}
+.refs a{color:var(--request); overflow-wrap:anywhere}
+</style>
+</head>
+<body data-mode="ddp">
+
+<header>
+  <h1>분산 학습의 구조 <span class="en">Distributed Training</span></h1>
+  <p class="lead">같은 학습 코드의 복제본 여러 개가 데이터를 나눠 계산하고, 매 스텝 gradient를 맞춰 하나의 모델처럼 학습하는 구조. 맞추는 방법이 all-reduce냐 파라미터 서버냐에 따라 박스와 화살표가 달라진다.</p>
+  <p class="ver">PyTorch 2.16 문서(stable), TensorFlow 공식 가이드·튜토리얼, Horovod 문서 기준 (2026-12 확인). 숫자(gradient, 가중치)는 설명용 예시.</p>
+</header>
+
+<section id="context" class="card" aria-label="적용된 패턴">
+  <p class="label">적용된 패턴</p>
+  <ul>
+    <li><span class="badge">MSA와 닮은 점 · 다른 점</span><span>독립 프로세스가 네트워크로 통신하고 일부만 죽을 수 있다는 점은 MSA와 같지만, 서비스마다 다른 코드가 느슨하게 연결되는 MSA와 달리 여기서는 <b>같은 코드의 복제본이 매 스텝 강하게 동기화</b>된다.</span></li>
+    <li><span class="badge">Event-Driven (비동기 PS)</span><span>파라미터 서버 방식의 워커는 gradient를 보내고 다른 워커를 기다리지 않는다. 보내고 잊는 이벤트 방식과 같고, 그 대가가 stale gradient다.</span></li>
+    <li><span class="badge">기초 8종 밖: 데이터 병렬 + all-reduce</span><span>DDP 방식에는 중앙 조정자가 없다. 모든 워커가 같은 집단 통신(collective)에 동시에 참여해 같은 값을 받는, HPC에서 온 패턴이다.</span></li>
+  </ul>
+</section>
+
+<section class="controls" aria-label="컨트롤">
+  <div class="btns">
+    <button class="btn primary" id="btn-order">학습 스텝 1회 실행</button>
+    <button class="btn" id="btn-step">다음 단계</button>
+    <button class="btn" id="btn-reset">리셋</button>
+  </div>
+  <div class="field"><span class="cap">동기화 방식</span>
+    <div class="seg" id="mode">
+      <button data-toggle="mode" data-value="ddp" aria-pressed="true">데이터 병렬 · all-reduce (DDP)</button>
+      <button data-toggle="mode" data-value="ps" aria-pressed="false">파라미터 서버 (비동기)</button>
+    </div>
+  </div>
+  <div class="field"><span class="cap">속도</span>
+    <div class="seg" id="speed">
+      <button data-speed="slow" aria-pressed="false">느리게</button>
+      <button data-speed="normal" aria-pressed="true">보통</button>
+      <button data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+  </div>
+  <label class="check"><input type="checkbox" id="chk-fail"> 워커 1개 사망 (Worker 2)</label>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" aria-label="구조 다이어그램">
+      <svg id="edges" aria-hidden="true"><defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+      </defs><g id="edge-g"></g></svg>
+
+      <div class="row top">
+        <div class="group" data-group="store"><div class="group-label">저장소</div>
+          <div class="slots"><button class="node" data-node="ckpt"><span class="nm"></span><span class="sb"></span></button></div></div>
+        <div class="group" data-group="ctl"><div class="group-label">실행·조율 <small>학습 계산은 하지 않음</small></div>
+          <div class="slots">
+            <button class="node" data-node="coord"><span class="nm"></span><span class="sb"></span></button>
+            <button class="node" data-node="torchrun"><span class="nm"></span><span class="sb"></span></button>
+          </div></div>
+        <div class="group" data-group="data"><div class="group-label">데이터 <small>누가 어떤 샘플을 보는가</small></div>
+          <div class="slots">
+            <button class="node" data-node="data"><span class="nm"></span><span class="sb"></span></button>
+            <button class="node" data-node="shard"><span class="nm"></span><span class="sb"></span></button>
+          </div></div>
+      </div>
+
+      <div class="group proc" id="grp-workers" data-group="workers"><div class="group-label" id="lbl-workers"></div>
+        <div class="slots">
+          <button class="node" data-node="w0"><span class="nm"></span><span class="sb"></span><span class="chip"></span></button>
+          <button class="node" data-node="w1"><span class="nm"></span><span class="sb"></span><span class="chip"></span></button>
+          <button class="node" data-node="w2"><span class="nm"></span><span class="sb"></span><span class="chip"></span></button>
+          <button class="node" data-node="w3"><span class="nm"></span><span class="sb"></span><span class="chip"></span></button>
+        </div></div>
+
+      <div class="row bottom">
+        <div class="group noproc" data-group="coll"><div class="group-label">워커 간 집단 통신 <small>별도 프로세스가 아니다</small></div>
+          <div class="slots"><button class="node virtual" data-node="allreduce"><span class="nm"></span><span class="sb"></span></button></div></div>
+        <div class="group proc" data-group="ps"><div class="group-label">파라미터 서버 프로세스 <small>가중치 원본이 사는 곳</small></div>
+          <div class="slots"><button class="node" data-node="ps"><span class="nm"></span><span class="sb"></span><span class="chip"></span></button></div></div>
+      </div>
+
+      <div class="legend" aria-label="범례">
+        <span><i style="background:var(--request)"></i>요청</span>
+        <span><i style="background:var(--response)"></i>응답</span>
+        <span><i style="background:var(--event)"></i>이벤트·비동기</span>
+        <span><i style="background:var(--error)"></i>실패</span>
+        <span>실선 테두리 = 프로세스 경계 · 점선 = 프로세스 아님</span>
+      </div>
+    </section>
+
+    <section id="state" class="card" aria-label="내부 상태">
+      <p class="label">내부 상태 — 누가 어떤 값을 들고 있나</p>
+      <div id="state-body"></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="card" aria-live="polite"></aside>
+</div>
+
+<div class="below">
+  <section class="card" aria-label="단계별 로그">
+    <p class="label">단계별 로그</p>
+    <div id="log"><div class="log-empty">실행 버튼을 누르면 단계가 여기에 쌓입니다.</div></div>
+  </section>
+
+  <section class="two" aria-label="요약">
+    <div class="card"><p class="label">장점</p>
+      <h3>학습 루프는 거의 그대로, 처리량은 GPU 수만큼</h3>
+      <p>DDP에서 optimizer는 모델을 로컬 모델처럼 다룬다. 모델을 DDP로 감싸고 sampler를 바꾸는 것 외에 forward·backward·step 코드는 단일 GPU 때와 같다. 동기화는 backward 안에 숨어 있어서 모든 복제본이 매 스텝 같은 gradient를 받는다.</p></div>
+    <div class="card"><p class="label">이럴 땐 오버엔지니어링</p>
+      <h3>GPU 1장으로 한 시간이면 끝나는 학습</h3>
+      <p>매 스텝 통신 비용이 붙고, 배치 크기가 바뀌므로 학습률을 다시 맞춰야 한다. 프로세스가 4개가 되면 로그도 4벌이고, 한 프로세스의 문제로 전체가 멈추는 상황을 디버깅해야 하며, 체크포인트·재시작 코드까지 갖춰야 한다. 기다리는 한 시간보다 이 준비가 더 길다.</p></div>
+  </section>
+
+  <section class="card tools" aria-label="실제 도구">
+    <p class="label">실제 도구 — 이 박스들이 뭐라고 불리나</p>
+    <ul>
+      <li><b>PyTorch</b>: 워커 = <code>torchrun</code>이 띄운 rank별 프로세스, 복제본 = <code>DistributedDataParallel</code>로 감싼 모델, 샤딩 = <code>DistributedSampler</code>, all-reduce = <code>Reducer</code> + c10d <code>ProcessGroup</code>(NCCL · Gloo · MPI).</li>
+      <li><b>Horovod</b>: <code>hvd.DistributedOptimizer</code>가 allreduce로 gradient를 평균, <code>hvd.broadcast_parameters</code>가 rank 0의 초기값을 배포, 실행은 <code>horovodrun -np 4</code>.</li>
+      <li><b>TensorFlow</b>: 동기 all-reduce는 <code>MirroredStrategy</code> / <code>MultiWorkerMirroredStrategy</code>(CollectiveOps), 비동기는 <code>ParameterServerStrategy</code> + <code>ClusterCoordinator</code>. 작업 이름은 <code>chief</code>(coordinator) · <code>worker</code> · <code>ps</code>.</li>
+    </ul>
+  </section>
+
+  <section class="card refs" aria-label="참고 출처">
+    <p class="label">참고 출처</p>
+    <ul>
+      <li><a href="https://docs.pytorch.org/docs/stable/notes/ddp.html" target="_blank" rel="noopener">PyTorch — Distributed Data Parallel (design note)</a></li>
+      <li><a href="https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html" target="_blank" rel="noopener">PyTorch — torch.nn.parallel.DistributedDataParallel</a></li>
+      <li><a href="https://github.com/pytorch/pytorch/blob/main/torch/distributed/run.py" target="_blank" rel="noopener">PyTorch — torchrun (torch/distributed/run.py 모듈 설명)</a></li>
+      <li><a href="https://github.com/pytorch/pytorch/blob/main/torch/utils/data/distributed.py" target="_blank" rel="noopener">PyTorch — DistributedSampler 소스</a></li>
+      <li><a href="https://www.tensorflow.org/guide/distributed_training" target="_blank" rel="noopener">TensorFlow — Distributed training with TensorFlow</a></li>
+      <li><a href="https://www.tensorflow.org/tutorials/distribute/parameter_server_training" target="_blank" rel="noopener">TensorFlow — Parameter server training with ParameterServerStrategy</a></li>
+      <li><a href="https://www.tensorflow.org/tutorials/distribute/multi_worker_with_keras" target="_blank" rel="noopener">TensorFlow — Multi-worker training with Keras (Fault tolerance)</a></li>
+      <li><a href="https://horovod.readthedocs.io/en/stable/summary_include.html" target="_blank" rel="noopener">Horovod — Usage</a></li>
+    </ul>
+  </section>
+</div>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const W=['w0','w1','w2','w3'];
+const diagram=$('#diagram'), edgeG=$('#edge-g'), logEl=$('#log'), detail=$('#detail');
+const btnOrder=$('#btn-order'), btnStep=$('#btn-step'), btnReset=$('#btn-reset'), chkFail=$('#chk-fail');
+const nodeEl={}; $$('.node[data-node]').forEach(n=>nodeEl[n.dataset.node]=n);
+const SPEED={slow:1400, normal:800, fast:400};
+const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let mode='ddp', speed='normal', steps=[], idx=0, timer=null, playing=false, runId=0, selected=null;
+let state={}, prevCells={};
+
+/* ---------- 박스 이름 (방식별) ---------- */
+const LABEL={
+  ddp:{
+    ckpt:['Checkpoint','rank 0만 저장'], coord:['Coordinator','이 방식에는 없음'], torchrun:['torchrun','프로세스 실행·감시·재시작'],
+    data:['Dataset','인덱스 0–15'], shard:['Distributed<wbr>Sampler','indices[rank::4]'],
+    w:['모델 복제본 + optimizer'], allreduce:['all-reduce (ProcessGroup)','모두가 내고, 모두가 같은 평균을 받는다'], ps:['Parameter Server','이 방식에는 없음']
+  },
+  ps:{
+    ckpt:['Checkpoint','coordinator가 저장'], coord:['Coordinator (chief)','step_fn 예약 · 실패 처리'], torchrun:['torchrun','이 방식에는 없음'],
+    data:['dataset_fn','같은 데이터, 인덱스 0–15'], shard:['per-worker dataset','워커마다 따로 섞음'],
+    w:['step_fn 실행 · 원본 없음'], allreduce:['all-reduce','이 방식에는 없음'], ps:['Parameter Server (ps)','변수 보관 · 도착한 순서대로 갱신']
+  }
+};
+const USED={ddp:['ckpt','torchrun','data','shard','w0','w1','w2','w3','allreduce'], ps:['ckpt','coord','data','shard','w0','w1','w2','w3','ps']};
+const NAME=id=>{ if(id[0]==='w'&&id.length===2) return 'Worker '+id[1]; return LABEL[mode][id][0].replace('<wbr>',''); };
+
+/* ---------- 연결선 (방식별) ---------- */
+const EDGES={
+  ddp:[['torchrun','grp-workers','dash'],['data','shard'],...W.map(w=>['shard',w]),...W.map(w=>[w,'allreduce','both']),
+       ['w0','ckpt']],
+  ps:[['coord','grp-workers'],['data','shard'],...W.map(w=>['shard',w]),...W.map(w=>[w,'ps','both']),['coord','ckpt']]
+};
+
+/* ---------- 흐름 ---------- */
+const all=(o,ids)=>{const r={}; (ids||W).forEach(w=>r[w]=Object.assign({},o)); return r;};
+const fan=(a,b)=>Array.isArray(a)?a.map(x=>[x,b]):b.map(x=>[a,x]);
+const self=ids=>ids.map(x=>[x,x]);
+const ALIVE=['w0','w1','w3'];
+
+function flow(m,fail){
+  if(m==='ddp'){
+    const head=[
+      {fan:fan('torchrun',W), kind:'request', label:'torchrun → Worker 0–3', text:'같은 train.py를 프로세스 4개로 띄운다. 코드는 같고, 환경 변수 RANK · LOCAL_RANK · WORLD_SIZE=4 로 자기 번호만 다르게 받는다.', state:all({st:'실행 중'})},
+      {fan:fan('w0',['w1','w2','w3']), kind:'request', label:'Worker 0 → Worker 1–3', text:'DDP 생성자가 rank 0의 state_dict()를 나머지 프로세스에 broadcast 한다. 출발점이 같아야 끝까지 같다.', state:all({w:'1.000', ver:'v0'})},
+      {from:'data', to:'shard', kind:'request', text:'DistributedSampler가 인덱스 16개를 rank별로 겹치지 않게 나눈다. 모든 rank가 같은 순서를 만들고 자기 몫만 집는다: indices[rank::4].'},
+      {fan:fan('shard',W), kind:'request', label:'DistributedSampler → Worker 0–3', text:'batch_size=2의 첫 배치. 워커마다 서로 다른 샘플을 본다(shuffle=False로 둔 예시).', state:{w0:{batch:'[0, 4]'},w1:{batch:'[1, 5]'},w2:{batch:'[2, 6]'},w3:{batch:'[3, 7]'}}}
+    ];
+    if(!fail) return {steps:head.concat([
+      {fan:self(W), kind:'request', label:'Worker 0–3 (각자)', text:'forward → loss.backward(). 각자 자기 배치로 로컬 gradient를 계산한다. 값이 서로 다르다.', state:{w0:{g:'0.40'},w1:{g:'0.20'},w2:{g:'0.60'},w3:{g:'0.40'}}},
+      {fan:fan(W,'allreduce'), kind:'request', label:'Worker 0–3 → all-reduce', text:'backward 도중 autograd hook이 gradient 준비를 알리고, 버킷이 차면 Reducer가 그 버킷의 all-reduce를 비동기로 시작한다. 받는 서버는 없고 워커끼리 주고받는다.', state:{srv:{sync:'합 1.60 계산 중'}}},
+      {fan:fan('allreduce',W), kind:'response', label:'all-reduce → Worker 0–3', text:'모든 프로세스가 같은 평균 0.40을 받아 param.grad에 쓴다. 로컬 gradient는 평균으로 대체된다.', state:Object.assign(all({sync:'0.40'}),{srv:{sync:'평균 0.40 (= 1.60 / 4)'}})},
+      {fan:self(W), kind:'request', label:'Worker 0–3 (각자)', text:'optimizer.step(). 통신 없이 각자 w ← 1.000 − 0.1 × 0.40. 같은 출발점에 같은 gradient를 적용했으니 결과도 같다.', state:all({w:'0.960', ver:'v1'})},
+      {from:'w0', to:'ckpt', kind:'request', text:'일반적으로 rank 0 하나만 체크포인트를 쓴다(주기적으로). 복제본이 모두 같으니 하나면 충분하고, 여러 프로세스가 같은 파일을 쓰는 것도 피한다.', state:{ckpt:{w:'0.960', ver:'v1', st:'저장됨'}}}
+    ]), summary:'결과: 복제본 4개가 모두 w=0.960 (v1). 가중치를 주고받은 적은 없다. 평균된 gradient만 오갔고, 갱신은 각자 했다.'};
+    return {steps:head.concat([
+      {fan:self(ALIVE), kind:'request', label:'Worker 0, 1, 3 (각자)', text:'forward → loss.backward(). 로컬 gradient를 계산한다.', state:{w0:{g:'0.40'},w1:{g:'0.20'},w3:{g:'0.40'}}},
+      {from:'w2', to:'w2', kind:'error', label:'Worker 2 사망', text:'Worker 2 프로세스가 backward 도중 죽는다(예: GPU 메모리 부족, 노드 회수).', state:{w2:{st:'사망', g:'—', w:'—', ver:'—'}}},
+      {fan:fan(ALIVE,'allreduce'), kind:'error', label:'Worker 0, 1, 3 → all-reduce', text:'all-reduce는 참가자 전원의 값이 있어야 끝난다. 한 명이 빠지면 나머지는 일반적으로 통신 오류로 끝나거나 응답을 기다리며 멈춘다. 셋이서만 계속하는 경로는 없다.', state:Object.assign(all({sync:'완료 불가'},ALIVE),{srv:{sync:'Worker 2의 값이 오지 않음'}})},
+      {fan:fan('torchrun',ALIVE), kind:'error', label:'torchrun → Worker 0, 1, 3', text:'torchrun이 워커 실패를 감지하고, 살아 있는 워커도 모두 즉시 종료시킨다. 워커 1개의 실패가 그룹 전체의 실패다.', state:all({st:'종료됨', g:'—', sync:'—', w:'—', ver:'—', batch:'—'},ALIVE)},
+      {fan:fan('torchrun',W), kind:'request', label:'torchrun → Worker 0–3', text:'워커 그룹 전체를 다시 띄운다(--max-restarts=3 중 1회 사용). 재시작 횟수를 다 쓰면 작업은 실패로 끝난다.', state:Object.assign(all({st:'재시작 1/3', g:'—', sync:'—', w:'—', ver:'—', batch:'—'}),{srv:{sync:'—'}})},
+      {fan:fan('ckpt',W), kind:'response', label:'Checkpoint → Worker 0–3', text:'모든 워커가 마지막 체크포인트를 읽어 다시 같은 상태가 된다. 체크포인트 이후의 진행은 사라진다. 그래서 주기적으로 저장해 두어야 한다.', state:all({st:'실행 중', w:'1.000', ver:'v0'})}
+    ]), summary:'결과: 스텝 실패 → 전체 재시작. 가중치는 체크포인트 시점인 w=1.000 (v0)으로 돌아갔다. 동기 방식에서는 워커 1개의 실패가 작업 전체의 실패가 된다.'};
+  }
+  const head=[
+    {from:'coord', to:'ps', kind:'request', text:'strategy.scope() 안에서 만든 모델 변수는 파라미터 서버에 놓인다. 가중치 원본은 이 한 곳뿐이다.', state:Object.assign(all({st:'대기'}),{srv:{w:'1.000', ver:'v0', st:'실행 중', sync:'적용 0건'}})},
+    {from:'data', to:'shard', kind:'request', text:'coordinator.create_per_worker_dataset(): 데이터셋 자체가 아니라 데이터셋을 만드는 함수를 워커에 보낸다.'},
+    {fan:fan('shard',W), kind:'request', label:'per-worker dataset → Worker 0–3', text:'워커마다 함수를 실행해 자기 데이터셋을 만든다. 같은 데이터를 워커마다 다르게 섞은 것이라, DistributedSampler와 달리 겹치지 않는다는 보장이 없다.'},
+    {fan:fan('coord',W), kind:'event', label:'Coordinator → Worker 0–3', text:'coordinator.schedule(step_fn) 4번. 큐에 넣고 RemoteValue를 즉시 돌려받는다. 끝나기를 기다리지 않고, 어느 워커가 실행할지도 정하지 않는다.', state:all({st:'실행 중'})},
+    {fan:fan('ps',W), kind:'response', label:'Parameter Server → Worker 0–3', text:'각 워커가 step_fn 안에서 PS의 변수를 읽어 온다(pull). 지금은 넷 다 v0을 읽었다. 배치는 각자 데이터셋에서 꺼낸다(인덱스 9가 겹침).', state:{w0:{batch:'[3, 9]',w:'1.000',ver:'v0 읽음'},w1:{batch:'[0, 12]',w:'1.000',ver:'v0 읽음'},w2:{batch:'[7, 2]',w:'1.000',ver:'v0 읽음'},w3:{batch:'[9, 5]',w:'1.000',ver:'v0 읽음'}}}
+  ];
+  if(!fail) return {steps:head.concat([
+    {fan:self(W), kind:'request', label:'Worker 0–3 (각자)', text:'forward → gradient 계산. 워커마다 끝나는 시각이 다르고, 서로 기다리지 않는다.', state:{w0:{g:'0.40'},w1:{g:'0.20'},w2:{g:'0.60'},w3:{g:'0.40'}}},
+    {from:'w0', to:'ps', kind:'event', text:'가장 먼저 끝난 Worker 0이 gradient 0.40을 적용한다(push). 서버의 변수가 바로 바뀐다: 1.000 − 0.1 × 0.40.', state:{w0:{sync:'v0에 적용 · 지연 0'}, srv:{w:'0.960', ver:'v1', sync:'적용 1건'}}},
+    {from:'w1', to:'ps', kind:'event', text:'Worker 1의 0.20은 v0을 보고 계산했는데 v1에 적용된다. 이미 지나간 가중치 기준의 gradient, 즉 stale gradient다.', state:{w1:{sync:'v1에 적용 · 지연 1'}, srv:{w:'0.940', ver:'v2', sync:'적용 2건'}}},
+    {from:'w2', to:'ps', kind:'event', text:'Worker 2의 0.60도 v0 기준인데 v2에 적용된다. 0.940 − 0.1 × 0.60.', state:{w2:{sync:'v2에 적용 · 지연 2'}, srv:{w:'0.880', ver:'v3', sync:'적용 3건'}}},
+    {from:'w3', to:'ps', kind:'event', text:'가장 느린 Worker 3의 0.40은 세 번 갱신된 뒤의 v3에 적용된다.', state:{w3:{sync:'v3에 적용 · 지연 3'}, srv:{w:'0.840', ver:'v4', sync:'적용 4건'}}},
+    {from:'coord', to:'ckpt', kind:'request', text:'coordinator.join()으로 예약한 함수가 모두 끝나길 기다린 뒤, coordinator가 체크포인트를 쓴다.', state:{ckpt:{w:'0.840', ver:'v4', st:'저장됨'}}}
+  ]), summary:'결과: 가중치 원본은 PS의 w=0.840 (v4). 같은 gradient 4개로 DDP는 1번(평균) 갱신했고 비동기 PS는 4번 갱신했다. 워커가 들고 있는 v0은 이미 옛 값이다.'};
+  return {steps:head.concat([
+    {fan:self(ALIVE), kind:'request', label:'Worker 0, 1, 3 (각자)', text:'forward → gradient 계산. 서로 기다리지 않는다.', state:{w0:{g:'0.40'},w1:{g:'0.20'},w3:{g:'0.40'}}},
+    {from:'w2', to:'w2', kind:'error', label:'Worker 2 사망', text:'Worker 2 프로세스가 계산 도중 죽는다. 이 워커는 가중치 원본을 갖고 있지 않으므로 잃는 것은 진행 중이던 step 하나다.', state:{w2:{st:'사망', g:'—', w:'—', ver:'—', batch:'—'}}},
+    {from:'w0', to:'ps', kind:'event', text:'Worker 0은 평소대로 gradient 0.40을 적용한다.', state:{w0:{sync:'v0에 적용 · 지연 0'}, srv:{w:'0.960', ver:'v1', sync:'적용 1건'}}},
+    {from:'w1', to:'ps', kind:'event', text:'Worker 1도 계속한다. 0.960 − 0.1 × 0.20.', state:{w1:{sync:'v1에 적용 · 지연 1'}, srv:{w:'0.940', ver:'v2', sync:'적용 2건'}}},
+    {from:'w3', to:'ps', kind:'event', text:'Worker 3도 계속한다. 애초에 서로를 기다린 적이 없으므로 한 워커의 사망이 나머지를 막지 않는다.', state:{w3:{sync:'v2에 적용 · 지연 2'}, srv:{w:'0.900', ver:'v3', sync:'적용 3건'}}},
+    {from:'coord', to:'w2', kind:'error', text:'coordinator가 Worker 2에 보낸 함수가 끝나지 못했음을 알게 된다. 워커 실패 처리는 coordinator에 내장되어 있다.'},
+    {from:'coord', to:'w1', kind:'event', text:'같은 step_fn을 다른 가용 워커에서 다시 실행한다. 그래서 함수 하나가 두 번 이상 실행될 수도 있다(정확히 한 번 보장은 없음).', state:{w1:{st:'재시도 실행', batch:'[11, 6]', g:'—', sync:'—'}}},
+    {from:'ps', to:'w1', kind:'response', text:'Worker 1이 최신 값 v3을 읽고 새 배치로 gradient 0.50을 계산한다.', state:{w1:{w:'0.900', ver:'v3 읽음', g:'0.50'}}},
+    {from:'w1', to:'ps', kind:'event', text:'0.900 − 0.1 × 0.50. 예약한 4개의 step이 모두 실행되었다.', state:{w1:{sync:'v3에 적용 · 지연 0', st:'실행 중'}, srv:{w:'0.850', ver:'v4', sync:'적용 4건'}}},
+    {from:'coord', to:'ckpt', kind:'request', text:'coordinator.join() 후 체크포인트 저장. 워커가 죽었어도 작업은 중단되지 않았다.', state:{ckpt:{w:'0.850', ver:'v4', st:'저장됨'}}}
+  ]), summary:'결과: 워커 3개로 중단 없이 완료, PS의 w=0.850 (v4). 단, 워커가 죽은 경우에 한한다. 파라미터 서버가 죽으면 coordinator가 UnavailableError를 내고, coordinator를 재시작해 체크포인트에서 복구해야 한다.'};
+}
+
+/* ---------- 상세 패널 내용 ---------- */
+const workerDetail={
+  ddp:{sub:'torchrun이 띄운 프로세스 · GPU 1장', role:'모델 전체의 복제본과 자기 optimizer를 가진 독립 프로세스다. 자기 배치로 forward/backward를 하고, backward 안에서 다른 복제본과 gradient를 평균한 뒤, 갱신은 통신 없이 로컬에서 한다. 네 프로세스가 실행하는 코드는 완전히 같고 rank만 다르다.',
+    code:`model = nn.Linear(10, 10).to(rank)
+ddp_model = DDP(model, device_ids=[rank])  # rank 0의 값으로 시작
+optimizer = optim.SGD(ddp_model.parameters(), lr=0.1)
+
+for x, y in loader:                      # 이 rank의 샤드만 나온다
+    optimizer.zero_grad()
+    loss_fn(ddp_model(x), y).backward()  # 이 안에서 gradient 평균
+    optimizer.step()                     # 로컬 갱신, 통신 없음`,
+    knows:'자기 rank, 자기 배치, 모델 전체, process group(누가 참가자인지).', not:'다른 워커의 배치와 로컬 gradient. 받는 것은 평균뿐이다.'},
+  ps:{sub:'tf.distribute.Server를 띄우고 coordinator의 요청을 기다리는 프로세스', role:'coordinator가 보낸 step_fn을 실행하는 계산 일꾼이다. 가중치 원본을 갖지 않는다. 변수를 읽으면 PS에서 가져오고, apply_gradients는 PS에 놓인 변수를 바꾼다. 다른 워커와는 한 번도 직접 통신하지 않는다.',
+    code:`@tf.function   # 공식 튜토리얼의 step_fn을 단순화 (metric·reduce 생략)
+def step_fn(iterator):
+    def replica_fn(x, y):
+        with tf.GradientTape() as tape:      # 변수 읽기 = PS에서 가져옴
+            loss = tf.nn.compute_average_loss(loss_obj(y, model(x, training=True)))
+        grads = tape.gradient(loss, model.trainable_variables)
+        # PS의 변수를 갱신한다. 다른 워커를 기다리지 않는다
+        optimizer.apply_gradients(zip(grads, model.trainable_variables))
+        return loss
+    return strategy.run(replica_fn, args=next(iterator))`,
+    knows:'받은 step_fn, 자기 데이터셋, PS의 주소.', not:'다른 워커의 존재와 진행 상황, 자기가 읽은 값이 아직 최신인지.'}
+};
+const DETAIL={
+  ckpt:{
+    ddp:{sub:'공유 저장소의 파일', role:'전체 재시작이 기본 복구 방법이므로 체크포인트가 곧 내결함성이다. 복제본이 모두 같으니 일반적으로 rank 0 하나만 저장하고, 재시작 때는 모든 프로세스가 같은 파일을 읽는다. 읽을 때는 프로세스마다 자기 장치로 옮기도록 map_location을 맞춘다.',
+      code:`if rank == 0:                          # 한 프로세스만 저장
+    torch.save({"model": ddp_model.module.state_dict(),
+                "step": step}, path)
+
+# 재시작 시: 모든 프로세스가 읽되, 각자 자기 장치로
+ckpt = torch.load(path, map_location=f"cuda:{rank}")
+ddp_model.module.load_state_dict(ckpt["model"])`,
+      knows:'저장 시점의 가중치와 step.', not:'그 뒤에 진행된 step. 저장 이후의 계산은 실패 시 사라진다.'},
+    ps:{sub:'공유 저장소의 파일', role:'coordinator가 체크포인트를 쓴다. 워커 실패는 체크포인트 없이도 넘어가지만, 파라미터 서버나 coordinator가 죽으면 coordinator를 재시작해 여기서 복구해야 한다. 진행 정도는 optimizer.iterations로 대략 추정한다.',
+      code:`checkpoint_manager = tf.train.CheckpointManager(
+    tf.train.Checkpoint(model=model, optimizer=optimizer),
+    checkpoint_dir, max_to_keep=3)
+if checkpoint_manager.latest_checkpoint:   # 재시작이면 복구부터
+    checkpoint_manager.checkpoint.restore(
+        checkpoint_manager.latest_checkpoint)
+
+coordinator.join()             # 예약한 step이 끝난 뒤에 저장
+checkpoint_manager.save()`,
+      knows:'저장 시점의 변수 값과 optimizer 상태.', not:'어느 워커의 어떤 step까지 반영되었는지 정확히는 모른다.'}},
+  coord:{
+    ps:{sub:'작업 이름 chief · 학습 프로그램이 실제로 도는 곳', role:'사용자의 학습 루프가 실행되는 프로세스다. 변수 같은 자원을 만들고, step_fn을 큐에 넣어 워커에 나눠 보내고, 체크포인트를 쓰고, 작업 실패를 처리한다. 스스로는 gradient를 계산하지 않는다.',
+      code:`strategy = tf.distribute.ParameterServerStrategy(cluster_resolver)
+coordinator = tf.distribute.coordinator.ClusterCoordinator(strategy)
+
+for _ in range(steps_per_epoch):
+    # 큐에 넣고 RemoteValue를 바로 돌려받는다 (기다리지 않음)
+    coordinator.schedule(step_fn, args=(per_worker_iterator,))
+coordinator.join()     # 예약한 함수가 모두 끝날 때까지 대기`,
+      knows:'클러스터 구성(TF_CONFIG), 예약한 함수의 큐, 어느 워커가 응답하지 않는지.', not:'각 gradient가 어떤 버전의 가중치로 계산되었는지.'}},
+  torchrun:{
+    ddp:{sub:'노드마다 도는 실행기', role:'같은 스크립트를 워커 프로세스 여러 개로 띄우고 RANK · LOCAL_RANK · WORLD_SIZE를 환경 변수로 넣어 준다. 워커가 하나라도 실패하면 전원을 멈추고 max_restarts 한도 안에서 전원을 다시 띄운다. 학습 내용에는 관여하지 않는다.',
+      code:`# 셸: torchrun --nproc-per-node=4 --max-restarts=3 train.py
+import os
+import torch.distributed as dist
+
+def main():
+    rank = int(os.environ["LOCAL_RANK"])   # torchrun이 넣어 준 값
+    dist.init_process_group("nccl")        # 4개 프로세스가 서로를 찾는다
+    load_checkpoint(path)                  # 사용자 함수: 재시작이면 이어서
+    train(rank)`,
+      knows:'워커 프로세스의 생사, 재시작 횟수.', not:'모델, gradient, 몇 번째 step인지. 이어 가기는 스크립트의 체크포인트 코드가 할 일이다.'}},
+  data:{
+    ddp:{sub:'torch.utils.data.Dataset', role:'모든 워커가 같은 Dataset 객체 정의를 가진다. 나누는 일은 Dataset이 아니라 sampler가 한다. 크기가 일정하고 같은 인덱스가 언제나 같은 샘플을 돌려줘야 rank별 분할이 겹치지 않는다.',
+      code:`class ToyDataset(torch.utils.data.Dataset):
+    def __len__(self):
+        return 16                    # 인덱스 0..15
+    def __getitem__(self, i):
+        return self.x[i], self.y[i]
+
+# 크기와 순서가 고정이어야 rank별 분할이 성립한다
+dataset = ToyDataset()`,
+      knows:'인덱스 → 샘플.', not:'워커가 몇 개인지, 누가 어떤 인덱스를 가져가는지.'},
+    ps:{sub:'tf.data.Dataset을 만드는 함수', role:'데이터셋 객체는 프로세스 경계를 넘어 전달할 수 없으므로, 만드는 함수를 넘긴다. 워커들이 서로 동기화하지 않아 끝나는 시점이 다르기 때문에 shuffle과 repeat를 걸고, epoch는 step 수로 정한다.',
+      code:`def dataset_fn(input_context=None):
+    ds = tf.data.Dataset.from_tensor_slices((x, y))
+    # 워커마다 다르게 섞이고, 끝나지 않도록 repeat
+    return ds.shuffle(16).repeat().batch(2)
+
+# epoch의 길이는 데이터 끝이 아니라 step 수로 정한다
+steps_per_epoch = 4`,
+      knows:'데이터를 읽고 섞는 방법.', not:'다른 워커가 이미 본 샘플.'}},
+  shard:{
+    ddp:{sub:'torch.utils.data.distributed.DistributedSampler', role:'DDP 자체는 입력을 나눠 주지 않는다. 각 프로세스가 자기 sampler를 만들고, 모든 rank가 같은 seed로 같은 순열을 만든 다음 자기 rank 몫만 취한다. 조율하는 통신 없이도 서로 겹치지 않는 이유다.',
+      code:`sampler = DistributedSampler(dataset, shuffle=False)
+loader = DataLoader(dataset, batch_size=2, sampler=sampler)
+
+# 내부(단순화): 같은 순열에서 자기 몫만 집는다
+#   indices = indices[rank : total_size : num_replicas]
+for epoch in range(n_epochs):
+    sampler.set_epoch(epoch)   # shuffle=True면 epoch마다 호출
+    train(loader)`,
+      knows:'자기 rank, 전체 복제본 수, 데이터셋 길이, seed와 epoch.', not:'다른 프로세스의 sampler. 약속된 규칙만으로 나뉜다.'},
+    ps:{sub:'ClusterCoordinator.create_per_worker_dataset', role:'워커마다 데이터셋을 하나씩 만들게 한다. 워커들이 동등하다고 가정하므로, 각 워커의 데이터셋은 같은 내용을 다르게 섞은 것이다. 워커가 죽었다 돌아오면 coordinator가 데이터셋을 다시 만들게 한다.',
+      code:`def per_worker_dataset_fn():
+    return strategy.distribute_datasets_from_function(dataset_fn)
+
+# 각 워커에서 함수가 실행되어 데이터셋이 하나씩 생긴다
+per_worker_dataset = coordinator.create_per_worker_dataset(
+    per_worker_dataset_fn)
+per_worker_iterator = iter(per_worker_dataset)`,
+      knows:'워커 목록, 데이터셋을 만드는 함수.', not:'샘플별 방문 여부. 모든 샘플을 정확히 한 번 본다는 보장이 없다.'}},
+  allreduce:{
+    ddp:{sub:'Reducer + c10d ProcessGroup (NCCL · Gloo · MPI)', role:'프로세스가 아니라 워커들이 함께 수행하는 통신 연산이다. 각 워커 안의 Reducer가 gradient를 버킷으로 묶어 버킷 단위로 all-reduce를 걸고, 끝나면 평균을 param.grad에 쓴다. 모든 프로세스가 같은 버킷 순서로 호출해야 하며, 어긋나면 결과가 틀리거나 멈춘다.',
+      code:`# 각 워커 안의 Reducer 동작을 단순화 (실제 구현은 C++)
+def on_grad_ready(param):              # 파라미터마다 autograd hook
+    bucket = bucket_of[param]
+    bucket.mark_ready(param)
+    if bucket.all_ready():
+        # 모든 프로세스의 같은 버킷을 합산 (비동기로 시작)
+        work = process_group.allreduce(bucket.flat_grads)
+        pending.append((bucket, work))
+# backward 끝: 기다렸다가 평균을 param.grad에 쓴다`,
+      knows:'참가 프로세스 목록, 버킷 구성.', not:'모델의 의미, optimizer. 텐서를 더해서 모두에게 돌려줄 뿐이다.'}},
+  ps:{
+    ps:{sub:'작업 이름 ps · 여러 대로 늘릴 수 있음', role:'모델 변수와 optimizer 상태가 실제로 놓이는 프로세스다. 워커가 읽으면 현재 값을 주고, 갱신 연산이 오면 도착한 순서대로 적용한다. 기본 동작에서는 워커들 사이를 동기화하지 않는다. 변수가 크면 여러 ps에 나눠 담는다.',
+      code:`# TF 2.16+ : legacy optimizer는 Keras 2(tf_keras)에만 있다. import 전에 설정
+os.environ["TF_USE_LEGACY_KERAS"] = "1"   # 공식 튜토리얼의 전제
+with strategy.scope():
+    # 이 안에서 만든 변수는 "ps" 작업에 놓인다
+    model = tf.keras.Sequential([tf.keras.layers.Dense(1)])
+    optimizer = tf.keras.optimizers.legacy.SGD(0.1)
+# 서버에서 일어나는 일을 단순화 (version은 설명용)
+def apply(grad):
+    w.assign_sub(lr * grad)   # 도착한 순서대로, 기다리지 않음
+    version += 1`,
+      knows:'변수의 현재 값.', not:'gradient가 어떤 버전을 보고 계산되었는지. 오래된 gradient도 그대로 적용한다.'}}
+};
+function detailFor(id){
+  if(id[0]==='w'&&id.length===2){ const d=workerDetail[mode]; return Object.assign({name:'Worker '+id[1]+(mode==='ddp'?' (rank '+id[1]+')':'')}, d); }
+  const d=DETAIL[id]; const own=d[mode]?mode:Object.keys(d)[0];
+  return Object.assign({name:LABEL[own][id][0].replace('<wbr>',''), unused:own!==mode}, d[own]);
+}
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function showDetail(id){
+  selected=id; $$('.node').forEach(n=>n.classList.toggle('selected', n.dataset.node===id));
+  if(!id){
+    detail.innerHTML='<p class="label">상세</p><h2>박스를 클릭해 보세요</h2><p class="sub">역할, 핵심 코드, 아는 것과 모르는 것이 여기에 나옵니다.</p>'+
+      '<p style="margin-top:8px"><b>핵심 규칙</b></p><ul class="rules">'+
+      (mode==='ddp'
+        ?'<li>중앙 서버가 없다. 워커는 모두 동등하고, 각자 모델 전체를 가진다.</li><li>오가는 것은 gradient뿐이다. 같은 출발점에 같은 평균 gradient를 적용하므로 가중치는 보내지 않아도 같다.</li><li>모두가 매 스텝 서로를 기다린다. 그래서 한 명이 빠지면 전체가 멈춘다.</li>'
+        :'<li>가중치 원본은 파라미터 서버 한 곳에만 있다. 워커는 읽어 와서 쓰고 갱신을 보낸다.</li><li>워커는 서로를 모르고 기다리지도 않는다. 그래서 gradient가 옛 가중치 기준일 수 있다(stale).</li><li>워커는 대체 가능하다. 죽으면 다른 워커가 그 일을 받는다.</li>')+'</ul>';
+    return;
+  }
+  const d=detailFor(id);
+  detail.innerHTML='<p class="label">상세</p><h2>'+esc(d.name)+'</h2><p class="sub">'+esc(d.sub)+'</p>'+
+    (d.unused?'<p class="unused">지금 선택한 방식에서는 쓰이지 않는 박스입니다. 아래는 다른 방식에서의 역할입니다.</p>':'')+
+    '<p>'+esc(d.role)+'</p><pre><code>'+esc(d.code)+'</code></pre>'+
+    '<dl><dt>아는 것</dt><dd>'+esc(d.knows)+'</dd><dt>모르는 것</dt><dd>'+esc(d.not)+'</dd></dl>';
+}
+
+/* ---------- 상태 패널 ---------- */
+function initState(){
+  const s={}; W.forEach(w=>s[w]={st:'시작 전'});
+  s.srv=mode==='ddp'?{st:'서버 없음'}:{st:'시작 전'};
+  s.ckpt={st:'이전 저장분', w:'1.000', ver:'v0'};
+  return s;
+}
+function renderState(first){
+  const cols=[['st','상태'],['batch','배치 인덱스'],['g','로컬 gradient'],['sync',mode==='ddp'?'동기화 후 gradient':'서버에 적용된 시점'],['w',mode==='ddp'?'가중치 w':'가중치 w (워커는 읽은 값)'],['ver','가중치 버전']];
+  const rows=W.map(w=>[w,'Worker '+w[1]]).concat([['srv',mode==='ddp'?'all-reduce':'Parameter Server'],['ckpt','Checkpoint']]);
+  const cur={};
+  let h='<table><thead><tr><th style="width:17%">프로세스</th>'+cols.map(c=>'<th>'+c[1]+'</th>').join('')+'</tr></thead><tbody>';
+  rows.forEach(([id,nm])=>{
+    h+='<tr'+(id==='srv'?' class="sep"':'')+'><td>'+nm+'</td>';
+    cols.forEach(([k])=>{ const v=(state[id]&&state[id][k])||'—'; const key=id+'.'+k; cur[key]=v;
+      const chg=!first&&prevCells[key]!==undefined&&prevCells[key]!==v;
+      const bad=/사망|종료됨|완료 불가|오지 않음/.test(v);
+      h+='<td class="'+(chg?'chg ':'')+(bad?'bad':'')+'">'+esc(v)+'</td>'; });
+    h+='</tr>';
+  });
+  h+='</tbody></table><p class="note">'+(mode==='ddp'
+    ?'복제본마다 가중치가 따로 있다. 스텝이 끝났을 때 네 줄의 w와 버전이 같아지는지 보자.'
+    :'가중치 원본은 Parameter Server 줄 하나다. 워커 줄의 w는 읽어 온 시점의 사본이고, "지연"은 그 사이 서버가 몇 번 바뀌었는지다.')+'</p>';
+  $('#state-body').innerHTML=h; prevCells=cur;
+  W.forEach(w=>{ const r=state[w], n=nodeEl[w];
+    n.classList.toggle('dead', /사망/.test(r.st||''));
+    n.querySelector('.chip').textContent = r.w&&r.w!=='—' ? (mode==='ddp'?'w='+r.w+' · '+r.ver : '읽은 값 '+r.w) : (/사망|종료됨/.test(r.st||'')?r.st:'\u00a0');
+  });
+  nodeEl.ps.querySelector('.chip').textContent = mode==='ps'&&state.srv.w ? 'w='+state.srv.w+' · '+state.srv.ver : '\u00a0';
+}
+
+/* ---------- 다이어그램 ---------- */
+function applyMode(){
+  document.body.dataset.mode=mode;
+  $$('[data-toggle="mode"]').forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.value===mode)));
+  const L=LABEL[mode], used=USED[mode];
+  Object.keys(nodeEl).forEach(id=>{ const n=nodeEl[id];
+    if(id[0]==='w'&&id.length===2){ n.querySelector('.nm').textContent='Worker '+id[1]; n.querySelector('.sb').textContent=L.w[0]; }
+    else { n.querySelector('.nm').innerHTML=L[id][0]; n.querySelector('.sb').textContent=L[id][1]; }
+    n.classList.toggle('dim', !used.includes(id));
+  });
+  $('[data-group="coll"]').classList.toggle('dim', mode!=='ddp');
+  $('[data-group="ps"]').classList.toggle('dim', mode!=='ps');
+  $('#lbl-workers').innerHTML = mode==='ddp'
+    ? '워커 프로세스 × 4 <small>같은 train.py의 복제본 · 각자 GPU 1장 · 모델 전체를 하나씩 가짐</small>'
+    : '워커 프로세스 × 4 <small>coordinator가 보낸 step_fn을 실행 · 가중치 원본은 없음 · 서로 통신하지 않음</small>';
+}
+function box(id){ const el=id.indexOf('grp-')===0?document.getElementById(id):nodeEl[id]; const r=el.getBoundingClientRect(), d=diagram.getBoundingClientRect();
+  return {l:r.left-d.left, t:r.top-d.top, r:r.right-d.left, b:r.bottom-d.top, cx:(r.left+r.right)/2-d.left, cy:(r.top+r.bottom)/2-d.top, w:r.width}; }
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function drawEdges(){
+  const NS='http://www.w3.org/2000/svg'; edgeG.innerHTML='';
+  EDGES[mode].forEach(([a,b,opt])=>{
+    const A=box(a), B=box(b); let d;
+    if(B.t>=A.b-2||A.t>=B.b-2){ const down=B.t>=A.b-2;
+      let x1 = A.w>B.w*1.8 ? clamp(B.cx,A.l+16,A.r-16) : A.cx;
+      let x2 = B.w>A.w*1.8 ? clamp(x1,B.l+16,B.r-16) : B.cx;
+      if(a==='shard') x2=B.cx+16;                 /* 샘플러 → 워커: 버스 형태 */
+      if(b==='ckpt'){ x1=A.cx-22; x2=clamp(x1,B.l+16,B.r-16); }
+      if(Math.abs(x1-x2)<8) x1=x2;
+      const y1 = down?A.b:A.t, y2 = down?B.t:B.b;
+      const mid = a==='shard' ? y1+15 : (y1+y2)/2;
+      d = x1===x2 ? 'M'+x1+','+y1+' V'+y2 : 'M'+x1+','+y1+' V'+mid+' H'+x2+' V'+y2;
+    } else { const right=B.l>=A.r; const y=(Math.max(A.t,B.t)+Math.min(A.b,B.b))/2; d='M'+(right?A.r:A.l)+','+y+' H'+(right?B.l:B.r); }
+    const ln=document.createElementNS(NS,'path'); ln.setAttribute('d',d);
+    ln.setAttribute('class','e'+(opt==='dash'?' dash':''));
+    ln.setAttribute('marker-end','url(#arr)');
+    if(opt==='both') ln.setAttribute('marker-start','url(#arr)');
+    edgeG.appendChild(ln);
+  });
+}
+let raf=0; function scheduleDraw(){ cancelAnimationFrame(raf); raf=requestAnimationFrame(drawEdges); }
+window.addEventListener('resize', scheduleDraw);
+if(window.ResizeObserver) new ResizeObserver(scheduleDraw).observe(diagram);
+
+/* ---------- 재생 ---------- */
+function clearActive(){ $$('.node.active').forEach(n=>n.classList.remove('active','request','response','event','error')); }
+function clearTokens(){ $$('.token').forEach(t=>t.remove()); }
+function moveTokens(pairs,kind,dur){
+  if(reduced) return;
+  pairs.forEach(([a,b])=>{ if(a===b) return; const A=box(a), B=box(b); const t=document.createElement('div');
+    t.className='token '+kind; t.style.transform='translate('+A.cx+'px,'+A.cy+'px)'; t.style.transitionDuration=dur+'ms'; diagram.appendChild(t);
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{ t.style.transform='translate('+B.cx+'px,'+B.cy+'px)'; }));
+    setTimeout(()=>t.remove(), dur+180);
+  });
+}
+function addLog(cls,no,route,text){
+  const e=logEl.querySelector('.log-empty'); if(e) e.remove();
+  const d=document.createElement('div'); d.className='log-line '+cls;
+  d.innerHTML = cls==='summary' ? '<span>'+esc(text)+'</span>' : '<span class="no">'+no+'</span><span class="route">'+esc(route)+'</span><span class="tx">'+esc(text)+'</span>';
+  logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight;
+}
+function doStep(){
+  const s=steps[idx++]; const pairs=s.fan||[[s.from,s.to]]; const dur=Math.round(SPEED[speed]*0.6); const my=runId+':'+idx;
+  clearActive(); clearTokens(); moveTokens(pairs,s.kind,dur);
+  const light=()=>{ if(my!==runId+':'+idx) return; pairs.forEach(p=>nodeEl[p[1]].classList.add('active',s.kind)); };
+  if(reduced||pairs.every(p=>p[0]===p[1])) light(); else setTimeout(light, dur);
+  addLog(s.kind, idx, s.label||(NAME(s.from)+' → '+NAME(s.to)), s.text);
+  if(s.state){ Object.keys(s.state).forEach(k=>Object.assign(state[k], s.state[k])); }
+  renderState(false);
+  if(idx>=steps.length){ addLog('summary',0,'',FLOW.summary); finish(); }
+}
+let FLOW=null;
+function finish(){ playing=false; clearTimeout(timer); timer=null; btnOrder.disabled=false; }
+function reset(){
+  runId++; clearTimeout(timer); timer=null; playing=false; idx=0;
+  FLOW=flow(mode, chkFail.checked); steps=FLOW.steps;
+  clearActive(); clearTokens(); logEl.innerHTML='<div class="log-empty">실행 버튼을 누르면 단계가 여기에 쌓입니다.</div>';
+  state=initState(); prevCells={}; renderState(true); btnOrder.disabled=false;
+}
+function tick(){ if(!playing) return; doStep(); if(playing) timer=setTimeout(tick, SPEED[speed]); }
+btnOrder.addEventListener('click',()=>{ reset(); playing=true; btnOrder.disabled=true; tick(); });
+btnStep.addEventListener('click',()=>{
+  if(playing){ playing=false; clearTimeout(timer); timer=null; btnOrder.disabled=false; }
+  if(idx>=steps.length) reset();
+  doStep();
+});
+btnReset.addEventListener('click',reset);
+chkFail.addEventListener('change',reset);
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{ speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed', String(x===b))); }));
+$$('[data-toggle="mode"]').forEach(b=>b.addEventListener('click',()=>{ mode=b.dataset.value; applyMode(); reset(); showDetail(selected); drawEdges(); }));
+Object.keys(nodeEl).forEach(id=>nodeEl[id].addEventListener('click',()=>showDetail(id)));
+
+applyMode(); reset(); showDetail(null); drawEdges(); window.addEventListener('load', drawEdges);
+})();
+</script>
+</body>
+</html>

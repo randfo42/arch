@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JAX — 순수 함수와 합성 가능한 변환</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+h1 .en{color:var(--muted);font-weight:600}
+.lead{margin:0 0 4px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12.5px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.9em;background:var(--surface-2);padding:0 4px;border-radius:4px}
+a{color:var(--request)}
+pre code{background:none;padding:0;font-size:inherit;border-radius:0}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 8px;line-height:1.6;white-space:nowrap}
+.tag{display:inline-block;font-size:11px;border:1px solid var(--border);border-radius:5px;padding:0 5px;color:var(--muted);line-height:1.5;white-space:nowrap;vertical-align:1px}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:1040px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.pr{border:1px solid var(--border);border-radius:8px;padding:9px 11px;background:var(--bg)}
+.pr.on{border:2px solid var(--accent);padding:8px 10px;background:#fbf1ea}
+.pr h3{margin:0 0 3px;font-size:14px;line-height:1.4}
+.pr p{margin:0;font-size:13px;line-height:1.5}
+.pr .src{margin-top:5px;font-size:12px;color:var(--muted);line-height:1.45}
+.mech{margin:10px 0 0;font-size:13px;color:var(--muted)}
+.mech.on{border:2px solid var(--accent);border-radius:8px;padding:6px 10px;background:#fbf1ea}
+
+/* 컨트롤 */
+.controls{margin-bottom:14px;display:grid;gap:10px}
+.crow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.clabel{font-size:13px;color:var(--muted)}
+.seg{display:inline-flex;flex-wrap:wrap}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;border-radius:0;position:relative}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button:hover{border-color:var(--muted);z-index:1}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#fbf1ea;color:var(--accent);font-weight:600;z-index:2}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:focus-visible,input:focus-visible,.node:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{color:var(--muted);cursor:default}
+.scn-box{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:819px){ .scn-box{grid-template-columns:minmax(0,1fr)} }
+#scenario-code pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;white-space:pre}
+#scenario-principle{font-size:13.5px}
+#scenario-principle .badges{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:5px}
+#scenario-principle .badge{background:#fbf1ea;color:var(--accent);font-weight:600;border:1px solid #e9c9b8}
+#scenario-principle p{margin:0}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;padding:12px}
+.grid{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:26px;row-gap:44px;padding-top:26px;padding-bottom:6px}
+.node{position:relative;z-index:3;font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;cursor:pointer;min-height:66px;display:flex;flex-direction:column;justify-content:center;min-width:0;margin:0;transition:opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13px;line-height:1.3;font-family:var(--mono)}
+.node .nm.ko{font-family:var(--font);font-size:13.5px}
+.node .sb{font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:2px}
+.node.dim{background:#f7f5f0;border-style:dashed}
+.node.dim .nm,.node.dim .sb{color:#b3ad9f}
+.node.selected{border:2px solid var(--accent);padding:9px 11px}
+.node.active{border-width:2px;border-style:solid;padding:9px 11px;opacity:1}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f2ecf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+.r4{margin-top:22px}
+.group{position:absolute;z-index:0;border:1px solid var(--border);background:var(--surface-2);border-radius:12px;opacity:.8}
+.group.xla{background:#e6e9ee;border-color:#c9cfd9}
+.group.val{background:#f3ebdc;border-color:#e0d3b8}
+.group-label{position:absolute;z-index:2;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;line-height:1.3;padding:0 4px;border-radius:4px;background:var(--surface-2);max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.group-label.xla{background:#e6e9ee} .group-label.val{background:#f3ebdc}
+#boundary{position:absolute;z-index:1;height:0;border-top:2px dashed #8a93a3}
+#boundary-label{position:absolute;z-index:2;font-size:11px;font-weight:600;color:#5f6877;background:var(--surface);padding:0 6px;line-height:1.3;white-space:nowrap}
+#wires{position:absolute;left:0;top:0;z-index:1;pointer-events:none;overflow:visible}
+#wires .w{stroke:#b9b2a2;stroke-width:1.4;stroke-dasharray:4 3;fill:none}
+#wires .a{stroke-width:2.6;fill:none}
+#token{position:absolute;left:0;top:0;z-index:4;transform:translate(-50%,-50%);padding:1px 7px;border-radius:6px;color:#fff;font-family:var(--mono);font-size:11px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;border:2px solid #fff}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{align-self:center;display:grid;gap:2px;font-size:11.5px;color:var(--muted);line-height:1.4;position:relative;z-index:3}
+.legend div{display:flex;align-items:center;gap:7px}
+.sw{flex:none;width:20px;height:4px;border-radius:2px}
+.cellnote{position:relative;z-index:3;font-size:11.5px;color:var(--muted);line-height:1.45;align-self:center}
+.cellnote b{color:var(--text);font-weight:600}
+
+/* 내부 상태 */
+#state .hint{font-size:12.5px;color:var(--muted);margin:-4px 0 8px}
+.st{display:grid;grid-template-columns:minmax(120px,190px) minmax(0,1fr);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.st > div{padding:6px 10px;border-bottom:1px solid var(--surface-2);font-size:13px;min-width:0}
+.st > div:nth-last-child(-n+2){border-bottom:0}
+.st .k{background:var(--bg);color:var(--muted);font-weight:600;line-height:1.45}
+.st .v{font-family:var(--mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;max-height:190px;overflow-y:auto}
+.st .v.pre{white-space:pre;overflow-x:auto;max-height:270px}
+.st .v.empty{color:#a39d90}
+.st .v.chg{background:#fdf1d8;box-shadow:inset 3px 0 0 var(--accent)}
+.st .v.bad{background:#fbecea;box-shadow:inset 3px 0 0 var(--error)}
+
+/* 상세 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px}
+#detail ul{margin:0;padding-left:18px}
+#detail li{margin-bottom:6px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6}
+#detail pre code{font-family:inherit;white-space:pre;background:none;padding:0;font-size:inherit}
+.tk-c{color:#8b93a5}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:14px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+.note{margin-top:12px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 8px 8px 0;font-size:13.5px}
+
+/* 로그 */
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:26px 170px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.log-line .hop{font-family:var(--mono);font-size:12px;font-weight:600}
+.log-line.request .hop{color:var(--request)} .log-line.response .hop{color:var(--response)}
+.log-line.event .hop{color:var(--event)} .log-line.error .hop{color:var(--error)}
+.log-line.summary{background:var(--surface-2);border-radius:6px;padding:6px 8px;border-bottom:0;margin-top:4px}
+.log-line.summary.error{background:#fbecea}
+@media (max-width:600px){ .log-line{grid-template-columns:22px minmax(0,1fr)} .log-line .tx{grid-column:2} }
+
+/* 하단 카드 */
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h3{margin:0 0 4px;font-size:15px}
+.cards p{margin:0;font-size:14px}
+.cards .label.good{color:var(--response)} .cards .label.cost{color:var(--error)}
+.wide{margin-top:16px}
+.wide p{margin:0 0 6px;font-size:14px}
+.wide ul{margin:0;padding-left:18px;font-size:13.5px}
+.wide li{margin-bottom:3px;overflow-wrap:anywhere}
+@media (prefers-reduced-motion: reduce){ #token{display:none !important} .node{transition:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>JAX <span class="en">— 순수 함수 + 합성 가능한 변환</span></h1>
+  <p class="lead">JAX는 "배열 라이브러리"이기 전에 <b>함수를 받아 새 함수를 돌려주는 변환(<code>grad</code>·<code>jit</code>·<code>vmap</code>)의 모음</b>이다. 변환은 내 함수를 고치지 않고, 숫자 대신 <b>Tracer</b>를 넣어 다시 실행해 본 뒤 그 기록으로 일한다. 그래서 함수는 순수해야 하고, 배열은 불변이며, 상태는 인자로 넘긴다.</p>
+  <p class="ver">JAX 0.12.2 (2026-12-21 릴리스) 기준 · 화면의 출력값, Tracer 표기, 에러 문구, jaxpr 는 이 버전을 CPU에서 직접 실행해 확인한 것</p>
+</header>
+
+<section id="context" class="panel">
+  <div class="label">설계 철학</div>
+  <div class="principles">
+    <div class="pr" data-pr="pure">
+      <h3>순수 함수만 변환한다 <span class="tag">공식</span></h3>
+      <p>변환과 컴파일은 출력이 입력에만 의존하는 함수에서만 동작하도록 설계됐다. 부수효과는 "추적할 때 한 번"만 일어난다.</p>
+      <div class="src">Sharp Bits: "designed to work only on Python functions that are functionally pure"</div>
+    </div>
+    <div class="pr" data-pr="compose">
+      <h3>변환은 합성된다 <span class="tag">공식</span></h3>
+      <p>변환의 입력도 출력도 함수라서 <code>jit(vmap(grad(f)))</code> 처럼 아무 순서로나 겹칠 수 있다.</p>
+      <div class="src">문서 첫 화면: "composable function transformations" · Thinking in JAX: "compose and can be mixed arbitrarily"</div>
+    </div>
+    <div class="pr" data-pr="immut">
+      <h3>배열은 불변이다 <span class="tag">공식</span></h3>
+      <p><code>x[0] = 10</code> 은 TypeError. 갱신은 새 배열을 돌려주는 <code>x.at[0].set(10)</code> 으로 한다.</p>
+      <div class="src">Thinking in JAX: "Unlike NumPy arrays, JAX arrays are always immutable."</div>
+    </div>
+    <div class="pr" data-pr="state">
+      <h3>상태는 명시적으로 넘긴다 <span class="tag">공식</span></h3>
+      <p>파라미터, 난수 key 같은 상태는 객체나 전역에 숨기지 않고 인자로 넣고 반환값으로 받는다.</p>
+      <div class="src">Stateful computations: <code>(state, *args) -&gt; (Output, State)</code> · Random numbers: "tracks state explicitly via a random key"</div>
+    </div>
+  </div>
+  <p class="mech"><span class="tag">해석</span> 네 원칙은 하나의 구조에서 나온다: 변환이 f를 Tracer로 <b>한 번 실행해 본 기록(jaxpr)</b>이 f를 대신하므로, 기록에 남지 않는 것(print, 전역 읽기, 제자리 수정, 숨은 난수 상태)은 허용될 수 없다.</p>
+</section>
+
+<section class="controls panel">
+  <div class="crow">
+    <span class="clabel">시나리오</span>
+    <div id="scenario" class="seg" role="group" aria-label="시나리오 선택"></div>
+  </div>
+  <div class="scn-box">
+    <div id="scenario-code"></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="crow">
+    <button id="btn-order" class="btn primary" type="button">실행</button>
+    <button id="btn-step" class="btn" type="button">다음 단계</button>
+    <button id="btn-reset" class="btn" type="button">리셋</button>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="clabel">속도</span>
+    <div id="speed" class="seg" role="group" aria-label="재생 속도">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <label class="check" id="fail-wrap"><input type="checkbox" id="chk-fail"> <span id="fail-label">실패 변형</span></label>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" class="panel" aria-label="JAX 내부 구조 다이어그램">
+      <div class="grid" id="grid">
+        <div class="legend" style="grid-row:1;grid-column:1" aria-label="범례">
+          <div><span class="sw" style="background:var(--request)"></span>요청 (호출)</div>
+          <div><span class="sw" style="background:var(--response)"></span>응답 (반환값)</div>
+          <div><span class="sw" style="background:var(--event)"></span>이벤트 (기록·컴파일)</div>
+          <div><span class="sw" style="background:var(--error)"></span>실패 · 틀린 결과</div>
+        </div>
+        <button class="node" data-node="fn" style="grid-row:1;grid-column:2"><span class="nm ko">순수 함수 f</span><span class="sb">내가 쓴 Python 함수</span></button>
+        <button class="node" data-node="user" style="grid-row:1;grid-column:3"><span class="nm ko">호출 코드</span><span class="sb">변환을 겹치고 상태를 든다</span></button>
+        <button class="node" data-node="array" style="grid-row:1;grid-column:4"><span class="nm">jax.Array</span><span class="sb">불변 버퍼</span></button>
+
+        <button class="node" data-node="grad" style="grid-row:2;grid-column:1"><span class="nm">jax.grad</span><span class="sb">f → 기울기 함수</span></button>
+        <button class="node" data-node="vmap" style="grid-row:2;grid-column:2"><span class="nm">jax.vmap</span><span class="sb">f → 배치 함수</span></button>
+        <button class="node" data-node="jit" style="grid-row:2;grid-column:3"><span class="nm">jax.jit</span><span class="sb">f → 컴파일된 함수</span></button>
+        <button class="node" data-node="key" style="grid-row:2;grid-column:4"><span class="nm">PRNG key</span><span class="sb">난수 상태 = 값</span></button>
+
+        <button class="node" data-node="tracer" style="grid-row:3;grid-column:1"><span class="nm">Tracer</span><span class="sb">숫자 대신 f에 들어가는 대역</span></button>
+        <button class="node" data-node="lax" style="grid-row:3;grid-column:2"><span class="nm">lax primitive</span><span class="sb">mul, cond … 최소 연산</span></button>
+        <button class="node" data-node="jaxpr" style="grid-row:3;grid-column:3"><span class="nm">jaxpr</span><span class="sb">기록된 순수 프로그램</span></button>
+        <button class="node" data-node="pytree" style="grid-row:3;grid-column:4"><span class="nm">params pytree</span><span class="sb">배열을 담은 dict</span></button>
+
+        <button class="node r4" data-node="exec" style="grid-row:4;grid-column:1"><span class="nm ko">장치에서 실행</span><span class="sb">CPU / GPU / TPU</span></button>
+        <button class="node r4" data-node="cache" style="grid-row:4;grid-column:2"><span class="nm ko">jit 캐시</span><span class="sb">shape·dtype 별 실행 파일</span></button>
+        <button class="node r4" data-node="xla" style="grid-row:4;grid-column:3"><span class="nm ko">XLA 컴파일</span><span class="sb">jaxpr → StableHLO → 기계어</span></button>
+        <div class="cellnote r4" style="grid-row:4;grid-column:4"><b>점선 아래에는 Python이 없다.</b> print, if, 전역 변수는 점선을 넘지 못한다.</div>
+      </div>
+      <svg id="wires" aria-hidden="true"></svg>
+      <div id="token" aria-hidden="true"></div>
+    </section>
+
+    <section id="state" class="panel">
+      <div class="label">내부 상태</div>
+      <div class="hint" id="state-hint"></div>
+      <div class="st" id="state-table"></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-live="polite"></aside>
+</div>
+
+<section class="panel wide">
+  <div class="label">단계별 로그</div>
+  <div id="log" aria-live="polite"></div>
+</section>
+
+<div class="cards">
+  <section class="panel">
+    <div class="label good">장점</div>
+    <h3>변환이 서로를 몰라도 겹쳐진다</h3>
+    <p><code>grad</code>, <code>vmap</code>, <code>jit</code> 은 모두 "순수 함수를 받아 순수 함수를 돌려준다"는 같은 약속만 지키고, 각자 primitive 단위의 규칙만 안다. 그래서 예제별 기울기 같은 기능이 전용 API 없이 <code>jit(vmap(grad(f)))</code> 한 줄로 나오고, 결과는 변환의 흔적이 없는 납작한 프로그램 하나로 컴파일된다.</p>
+  </section>
+  <section class="panel">
+    <div class="label cost">이 철학의 대가</div>
+    <h3>순수성은 사용자가 지켜야 하고, 어기면 조용히 틀린다</h3>
+    <p>print, 전역 변수, 값에 따른 Python 분기에 기대던 코드는 그대로 옮기면 에러 없이 다른 결과를 내거나(<code>jit</code> 안의 전역), 다시 써야 한다(<code>lax.cond</code>). 파라미터, 난수 key, 옵티마이저 상태를 전부 손으로 넘기고 받아야 하며, 입력 shape이 바뀔 때마다 재컴파일 비용을 낸다.</p>
+  </section>
+</div>
+
+<section class="panel wide">
+  <div class="label">철학이 다른 라이브러리</div>
+  <p><b>PyTorch</b> — 상태가 객체 안에 산다. 파라미터는 <code>nn.Module</code> 속성, 기울기는 텐서의 <code>.grad</code>, 난수 상태는 전역 생성기에 있고, 제자리 수정(<code>x[0] = 10</code>, <code>add_</code>)이 허용된다. 기울기는 함수 변환이 아니라 실행 중 기록된 테이프를 <code>backward()</code> 가 거꾸로 따라가 얻는다. 매번 Python이 실행되므로 값에 따른 분기에 제약이 없다. PyTorch가 JAX식 변환을 들여온 것이 <code>torch.func</code> 다.
+    → <a href="oss-05-pytorch-functional-vs-module.html" target="_blank">oss-05 PyTorch: F.* 함수 vs nn.Module (functional_call, vmap(grad))</a> · <a href="oss-04-pytorch-autograd.html" target="_blank">oss-04 PyTorch autograd (테이프와 backward)</a></p>
+  <p><b>NumPy</b> — API 모양은 JAX가 그대로 빌렸지만 배열이 가변이고(<code>x[0] = 10</code> 이 제자리 수정) 연산은 호출 즉시 하나씩 실행된다. 함수 전체를 보는 변환 계층이 없다.
+    → <a href="oss-01-numpy.html" target="_blank">oss-01 NumPy</a></p>
+</section>
+
+<section class="panel wide">
+  <div class="label">참고 출처</div>
+  <ul>
+    <li><a href="https://docs.jax.dev/en/latest/notebooks/thinking_in_jax.html" target="_blank" rel="noopener">Quickstart: How to think in JAX</a> — 불변 배열, jit·grad·vmap, PRNG key</li>
+    <li><a href="https://docs.jax.dev/en/latest/notebooks/Common_Gotchas_in_JAX.html" target="_blank" rel="noopener">JAX — The Sharp Bits</a> — 순수 함수, print·전역 캡처, in-place 갱신</li>
+    <li><a href="https://docs.jax.dev/en/latest/control-flow.html" target="_blank" rel="noopener">Control flow and logical operators with JIT</a> — TracerBoolConversionError, lax.cond</li>
+    <li><a href="https://docs.jax.dev/en/latest/jit-compilation.html" target="_blank" rel="noopener">Just-in-time compilation</a> — 추적, jaxpr, 캐시</li>
+    <li><a href="https://docs.jax.dev/en/latest/random-numbers.html" target="_blank" rel="noopener">Pseudorandom numbers</a> — 명시적 key, split, "never reuse keys"</li>
+    <li><a href="https://docs.jax.dev/en/latest/stateful-computations.html" target="_blank" rel="noopener">Stateful computations</a> — <code>(state, *args) -&gt; (Output, State)</code></li>
+    <li><a href="https://docs.jax.dev/en/latest/key-concepts.html" target="_blank" rel="noopener">Key concepts</a> — Transformations, Tracing, Jaxprs, Pytrees, NumPy·lax·XLA 계층</li>
+    <li><a href="https://pypi.org/project/jax/" target="_blank" rel="noopener">PyPI: jax 0.12.2</a> · <a href="https://docs.jax.dev/en/latest/changelog.html" target="_blank" rel="noopener">Change log</a> — 버전 확인, 설치본으로 예제 실행·소스(<code>jax/_src/api.py</code>, <code>pjit.py</code>, <code>interpreters/ad.py</code>·<code>batching.py</code>·<code>partial_eval.py</code>, <code>dispatch.py</code>) 확인</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const hl=src=>esc(src).split('\n').map(l=>l.replace(/(#.*)$/,'<span class="tk-c">$1</span>')).join('\n');
+
+/* ───────── 박스 ───────── */
+const NODES={
+ user:{name:'호출 코드', tag:'사용자 Python 코드',
+  role:'변환을 골라 겹치고, 그렇게 만든 새 함수를 호출하는 쪽이다. JAX에서는 파라미터와 난수 key 같은 <b>상태를 들고 다니는 책임도 이 코드에 있다</b>. 매 호출마다 상태를 인자로 넣고, 바뀐 상태를 반환값으로 받아 같은 이름에 다시 묶는다.',
+  code:`params = {"w": jnp.ones(2), "b": jnp.zeros(())}
+step = jax.jit(jax.grad(loss))     # 변환을 겹쳐 새 함수를 만든다
+for xb, yb in batches:
+    grads = step(params, xb, yb)   # 상태는 인자로 들어가고
+    # 새 값은 반환값으로 나온다 (제자리 수정 없음)
+    params = jax.tree.map(lambda p, g: p - 0.1 * g, params, grads)`,
+  knows:'어떤 변환을 어떤 순서로 겹쳤는지, 최신 상태가 어느 변수에 있는지',
+  unknown:'f가 몇 번 추적됐는지, 컴파일된 코드 안에 무엇이 남았는지'},
+ fn:{name:'순수 함수 f', tag:'사용자 Python 코드',
+  role:'입력을 받아 출력을 돌려주는 평범한 Python 함수. 변환은 이 함수의 소스를 읽거나 고치지 않고, <b>그냥 호출한다</b> — 단, 숫자 대신 Tracer를 넣어서. 그래서 f는 자신이 진짜 값으로 불리는지 Tracer로 불리는지 구분하지 못하고, 구분할 필요가 없도록 순수해야 한다.',
+  code:`def f(x):                  # 입력 → 출력만 있는 함수
+    if x < 3:              # grad 만 쓸 땐 동작, jit 안에선 에러
+        return 3. * x ** 2
+    return -4. * x
+
+# 변환이 f를 부를 때 x는 숫자가 아닐 수 있다
+# grad → GradTracer(primal=2.0, typeof(tangent)=f32[])
+# jit  → JitTracer(~float32[])`,
+  knows:'인자로 받은 것과 그것으로 계산하는 방법',
+  unknown:'자신이 몇 번, 어떤 변환 안에서, 진짜 값으로 불리는지 Tracer로 불리는지'},
+ grad:{name:'jax.grad', tag:'변환 — 함수 → 함수',
+  role:'스칼라를 돌려주는 함수 f를 받아 "기울기를 돌려주는 함수"를 만든다. 호출되면 입력을 값(primal)을 가진 Tracer로 감싸 f를 Python으로 실행하고, 지나간 primitive 들의 미분 규칙을 이어 붙여 거꾸로 훑는다. 테이프 객체도 <code>.grad</code> 속성도 <code>backward()</code> 도 없다. 기울기는 반환값이다.',
+  code:`# 단순화 (실제 구현: jax/_src/api.py)
+def grad(fun):
+    def grad_f(x):
+        # x를 Tracer로 감싸 fun을 실행하며 선형화하고
+        out, f_vjp = jax.vjp(fun, x)
+        (g,) = f_vjp(jnp.ones_like(out))   # 출력 쪽 1을 거꾸로 흘린다
+        return g
+    return grad_f                   # 함수를 받아 함수를 돌려준다`,
+  knows:'primitive 마다 등록된 미분 규칙, 어느 인자로 미분할지(argnums)',
+  unknown:'f의 소스 코드, 바깥에 vmap 이나 jit 이 겹쳐 있는지'},
+ vmap:{name:'jax.vmap', tag:'변환 — 함수 → 함수',
+  role:'예제 하나를 처리하도록 쓴 함수를 배치 전체를 처리하는 함수로 바꾼다. Python for 루프를 도는 것이 아니라, 배치 축을 숨긴 Tracer를 넣어 f를 한 번 실행하면서 primitive 마다 배치 규칙을 적용한다. f 안에서 보이는 shape 은 예제 하나의 shape 이다.',
+  code:`def l(w, x):                   # 예제 하나짜리로 작성
+    return jnp.sum((w * x) ** 2)
+
+# w는 공유(None), x만 0번 축으로 배치
+batched = jax.vmap(l, in_axes=(None, 0))
+batched(w, xs)                 # xs: (3, 2) → 출력 (3,)
+# l 안에서 x는 VmapTracer(aval=float32[2], batched=float32[3,2])
+# Python 루프가 아니라 primitive 마다 배치 규칙을 적용한다`,
+  knows:'어느 인자의 어느 축이 배치 축인지(in_axes), primitive 별 배치 규칙',
+  unknown:'f가 무엇을 계산하는지, 예제 사이에 값이 어떻게 다른지(그래서 Python if 불가)'},
+ jit:{name:'jax.jit', tag:'변환 — 함수 → 함수',
+  role:'f를 "컴파일된 f"로 바꾼다. 처음 보는 shape·dtype 조합이면 Tracer로 f를 한 번 실행해 jaxpr 를 얻고 XLA로 컴파일해 캐시에 넣는다. 그다음부터는 <b>f의 Python 본문을 다시 실행하지 않고</b> 캐시된 실행 파일만 돌린다. 이 재사용이 안전하려면 f가 순수해야 한다.',
+  code:`# 단순화 (실제 구현: jax/_src/pjit.py)
+def jit(fun):
+    def wrapper(*args):
+        sig = [(a.shape, a.dtype) for a in args]   # 값은 키가 아니다
+        if (fun, sig) not in cache:   # 처음 보는 shape·dtype
+            jaxpr = trace(fun, sig)   # Python으로 f를 한 번 실행
+            cache[fun, sig] = xla_compile(jaxpr)
+        return cache[fun, sig](*args) # 이후엔 f의 Python 본문을 안 탄다
+    return wrapper`,
+  knows:'인자의 shape·dtype(과 weak type 여부, static 인자의 값), 함수 객체의 동일성',
+  unknown:'인자의 실제 값, f가 읽은 전역이 나중에 바뀌었는지'},
+ tracer:{name:'Tracer', tag:'추적 — Python이 f를 실행하는 동안',
+  role:'변환이 숫자 대신 f에 넣는 대역 객체. 배열처럼 생겼고 연산자를 전부 받아 주지만, 계산하는 대신 "어떤 연산이 불렸는지"를 자기 변환에 알린다. <code>jit</code> 의 Tracer는 shape·dtype 만 알고 값이 없어서 <code>if x &lt; 3</code> 처럼 bool 로 바꾸려 하면 에러가 난다. <code>grad</code> 의 Tracer는 값도 들고 다닌다.',
+  code:`@jax.jit
+def f(x):
+    print(x)                  # JitTracer(~float32[])  ← 값이 없다
+    print(x.shape, x.dtype)   # () float32             ← 이것만 안다
+    y = x * 2         # 계산하지 않고 "mul" 을 기록, 새 Tracer 반환
+    return y
+# grad 의 Tracer는 값(primal)도 들고 다닌다:
+# GradTracer(primal=2.0, typeof(tangent)=f32[])`,
+  knows:'shape, dtype, 자신을 만든 변환(변환에 따라 실제 값도)',
+  unknown:'jit 안에서는 실제 값. 그래서 값에 따른 Python 분기를 대신 결정해 줄 수 없다'},
+ lax:{name:'lax primitive', tag:'추적 — Python이 f를 실행하는 동안',
+  role:'<code>jnp.*</code> 함수들이 결국 호출하는 최소 연산 단위(<code>mul</code>, <code>integer_pow</code>, <code>reduce_sum</code>, <code>cond</code> …). 변환은 f 전체가 아니라 primitive 하나하나에 대한 규칙(미분, 배치, 컴파일)만 알면 된다. 값에 따른 분기를 컴파일된 코드에 넣으려면 Python <code>if</code> 대신 <code>lax.cond</code> primitive 로 써야 한다.',
+  code:`# jnp.* 는 lax primitive 조합으로 구현돼 있다
+# jnp.sum(x ** 2)  →  integer_pow, reduce_sum
+# 제어 흐름도 primitive 로 표현하면 jaxpr 에 들어간다
+from jax import lax
+lax.cond(x < 3,
+         lambda x: 3. * x ** 2,     # 두 분기 모두 추적된다
+         lambda x: -4. * x,
+         x)`,
+  knows:'입력·출력의 shape·dtype 규칙, 자신에게 등록된 변환별 규칙',
+  unknown:'자신이 어떤 함수의 일부인지, Python 쪽에서 무슨 일이 있었는지'},
+ jaxpr:{name:'jaxpr', tag:'추적 — Python이 f를 실행하는 동안',
+  role:'추적의 결과물. Tracer가 지나간 primitive 들을 순서대로 적은 작은 함수형 프로그램이다. <b>f를 그 인자로 실행했을 때 일어난 일</b>만 담기므로 print 호출, 전역 변수 읽기(값만 상수로 남는다), 타지 않은 Python 분기는 여기에 없다. 컴파일러는 f가 아니라 이것을 본다.',
+  code:`print(jax.make_jaxpr(lambda x: jnp.sum(x ** 2))(jnp.ones(3)))
+# { lambda ; a:f32[3]. let
+#     b:f32[3] = integer_pow[y=2] a
+#     c:f32[] = reduce_sum[axes=(0,) out_sharding=None] b
+#   in (c,) }
+# print, 전역 읽기, Python if 는 여기 남지 않는다`,
+  knows:'입력의 shape·dtype, primitive 의 순서와 인자, 추적 때 박힌 상수',
+  unknown:'원래 Python 코드, 상수가 어느 변수에서 왔는지'},
+ xla:{name:'XLA 컴파일', tag:'컴파일·실행 — Python 밖',
+  role:'jaxpr 를 StableHLO 로 낮춘 뒤 XLA 컴파일러가 대상 장치용 코드로 만든다. 연산들을 한꺼번에 보고 최적화할 수 있는 대신, 모든 배열의 shape 이 컴파일 시점에 정해져 있어야 한다. 그래서 shape 이 다른 입력이 오면 처음부터 다시 컴파일한다.',
+  code:`lowered = jax.jit(lambda x: jnp.sum(x ** 2)).lower(jnp.ones(3))
+print(lowered.as_text())      # jaxpr → StableHLO
+# %0 = stablehlo.multiply %arg0, %arg0 : tensor<3xf32>
+# %1 = stablehlo.reduce(%0 init: %cst) applies stablehlo.add ...
+compiled = lowered.compile()  # XLA 가 장치용 코드로 컴파일
+# shape 이 tensor<3xf32> 로 고정돼 있다 → shape 이 바뀌면 다시`,
+  knows:'고정된 shape·dtype 의 연산 그래프, 대상 장치',
+  unknown:'Python, Tracer, 어떤 변환을 거쳐 이 프로그램이 나왔는지'},
+ cache:{name:'jit 캐시', tag:'컴파일·실행 — Python 밖',
+  role:'컴파일된 실행 파일을 "함수 + 인자의 shape·dtype" 별로 보관한다. 값이 달라도 shape·dtype 이 같으면 적중한다. 적중하면 추적도 컴파일도 없이 바로 실행하므로, f의 Python 본문에 있던 print 나 전역 읽기는 다시 일어나지 않는다. 루프 안에서 매번 새 lambda 를 <code>jit</code> 하면 함수가 달라져 매번 다시 컴파일한다.',
+  code:`@jax.jit
+def g(x):
+    return jnp.sum(x ** 2)
+
+g(jnp.ones(3));  g(jnp.arange(3.))   # 같은 shape·dtype → 1번만 추적
+g(jnp.ones(4))                       # shape 다름 → 다시 추적·컴파일
+g(jnp.ones(3, dtype=jnp.int32))      # dtype 다름 → 또 한 번
+g._cache_size()                      # 3  (비공개 API, 확인용)`,
+  knows:'어떤 함수가 어떤 shape·dtype 으로 이미 컴파일됐는지',
+  unknown:'컴파일 이후 Python 세계에서 바뀐 것(전역 값 등)'},
+ exec:{name:'장치에서 실행', tag:'컴파일·실행 — Python 밖',
+  role:'실제 숫자 계산이 일어나는 곳. <code>jit</code> 된 함수는 컴파일된 코드 전체가 한 번에 실행된다. <code>jit</code> 없이 쓰면 primitive 하나마다 따로 실행하고 Python으로 돌아오기를 반복한다. 결과는 새 <code>jax.Array</code> 로 돌아온다.',
+  code:`x = jnp.ones(3)
+x.devices()            # {CpuDevice(id=0)}  배열은 장치에 산다
+y = g(x)               # 컴파일된 코드가 장치에서 한 번에 실행
+# jit 없이 쓰면 primitive 하나마다 XLA 로 실행한다 (단순화)
+# jax/_src/dispatch.py: apply_primitive(prim, *args)
+#   "compiles and runs a single primitive 'prim' using XLA"`,
+  knows:'입력 버퍼와 컴파일된 코드',
+  unknown:'Python 변수 이름, 이 계산이 어떤 함수에서 왔는지'},
+ array:{name:'jax.Array', tag:'값 — 불변 · 명시적 상태',
+  role:'장치 위의 버퍼를 가리키는 불변 값. 제자리 대입은 TypeError 이고, <code>.at[idx].set(v)</code> 는 원본을 그대로 둔 채 새 배열을 돌려준다. 값이 뒤에서 바뀌지 않으므로 "추적 때 본 것"과 "실행 때 있는 것"이 어긋날 일이 없고, 같은 배열을 여러 변환에 넘겨도 안전하다.',
+  code:`x = jnp.arange(4.)
+# x[0] = 10  →  TypeError: JAX arrays are immutable ...
+y = x.at[0].set(10)    # 새 배열을 돌려준다 (out-of-place)
+x                      # [0. 1. 2. 3.]   그대로
+y                      # [10. 1. 2. 3.]
+z = x.at[0].add(1)     # [1. 1. 2. 3.]   set 외에 add 등도 있다`,
+  knows:'shape, dtype, 자신이 놓인 장치',
+  unknown:'누가 자신을 참조하는지. 알 필요가 없다(바뀌지 않으므로)'},
+ key:{name:'PRNG key', tag:'값 — 불변 · 명시적 상태',
+  role:'난수 생성기의 상태를 전역에 숨기지 않고 값으로 꺼낸 것. 난수 함수도 순수 함수라서 <b>같은 key 를 주면 같은 난수</b>가 나오고, key 를 바꾸지도 않는다. 새 난수가 필요하면 <code>split</code> 으로 새 key 를 만들어 쓴다. 덕분에 컴파일러가 실행 순서를 바꾸거나 병렬로 돌려도 결과가 같다.',
+  code:`key = jax.random.key(0)
+jax.random.normal(key)     # 1.6226422
+jax.random.normal(key)     # 1.6226422  같은 key → 같은 값
+key, sub = jax.random.split(key)   # 새 key 두 개, 옛 key 는 버린다
+jax.random.normal(sub)     # -2.4424562
+# 전역 시드도, 숨은 카운터도 없다`,
+  knows:'자신의 비트(여기서는 uint32 두 개)',
+  unknown:'자신이 이미 쓰였는지. 재사용을 막는 것은 사용자의 몫이다'},
+ pytree:{name:'params pytree', tag:'값 — 불변 · 명시적 상태',
+  role:'모델 파라미터는 객체 속성이 아니라 배열을 담은 dict·list·tuple(pytree)로 들고 다닌다. 변환은 pytree 를 잎(배열) 목록으로 풀어 처리하고 같은 구조로 다시 묶어 돌려주므로, <code>grad</code> 의 결과도 params 와 같은 모양이다. 갱신은 새 pytree 를 만들어 이름을 다시 묶는 것이다.',
+  code:`params = {"w": jnp.ones(2), "b": jnp.zeros(())}
+jax.tree.leaves(params)          # [b, w]  잎(배열)만 모은 목록
+grads = jax.grad(loss)(params, x, y)   # params 와 같은 구조
+# 갱신 = 새 pytree 를 만들어 이름을 다시 묶기
+params = jax.tree.map(lambda p, g: p - 0.1 * g, params, grads)
+# 객체에 숨은 .weight / .grad 가 없다. 전부 인자와 반환값`,
+  knows:'컨테이너 구조와 잎 배열들',
+  unknown:'자신이 "모델"이라는 사실. 그냥 값의 묶음이다'}
+};
+const SHORT={user:'호출 코드',fn:'f',grad:'grad',vmap:'vmap',jit:'jit',tracer:'Tracer',lax:'lax',jaxpr:'jaxpr',xla:'XLA',cache:'캐시',exec:'실행',array:'Array',key:'key',pytree:'pytree'};
+const GROUPS=[
+ {cls:'', label:'사용자 Python 코드', m:['fn','user']},
+ {cls:'', label:'변환 — 함수를 받아 새 함수를 돌려준다', m:['grad','vmap','jit']},
+ {cls:'', label:'추적 — Python이 f를 Tracer로 실행하며 기록', m:['tracer','lax','jaxpr']},
+ {cls:'xla', label:'컴파일·실행 — XLA', m:['exec','cache','xla']},
+ {cls:'val', label:'값 — 불변 · 명시적 상태', m:['array','key','pytree']}
+];
+const PR={pure:'순수 함수만 변환한다',compose:'변환은 합성된다',immut:'배열은 불변이다',state:'상태는 명시적으로 넘긴다',trace:'추적: 한 번 실행한 기록이 f를 대신한다 <span class="tag">해석</span>'};
+
+/* ───────── 시나리오 ───────── */
+const S=(from,to,kind,text,token,state,bad)=>({from,to,kind,text,token,state,bad});
+const JX_G3='{ lambda ; a:f32[3]. let\n    b:f32[3] = integer_pow[y=2] a\n    c:f32[] = reduce_sum[axes=(0,) out_sharding=None] b\n  in (c,) }';
+const JX_COND='{ lambda ; a:f32[]. let\n    b:bool[] = lt a 3.0:f32[]\n    c:i32[] = convert_element_type[new_dtype=int32 weak_type=False] b\n    d:f32[] = cond[\n      branches=(\n        { lambda ; e:f32[]. let f:f32[] = mul -4.0:f32[] e in (f,) }\n        { lambda ; g:f32[]. let\n            h:f32[] = integer_pow[y=2] g\n            i:f32[] = mul 3.0:f32[] h\n          in (i,) }\n      )\n    ] c a\n  in (d,) }';
+const JX_VG='{ lambda ; a:f32[2] b:f32[3,2]. let\n    c:f32[1,2] = broadcast_in_dim[broadcast_dimensions=(np.int64(1),)] a\n    d:f32[3,2] = mul c b\n    e:f32[3,2] = integer_pow[y=2] d\n    f:f32[3,2] = mul 2.0:f32[] d\n    _:f32[3] = reduce_sum[axes=(np.int64(1),) out_sharding=None] e\n    g:f32[2] = broadcast_in_dim 1.0:f32[]\n    h:f32[1,2] = broadcast_in_dim[broadcast_dimensions=(np.int64(1),)] g\n    i:f32[3,2] = mul h f\n    j:f32[3,2] = mul i b\n  in (j,) }';
+
+const SCN={
+ grad:{label:'1 · grad(f)(x)', pr:['pure'],
+  why:'변환은 f를 고치지 않는다. 값을 품은 Tracer를 넣어 <b>f를 그대로 Python으로 실행</b>하므로 평범한 <code>if</code> 도 동작한다. 기울기는 어딘가에 쌓이지 않고 반환값으로 나온다.',
+  code:`def f(x):
+    if x < 3:                 # 값에 따라 갈라지는 평범한 Python if
+        return 3. * x ** 2
+    return -4. * x
+grad(f)(2.)   # 12.0          grad(f)(4.)   # -4.0`,
+  hint:'grad 만 쓰면 호출할 때마다 Python이 f 본문을 실행한다. 실행 횟수와 탄 분기를 보자.',
+  rows:[['x','f가 받은 x'],['runs','Python이 f 본문을 실행한 횟수'],['branch','Python if 가 탄 분기'],['rec','grad 가 따라간 연산'],['out','결과']],
+  steps:()=>[
+   S('user','grad','event','<code>grad(f)</code> 는 f를 실행하지도, 고치지도 않는다. 새 함수 <code>df</code> 를 만들어 돌려줄 뿐이다.','grad(f)',{out:'df = grad(f)   (아직 아무것도 계산하지 않음)'}),
+   S('user','grad','request','<code>df(2.)</code> 호출.','df(2.)'),
+   S('grad','fn','request','grad 가 2.0 을 Tracer로 감싸 <b>원래 f를 그대로</b> Python으로 실행한다. 이 Tracer는 실제 값(primal)을 들고 있다.','GradTracer',{x:'GradTracer(primal=2.0, typeof(tangent)=f32[])',runs:'1'}),
+   S('fn','tracer','request','<code>x &lt; 3</code> — Tracer 안에 값 2.0 이 있으므로 비교 결과가 True 로 정해진다. Python <code>if</code> 가 평소처럼 분기한다.','x < 3 → True',{branch:'True  →  3. * x ** 2'}),
+   S('tracer','lax','request','탄 분기의 <code>x ** 2</code>, <code>3. * …</code> 가 primitive(<code>integer_pow</code>, <code>mul</code>) 호출이 된다.','integer_pow, mul'),
+   S('lax','exec','request','primitive 가 값을 바로 계산하고(12.0), 각 primitive 의 미분 규칙이 이어 붙는다(단순화).','3·2² = 12.0',{rec:'integer_pow → mul   (탄 분기의 연산만)'}),
+   S('exec','grad','response','이어 붙인 규칙을 출력 쪽에서 거꾸로 훑어 기울기를 얻는다: d(3x²)/dx = 6x = 12.0','6·2 = 12.0'),
+   S('grad','user','response','기울기가 <b>반환값</b>으로 나온다. <code>x.grad</code> 같은 속성에 쌓이지 않는다.','12.0',{out:'grad(f)(2.) = 12.0'}),
+   S('user','grad','request','<code>df(4.)</code> 호출. 저장해 둔 것이 없으므로 처음부터 다시 한다.','df(4.)'),
+   S('grad','fn','request','f를 Python으로 <b>다시</b> 실행한다. 이번에는 <code>x &lt; 3</code> 이 False 라서 아래 줄로 간다.','GradTracer',{x:'GradTracer(primal=4.0, typeof(tangent)=f32[])',runs:'2',branch:'False  →  -4. * x'}),
+   S('fn','lax','request','<code>-4. * x</code> → <code>mul</code> primitive.','mul'),
+   S('lax','exec','request','값 계산(-16.0)과 미분 규칙 연결.','-16.0',{rec:'mul   (이번 호출에서 탄 분기만)'}),
+   S('exec','grad','response','거꾸로 훑어 d(-4x)/dx = -4.0','-4.0'),
+   S('grad','user','response','두 번째 기울기 반환.','-4.0',{out:'grad(f)(2.) = 12.0\ngrad(f)(4.) = -4.0'})
+  ],
+  done:()=>({kind:'response',text:'결과: 12.0, -4.0. grad 만 쓰면 호출마다 Python이 f를 실행하므로 값에 따른 if 가 그대로 동작한다(f 본문 실행 2회). 같은 f를 jit 으로 감싸면 어떻게 되는지는 시나리오 4.'})},
+
+ jit:{label:'2 · jit 캐시', pr:['pure'],
+  why:'f가 순수하다면 "한 번 실행해 본 기록"이 f를 대신할 수 있다. 그래서 jit 은 첫 호출에만 Python으로 f를 실행(추적)하고, 그 뒤로는 기록을 컴파일한 것만 돌린다.',
+  code:`@jit
+def g(x):
+    return jnp.sum(x ** 2)
+g(jnp.ones(3))        # 첫 호출: 추적 + 컴파일
+g(jnp.arange(3.));  g(jnp.ones(4))   # 같은 shape / 다른 shape`,
+  hint:'세 번 호출하는 동안 Python이 g 본문을 몇 번 실행하는지, 캐시에 무엇이 쌓이는지 보자.',
+  rows:[['x','g가 받은 x'],['runs','Python이 g 본문을 실행한 횟수 (= 추적)'],['jaxpr','기록된 jaxpr'],['cache','jit 캐시'],['out','결과']],
+  steps:()=>[
+   S('user','jit','request','<code>g(jnp.ones(3))</code> — 첫 호출.','g(ones(3))'),
+   S('jit','cache','request','인자의 shape·dtype <code>float32[3]</code> 으로 캐시를 찾는다. 없다(miss).','float32[3] ?',{cache:'(비어 있음)  →  float32[3] miss'}),
+   S('jit','fn','request','값이 없는 Tracer를 넣어 g를 Python으로 실행한다. Tracer는 shape 과 dtype 만 안다.','JitTracer',{x:'JitTracer(float32[3])',runs:'1'}),
+   S('fn','tracer','request','<code>x ** 2</code>, <code>jnp.sum(…)</code> 이 Tracer에게 걸린다. 계산은 일어나지 않는다.','x ** 2, sum'),
+   S('tracer','lax','event','Tracer가 불린 연산을 primitive 로 넘긴다: <code>integer_pow</code>, <code>reduce_sum</code>.','integer_pow …'),
+   S('lax','jaxpr','event','primitive 호출이 순서대로 jaxpr 에 적힌다. 이것이 이제 g를 대신한다.','기록',{jaxpr:JX_G3}),
+   S('jaxpr','xla','event','jaxpr 를 StableHLO 로 낮추고 XLA가 컴파일한다. shape 은 <code>tensor&lt;3xf32&gt;</code> 로 고정된다.','컴파일'),
+   S('xla','cache','event','실행 파일을 캐시에 넣는다.','저장',{cache:'float32[3]  →  실행 파일 #1'}),
+   S('cache','exec','request','실행 파일을 장치에서 실행한다.','실행 #1'),
+   S('exec','jit','response','결과 3.0 이 호출자에게 돌아간다.','3.0',{out:'g(ones(3)) = 3.0'}),
+   S('user','jit','request','<code>g(jnp.arange(3.))</code> — 값은 다르지만 shape·dtype 은 같다.','g(arange(3.))'),
+   S('jit','cache','request','<code>float32[3]</code> 적중(hit). 값은 캐시 키가 아니다.','float32[3] hit',{cache:'float32[3]  →  실행 파일 #1   ← hit'}),
+   S('cache','exec','request','추적도 컴파일도 없이 바로 실행한다. <b>g의 Python 본문은 실행되지 않는다.</b>','실행 #1',{x:'(Python 본문을 실행하지 않음)'}),
+   S('exec','jit','response','결과 5.0.','5.0',{out:'g(ones(3)) = 3.0\ng(arange(3.)) = 5.0'}),
+   S('user','jit','request','<code>g(jnp.ones(4))</code> — 이번엔 shape 이 다르다.','g(ones(4))'),
+   S('jit','cache','event','<code>float32[4]</code> miss → 추적·컴파일을 통째로 한 번 더 한다(위 3~8단계 반복). 캐시 항목이 2개가 된다.','miss → 재컴파일',{x:'JitTracer(float32[4])',runs:'2',cache:'float32[3]  →  실행 파일 #1\nfloat32[4]  →  실행 파일 #2   ← 새로 컴파일'}),
+   S('cache','exec','request','새 실행 파일을 실행한다.','실행 #2'),
+   S('exec','jit','response','결과 4.0.','4.0',{out:'g(ones(3)) = 3.0\ng(arange(3.)) = 5.0\ng(ones(4)) = 4.0'})
+  ],
+  done:()=>({kind:'response',text:'결과: 3.0, 5.0, 4.0. 세 번 호출했지만 Python이 g 본문을 실행한 것은 2번(shape 당 1번)이고 캐시 항목도 2개다. dtype 이 달라져도 같은 식으로 다시 컴파일한다.'})},
+
+ silent:{label:'3 · 조용한 함정', pr:['pure'],
+  why:'순수성을 어겨도 JAX는 알려 주지 않는다. print 와 전역 읽기는 <b>추적할 때 한 번</b>만 일어나고 jaxpr 에는 그 결과만 남는다. 에러 없이 틀린 값이 나온다.',
+  code:`scale = 2.0
+@jit
+def h(x):
+    print("print ->", x);  return x * scale    # 부수효과 + 전역 읽기
+h(1.0);  scale = 10.0;  h(1.0)    # 2.0, 2.0   ← 20.0 이 아니다`,
+  hint:'Python 전역 scale 과 jaxpr 에 박힌 값이 어긋나는 순간을 보자.',
+  rows:[['stdout','화면 출력 (stdout)'],['glob','Python 전역 scale'],['jaxpr','jaxpr 에 기록된 것'],['cache','jit 캐시'],['out','결과 / 기대']],
+  init:{glob:'2.0'},
+  steps:()=>[
+   S('user','jit','request','<code>h(1.0)</code> — 첫 호출.','h(1.0)'),
+   S('jit','cache','request','캐시에 없다(miss).','miss',{cache:'(비어 있음)'}),
+   S('jit','fn','request','Tracer를 넣어 h를 Python으로 실행한다.','JitTracer'),
+   S('fn','tracer','event','<code>print</code> 가 <b>지금</b> 실행된다. 찍히는 것은 1.0 이 아니라 Tracer다. print 는 primitive 가 아니므로 어디에도 기록되지 않는다.','print',{stdout:'print -> JitTracer(~float32[])'}),
+   S('tracer','lax','event','<code>x * scale</code> — Python이 전역 scale 을 <b>지금</b> 읽어 2.0 을 얻고, <code>mul(x, 2.0)</code> 을 호출한다.','mul(x, 2.0)'),
+   S('lax','jaxpr','event','jaxpr 에는 "scale" 이라는 이름이 아니라 숫자 2.0 이 상수로 박힌다.','2.0 박힘',{jaxpr:'{ lambda ; a:f32[]. let\n    b:f32[] = mul a 2.0:f32[]\n  in (b,) }\n(print 없음 · scale 이라는 이름 없음)'}),
+   S('jaxpr','xla','event','컴파일. 상수 2.0 이 실행 파일 안에 들어간다.','컴파일'),
+   S('xla','cache','event','캐시에 저장.','저장',{cache:'weak float32[]  →  실행 파일 #1   (안에 2.0)'}),
+   S('cache','exec','request','실행.','실행 #1'),
+   S('exec','jit','response','결과 2.0. 여기까지는 맞다.','2.0',{out:'h(1.0) = 2.0   (기대 2.0)'}),
+   S('user','fn','event','호출 코드가 전역을 바꾼다: <code>scale = 10.0</code>. Python 쪽 값만 바뀐다.','scale = 10.0',{glob:'10.0'}),
+   S('user','jit','request','<code>h(1.0)</code> — 같은 shape·dtype 으로 다시 호출.','h(1.0)'),
+   S('jit','cache','request','적중(hit). h의 Python 본문을 실행하지 않으므로 scale 을 다시 읽지도, print 하지도 않는다.','hit',{cache:'weak float32[]  →  실행 파일 #1   (안에 2.0)   ← hit',stdout:'print -> JitTracer(~float32[])\n(두 번째 호출에서는 아무것도 찍히지 않음)'}),
+   S('cache','exec','request','옛 상수 2.0 이 든 실행 파일이 그대로 돈다.','실행 #1'),
+   S('exec','jit','error','결과 2.0. <b>에러도 경고도 없다.</b> 전역은 10.0 인데 1.0 × 2.0 이 나왔다.','2.0 (≠ 20.0)',{out:'h(1.0) = 2.0   (기대 2.0)\nh(1.0) = 2.0   (기대 20.0)  ← 조용한 오답'},['out'])
+  ],
+  done:()=>({kind:'error',text:'결과: 2.0, 2.0 (기대 2.0, 20.0). 예외 없이 틀렸다. shape 이 다른 입력으로 재추적되면 그때서야 10.0 을 집어 h(jnp.ones(2)) = [10. 10.] 이 되고, 그 뒤에도 h(1.0) 은 여전히 2.0 이다. 고치는 법: scale 을 인자로 넘긴다 — h(x, scale).'})},
+
+ branch:{label:'4 · jit 안의 분기', pr:['trace'],
+  why:'이 f는 순수 함수인데도 실패한다. 원인은 순수성 위반이 아니라 추적이다: 변환은 f를 Tracer로 한 번 실행해 기록하는데, jit 의 Tracer에는 값이 없다. 값에 따라 갈라지는 Python <code>if</code> 는 추적 시점에 결정할 수 없어서 에러가 난다. 분기 자체를 primitive(<code>lax.cond</code>)로 써서 기록 안에 넣어야 한다.',
+  code:`@jit
+def k(x):
+    if x < 3: return 3. * x ** 2     # 시나리오 1 과 같은 f
+    return -4. * x
+k(2.)   # TracerBoolConversionError  →  lax.cond 로 고친다`,
+  hint:'x < 3 이 True/False 가 아니라 "값 없는 bool Tracer"라는 점, 고친 뒤 jaxpr 에 두 분기가 모두 들어가는 점을 보자.',
+  rows:[['x','k가 받은 x'],['pred','x < 3 의 정체'],['jaxpr','기록된 jaxpr'],['cache','jit 캐시'],['out','결과']],
+  steps:()=>[
+   S('user','jit','request','<code>k(2.)</code> — 시나리오 1 의 f에 <code>@jit</code> 만 붙였다.','k(2.)'),
+   S('jit','cache','request','캐시에 없다(miss).','miss',{cache:'(비어 있음)'}),
+   S('jit','fn','request','값 없는 Tracer로 k를 Python으로 실행한다.','JitTracer',{x:'JitTracer(~float32[])'}),
+   S('fn','tracer','request','<code>x &lt; 3</code> 의 결과도 Tracer다. shape <code>bool[]</code> 만 알고 True 인지 False 인지 모른다. Python <code>if</code> 가 이것을 bool 로 바꾸려 한다.','bool(?)',{pred:'값 없는 Tracer  (bool[])  →  Python if 가 bool() 을 요구'}),
+   S('tracer','user','error','<code>TracerBoolConversionError</code>: Attempted boolean conversion of traced array with shape bool[]. 추적이 중단되고 아무것도 컴파일되지 않는다.','TracerBool…Error',{jaxpr:'(만들어지지 않음)',out:'k(2.) → TracerBoolConversionError'},['out']),
+   S('user','fn','event','고침: 분기를 Python <code>if</code> 대신 <code>lax.cond(x &lt; 3, lambda x: 3. * x ** 2, lambda x: -4. * x, x)</code> 로 쓴다.','if → lax.cond',{pred:'lax.cond 의 인자로 그대로 넘김 (bool 변환 없음)'}),
+   S('user','jit','request','고친 <code>k(2.)</code> 호출. 캐시는 여전히 비어 있다.','k(2.)'),
+   S('jit','fn','request','다시 Tracer로 실행한다.','JitTracer'),
+   S('fn','lax','request','<code>lax.cond</code> 가 <b>두 분기 함수를 모두</b> Tracer로 실행해 각각 기록한다. 어느 쪽을 탈지는 지금 정하지 않는다.','cond(pred, tf, ff)'),
+   S('lax','jaxpr','event','jaxpr 에 <code>cond[branches=(…)]</code> 가 들어간다. 분기가 Python에서 프로그램 안으로 옮겨졌다.','cond 기록',{jaxpr:JX_COND}),
+   S('jaxpr','xla','event','두 분기를 모두 포함해 컴파일한다.','컴파일'),
+   S('xla','cache','event','캐시에 저장.','저장',{cache:'weak float32[]  →  실행 파일 #1   (분기 2개 포함)'}),
+   S('cache','exec','request','실행 시점에 실제 값 2.0 으로 <code>x &lt; 3</code> 을 계산해 분기를 고른다.','실행 #1'),
+   S('exec','jit','response','결과 12.0 (3·2²).','12.0',{out:'k(2.) → TracerBoolConversionError\n고친 k(2.) = 12.0'}),
+   S('user','jit','request','<code>k(4.)</code> — 다른 값, 같은 shape.','k(4.)'),
+   S('jit','cache','request','적중(hit). 다시 추적하지 않는다.','hit',{cache:'weak float32[]  →  실행 파일 #1   (분기 2개 포함)   ← hit'}),
+   S('cache','exec','request','같은 실행 파일이 이번엔 다른 분기를 탄다.','실행 #1'),
+   S('exec','jit','response','결과 -16.0 (-4·4).','-16.0',{out:'k(2.) → TracerBoolConversionError\n고친 k(2.) = 12.0\n고친 k(4.) = -16.0'})
+  ],
+  done:()=>({kind:'response',text:'결과: 처음엔 TracerBoolConversionError, lax.cond 로 고친 뒤 12.0, -16.0 (추적 1회, 실행 파일 1개가 두 분기를 모두 처리). 분기 조건이 설정값처럼 고정된 것이면 jit 의 static_argnums 로 그 인자를 추적에서 빼는 방법도 있다(값마다 재컴파일).'})},
+
+ state:{label:'5 · 불변과 명시적 상태', pr:['immut','state'],
+  why:'배열은 바뀌지 않고, "바꾼다"는 것은 새 값을 받아 이름을 다시 묶는 일이다. 난수 상태(key)와 파라미터(pytree)도 숨은 곳 없이 인자로 넘기고 반환값으로 받는다.',
+  code:`x = jnp.arange(4.);  y = x.at[0].set(10)     # x 는 그대로
+key = random.key(0);  random.normal(key)      # 몇 번 불러도 같은 값
+key, sub = random.split(key);  random.normal(sub)   # 새 난수
+grads = grad(loss)(params, xb, yb)     # params = {"w": …, "b": …}
+params = jax.tree.map(lambda p, g: p - 0.1 * g, params, grads)`,
+  codeFail:`x = jnp.arange(4.)
+x[0] = 10        # NumPy 에서 하던 제자리 대입
+# TypeError: JAX arrays are immutable and do not support
+#            in-place item assignment.`,
+  failLabel:'실패 변형: 제자리 대입 x[0] = 10',
+  hint:'값이 "바뀌는" 줄마다 옛 값이 그대로 남아 있는지 보자.',
+  rows:[['x','x'],['y','y'],['key','key (내부 비트)'],['rnd','뽑은 난수'],['params','params'],['grads','grads']],
+  steps:(fail)=>fail?[
+   S('user','array','request','<code>x = jnp.arange(4.)</code> — 장치에 버퍼가 만들어진다.','arange(4.)',{x:'[0. 1. 2. 3.]'}),
+   S('user','array','request','NumPy 에서 하던 대로 <code>x[0] = 10</code> 을 시도한다.','x[0] = 10'),
+   S('array','user','error','<code>TypeError</code>: JAX arrays are immutable and do not support in-place item assignment. Instead of x[idx] = y, use x = x.at[idx].set(y) …','TypeError',{x:'[0. 1. 2. 3.]   (그대로 — TypeError)'},['x'])
+  ]:[
+   S('user','array','request','<code>x = jnp.arange(4.)</code> — 장치에 버퍼가 만들어진다.','arange(4.)',{x:'[0. 1. 2. 3.]'}),
+   S('user','array','request','<code>x.at[0].set(10)</code> — "0번을 10으로 바꾼 배열"을 요청한다.','.at[0].set(10)'),
+   S('array','user','response','<b>새 배열</b> y 가 돌아온다. x 는 그대로다(<code>x is y</code> 는 False). 내부적으로는 <code>scatter</code> primitive 가 새 버퍼를 만든다.','새 배열 y',{x:'[0. 1. 2. 3.]   (그대로)',y:'[10.  1.  2.  3.]   (새 버퍼)'}),
+   S('user','key','request','<code>key = random.key(0)</code> — 난수 상태를 전역이 아니라 값으로 받는다.','key(0)',{key:'key<fry> [0 0]'}),
+   S('user','key','request','같은 key 로 <code>random.normal(key)</code> 를 두 번 부른다.','normal(key) ×2'),
+   S('key','user','response','두 번 다 1.6226422. 난수 함수도 순수 함수라서 같은 입력에 같은 출력을 내고, key 를 바꾸지 않는다.','1.62, 1.62',{rnd:'normal(key) = 1.6226422\nnormal(key) = 1.6226422   ← 같은 key, 같은 값'}),
+   S('user','key','request','<code>key, sub = random.split(key)</code> — 옛 key 에서 새 key 두 개를 만든다. 옛 key 는 다시 쓰지 않는다.','split(key)',{key:'key = key<fry> [1797259609 2579123966]\nsub = key<fry> [ 928981903 3453687069]'}),
+   S('key','user','response','<code>random.normal(sub)</code> = -2.4424562. 새 key 라서 새 난수다.','-2.44',{rnd:'normal(key) = 1.6226422\nnormal(key) = 1.6226422   ← 같은 key, 같은 값\nnormal(sub) = -2.4424562  ← split 한 새 key'}),
+   S('user','pytree','request','파라미터를 dict 로 만든다. 모델 객체가 아니라 배열 묶음(pytree)이다.','params',{params:"{'w': [1. 1.], 'b': 0.}"}),
+   S('user','grad','request','<code>grad(loss)(params, xb, yb)</code> — 파라미터를 <b>인자로</b> 넘긴다. (xb = [1. 2.], yb = 1.)','grad(loss)(params…)'),
+   S('grad','fn','request','grad 가 params 의 잎(배열)들을 Tracer로 감싸 loss 를 실행한다(시나리오 1 과 같은 방식).','Tracer 잎 2개'),
+   S('grad','user','response','기울기가 params 와 <b>같은 구조의 pytree</b> 로 반환된다. params 안에 <code>.grad</code> 가 생기지 않는다.','grads',{grads:"{'w': [4. 8.], 'b': 4.}"}),
+   S('user','pytree','request','<code>jax.tree.map(lambda p, g: p - 0.1 * g, params, grads)</code> — 잎마다 새 배열을 만들어 새 pytree 를 얻고, 이름 params 를 거기에 다시 묶는다.','tree.map',{params:"새 params = {'w': [0.6 0.2], 'b': -0.4}\n옛 pytree  = {'w': [1. 1.], 'b': 0.}   (그대로, 참조가 없으면 사라짐)"})
+  ],
+  done:(fail)=>fail?{kind:'error',text:'결과: TypeError. x 는 [0. 1. 2. 3.] 그대로다. 배열이 뒤에서 바뀔 수 없다는 보장이 있어야 "한 번 추적한 기록"이 유효하다. 고치는 법: x = x.at[0].set(10).'}
+   :{kind:'response',text:'결과: y = [10. 1. 2. 3.] (x 불변), 같은 key 는 같은 난수 1.6226422, split 뒤 -2.4424562, 새 params = {w: [0.6 0.2], b: -0.4}. 어디에도 제자리 수정이나 숨은 상태가 없다 — 전부 인자로 들어가 반환값으로 나왔다.'}},
+
+ compose:{label:'6 · vmap(grad(f))', pr:['compose'],
+  why:'변환의 입력도 출력도 함수라서 그대로 겹쳐진다. 겹친 만큼 Tracer가 겹쳐 싸이고, 연산 하나가 각 변환의 규칙을 차례로 지나 <b>변환의 흔적이 없는 프로그램 하나</b>로 기록된다.',
+  code:`def l(w, x): return jnp.sum((w * x) ** 2)      # 예제 하나의 손실
+per_ex = vmap(grad(l), in_axes=(None, 0))      # 예제별 기울기 함수
+fast = jit(per_ex)                             # 한 겹 더
+fast(w, xs)        # w: (2,)  xs: (3, 2)  →  기울기 (3, 2)`,
+  codeFail:`def l(w, x):
+    if x[0] < 3: return jnp.sum((w * x) ** 2)   # 값에 따른 Python if
+    return jnp.sum(w * x)
+grad(l)(w, xs[0])                               # 동작: [0. 4.]
+vmap(grad(l), in_axes=(None, 0))(w, xs)         # TracerBoolConversionError`,
+  failLabel:'실패 변형: l 안에 값 의존 Python if',
+  prFail:['compose','trace'],
+  whyFail:'l 은 여전히 순수 함수다. 실패 원인은 순수성이 아니라 추적이다: 변환은 l 을 Tracer로 한 번 실행해 기록하는데, vmap 의 Tracer는 배치 전체를 대표해서 <code>if</code> 가 요구하는 True/False 하나를 줄 수 없다. 값에 의존하는 Python 분기는 추적할 수 없으므로 <code>lax.cond</code> 로 기록 안에 넣어야 한다.',
+  hint:'l 이 받은 인자에 Tracer가 어떻게 겹쳐 있는지, 최종 jaxpr 의 shape 이 전부 [3,2] 인지 보자.',
+  rows:[['layers','겹친 변환 (바깥 → 안)'],['seen','l 이 받은 인자'],['jaxpr','기록된 jaxpr'],['cache','jit 캐시'],['out','결과']],
+  steps:(fail)=>{
+   const head=[
+    S('user','grad','event','<code>grad(l)</code> → 함수 <code>dl</code>. 아직 아무것도 실행하지 않는다.','grad(l)',{layers:'grad( l )'}),
+    S('user','vmap','event','<code>vmap(dl, in_axes=(None, 0))</code> → 함수 <code>per_ex</code>. grad 가 돌려준 것이 함수라서 그대로 vmap 의 입력이 된다.','vmap(dl)',{layers:'vmap( grad( l ) )'}),
+    S('user','jit','event','<code>jit(per_ex)</code> → 함수 <code>fast</code>. 세 겹이 됐지만 l 은 한 글자도 바뀌지 않았다.','jit(per_ex)',{layers:'jit( vmap( grad( l ) ) )'}),
+    S('user','jit','request','<code>fast(w, xs)</code> 호출. 캐시에 없으므로 추적을 시작한다.','fast(w, xs)',{cache:'(비어 있음)  →  (float32[2], float32[3,2]) miss'}),
+    S('jit','vmap','request','jit 이 w, xs 를 값 없는 Tracer로 바꿔 안쪽 함수(per_ex)를 호출한다.','JitTracer ×2'),
+    S('vmap','grad','request','vmap 이 xs 의 0번 축을 숨긴 Tracer로 한 번 더 감싼다. 안쪽에서는 x 가 예제 하나(shape (2,))로 보인다.','VmapTracer'),
+    S('grad','fn','request','grad 가 w 를 또 감싸 l 을 실행한다. Tracer 안에 Tracer가 들어 있다. l 은 예제 하나의 손실을 계산한다고만 안다.','GradTracer',{seen:'w = GradTracer(primal=JitTracer(float32[2]), typeof(tangent)=f32[2])\nx = VmapTracer(aval=float32[2], batched=float32[3,2])'})
+   ];
+   if(fail) return head.concat([
+    S('fn','tracer','request','<code>if x[0] &lt; 3</code> — x 는 vmap 의 Tracer다. 예제마다 값이 달라 하나의 True/False 로 정할 수 없다.','bool(?)'),
+    S('tracer','user','error','<code>TracerBoolConversionError</code>: This value is mapped over by vmap, so it takes a different value for each batch element and has no single concrete value.','TracerBool…Error',{jaxpr:'(만들어지지 않음)',out:'grad(l)(w, xs[0]) = [0. 4.]   (grad 만: 동작)\nvmap(grad(l))(w, xs) → TracerBoolConversionError'},['out'])
+   ]);
+   return head.concat([
+    S('fn','tracer','request','<code>w * x</code>, <code>** 2</code>, <code>jnp.sum</code> — 연산마다 겹쳐진 Tracer가 차례로 일한다: grad 의 미분 규칙 → vmap 의 배치 규칙 → jit 의 기록(단순화).','w * x …'),
+    S('tracer','lax','event','각 변환은 primitive(<code>mul</code>, <code>integer_pow</code>, <code>reduce_sum</code>) 하나에 대한 자기 규칙만 적용한다. 서로의 존재를 모른다.','mul, integer_pow …'),
+    S('lax','jaxpr','event','결과는 jaxpr 하나. 전부 <code>f32[3,2]</code> 배치 연산이고 루프도, "grad"·"vmap" 이라는 흔적도 없다.','납작한 jaxpr',{jaxpr:JX_VG}),
+    S('jaxpr','xla','event','평범한 배열 프로그램으로 컴파일된다.','컴파일'),
+    S('xla','cache','event','캐시에 저장.','저장',{cache:'(float32[2], float32[3,2])  →  실행 파일 #1'}),
+    S('cache','exec','request','예제 3개의 기울기를 한 번에 계산한다.','실행 #1'),
+    S('exec','jit','response','예제별 기울기 (3, 2) 가 반환된다.','(3, 2)',{out:'[[  0.   4.]\n [  8.  36.]\n [ 32. 100.]]'})
+   ]);
+  },
+  done:(fail)=>fail?{kind:'error',text:'결과: TracerBoolConversionError. 같은 l 이 grad 만으로는 동작하지만(시나리오 1) vmap 을 겹치면 실패한다 — 변환마다 Tracer가 아는 것이 다르기 때문이다. lax.cond 로 쓰면 어느 조합에서도 동작한다.'}
+   :{kind:'response',text:'결과: 예제별 기울기 [[0. 4.] [8. 36.] [32. 100.]] (shape (3, 2)). 전용 API 없이 세 변환을 겹치기만 했고, l 본문은 Python으로 1번 실행됐으며, 컴파일된 것은 변환의 흔적이 없는 배열 프로그램 하나다.'}}
+};
+
+/* ───────── 상태 ───────── */
+const SPEED={slow:1400,normal:800,fast:400};
+let cur='grad', steps=[], idx=0, playing=false, timer=null, speed='normal', selected=null, stateVals={}, finished=false;
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const diagram=$('#diagram'), svg=$('#wires'), token=$('#token'), logEl=$('#log');
+const nodeEl=id=>diagram.querySelector('.node[data-node="'+id+'"]');
+const failOn=()=>{const c=$('#chk-fail');return !c.disabled&&c.checked;};
+
+/* 시나리오 버튼 */
+const scnWrap=$('#scenario');
+Object.keys(SCN).forEach(id=>{
+  const b=document.createElement('button');b.type='button';b.dataset.scenario=id;b.textContent=SCN[id].label;
+  b.setAttribute('aria-pressed',id===cur?'true':'false');
+  b.addEventListener('click',()=>selectScenario(id));
+  scnWrap.appendChild(b);
+});
+function selectScenario(id){
+  cur=id;
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.scenario===id?'true':'false'));
+  const sc=SCN[id], chk=$('#chk-fail');
+  chk.checked=false; chk.disabled=!sc.failLabel;
+  $('#fail-label').textContent=sc.failLabel||'실패 변형 (이 시나리오는 기본 흐름에 포함)';
+  $('#fail-wrap').classList.toggle('off',!sc.failLabel);
+  reset();
+}
+function renderScenarioHead(){
+  const sc=SCN[cur], fail=failOn(), prs=fail&&sc.prFail?sc.prFail:sc.pr;
+  $('#scenario-code').innerHTML='<pre><code>'+hl(fail&&sc.codeFail?sc.codeFail:sc.code)+'</code></pre>';
+  $('#scenario-principle').innerHTML='<div class="badges"><span class="clabel">이 시나리오가 보여 주는 원칙</span>'+prs.map(p=>'<span class="badge">'+PR[p]+'</span>').join('')+'</div><p>'+(fail&&sc.whyFail?sc.whyFail:sc.why)+'</p>';
+  $$('.pr').forEach(el=>el.classList.toggle('on',prs.includes(el.dataset.pr)));
+  $('.mech').classList.toggle('on',prs.includes('trace'));
+}
+
+/* 내부 상태 패널 */
+function renderState(changed,bad){
+  const sc=SCN[cur];
+  $('#state-hint').textContent=sc.hint;
+  $('#state-table').innerHTML=sc.rows.map(([k,label])=>{
+    const v=stateVals[k];
+    const cls='v'+(k==='jaxpr'?' pre':'')+(v==null?' empty':'')+(changed&&changed.includes(k)?(bad&&bad.includes(k)?' bad':' chg'):'');
+    return '<div class="k">'+esc(label)+'</div><div class="'+cls+'">'+(v==null?'—':esc(v))+'</div>';
+  }).join('');
+}
+
+/* 그룹·선 그리기 */
+function rel(el){const a=el.getBoundingClientRect(), d=diagram.getBoundingClientRect();return {x:a.left-d.left,y:a.top-d.top,w:a.width,h:a.height,cx:a.left-d.left+a.width/2,cy:a.top-d.top+a.height/2};}
+function anchor(r,tx,ty){ // r 의 중심에서 (tx,ty) 방향으로 나가는 선이 테두리와 만나는 점
+  const dx=tx-r.cx, dy=ty-r.cy; if(!dx&&!dy) return {x:r.cx,y:r.cy};
+  const sx=dx?(r.w/2)/Math.abs(dx):Infinity, sy=dy?(r.h/2)/Math.abs(dy):Infinity, s=Math.min(sx,sy);
+  return {x:r.cx+dx*s,y:r.cy+dy*s};
+}
+function edgePts(a,b){const ra=rel(nodeEl(a)), rb=rel(nodeEl(b));const p=anchor(ra,rb.cx,rb.cy), q=anchor(rb,ra.cx,ra.cy);return {p,q};}
+const COLOR={request:'var(--request)',response:'var(--response)',event:'var(--event)',error:'var(--error)'};
+function layout(){
+  $$('#diagram .group, #diagram .group-label, #boundary, #boundary-label').forEach(e=>e.remove());
+  const boxes=GROUPS.map(g=>{
+    const rs=g.m.map(id=>rel(nodeEl(id)));
+    const x1=Math.min(...rs.map(r=>r.x))-8, y1=Math.min(...rs.map(r=>r.y))-24, x2=Math.max(...rs.map(r=>r.x+r.w))+8, y2=Math.max(...rs.map(r=>r.y+r.h))+8;
+    const d=document.createElement('div');d.className='group '+g.cls;d.style.cssText='left:'+x1+'px;top:'+y1+'px;width:'+(x2-x1)+'px;height:'+(y2-y1)+'px';
+    const l=document.createElement('div');l.className='group-label '+g.cls;l.textContent=g.label;l.style.cssText='left:'+(x1+6)+'px;top:'+(y1+4)+'px;max-width:'+(x2-x1-12)+'px';
+    diagram.insertBefore(d,diagram.firstChild);diagram.appendChild(l);
+    return {x1,y1,x2,y2};
+  });
+  // Python ↔ XLA 경계
+  const y=(boxes[2].y2+boxes[3].y1)/2, W=diagram.clientWidth;
+  const bl=document.createElement('div');bl.id='boundary';bl.style.cssText='left:8px;top:'+(y-1)+'px;width:'+(W-16)+'px';
+  const bt=document.createElement('div');bt.id='boundary-label';bt.textContent='▲ Python 인터프리터   ▼ 컴파일된 코드 (XLA)';
+  diagram.appendChild(bl);diagram.appendChild(bt);
+  bt.style.left=Math.max(8,W-bt.offsetWidth-8)+'px';bt.style.top=(y-bt.offsetHeight/2)+'px';
+  drawWires();
+}
+function drawWires(){
+  svg.setAttribute('width',diagram.clientWidth);svg.setAttribute('height',diagram.clientHeight);
+  const seen=new Set();let h='<defs>'+Object.keys(COLOR).map(k=>'<marker id="ar-'+k+'" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="'+COLOR[k]+'"/></marker>').join('')+'</defs>';
+  steps.forEach(s=>{const k=[s.from,s.to].sort().join('|');if(seen.has(k))return;seen.add(k);const {p,q}=edgePts(s.from,s.to);h+='<line class="w" x1="'+p.x+'" y1="'+p.y+'" x2="'+q.x+'" y2="'+q.y+'"/>';});
+  const s=idx>0?steps[idx-1]:null;
+  if(s){const {p,q}=edgePts(s.from,s.to);h+='<line class="a" stroke="'+COLOR[s.kind]+'" marker-end="url(#ar-'+s.kind+')" x1="'+p.x+'" y1="'+p.y+'" x2="'+q.x+'" y2="'+q.y+'"/>';}
+  svg.innerHTML=h;
+}
+function moveToken(s){
+  if(reduce||!s){token.style.display='none';return;}
+  const {p,q}=edgePts(s.from,s.to), dur=Math.round(SPEED[speed]*0.55);
+  token.className=s.kind;token.textContent=s.token||'';
+  token.style.transition='none';token.style.left=p.x+'px';token.style.top=p.y+'px';token.style.display='block';
+  void token.offsetWidth;
+  token.style.transition='left '+dur+'ms ease-in-out, top '+dur+'ms ease-in-out';
+  // 도착점은 도착 상자의 아래 테두리 오른쪽(상자 글자를 가리지 않게)
+  const rb=rel(nodeEl(s.to)), tw=token.offsetWidth;
+  token.style.left=(rb.x+rb.w-tw/2-6)+'px';token.style.top=(rb.y+rb.h)+'px';
+}
+
+/* 진행 */
+function clearActive(){$$('.node.active').forEach(n=>{n.classList.remove('active');n.removeAttribute('data-kind');});}
+function addLog(no,hop,html,kind,extra){
+  const e=logEl.querySelector('.empty');if(e)e.remove();
+  const d=document.createElement('div');d.className='log-line '+kind+(extra?' '+extra:'');
+  d.innerHTML='<span class="no">'+no+'</span><span class="hop">'+hop+'</span><span class="tx">'+html+'</span>';
+  logEl.appendChild(d);logEl.scrollTop=logEl.scrollHeight;
+}
+function doStep(){
+  if(idx>=steps.length) return false;
+  const s=steps[idx++];
+  clearActive();
+  const n=nodeEl(s.to);n.classList.add('active');n.dataset.kind=s.kind;
+  if(s.state) Object.assign(stateVals,s.state);
+  renderState(s.state?Object.keys(s.state):[],s.bad);
+  addLog(idx,esc(SHORT[s.from])+' → '+esc(SHORT[s.to]),s.text,s.kind);
+  drawWires();moveToken(s);
+  if(idx>=steps.length) finish();
+  return true;
+}
+function finish(){
+  finished=true;
+  const d=SCN[cur].done(failOn());
+  addLog('■','결과',esc(d.text.replace(/^결과: /,'')),d.kind,'summary');
+  stopTimer();playing=false;$('#btn-order').disabled=false;
+}
+function stopTimer(){if(timer){clearTimeout(timer);timer=null;}}
+function tick(){
+  if(!playing) return;
+  doStep();
+  if(playing&&idx<steps.length) timer=setTimeout(tick,SPEED[speed]);
+}
+function reset(){
+  stopTimer();playing=false;finished=false;idx=0;
+  const sc=SCN[cur];
+  steps=sc.steps(failOn());
+  stateVals=Object.assign({},sc.init||{});
+  clearActive();token.style.display='none';
+  logEl.innerHTML='<div class="empty">실행을 누르면 단계가 여기에 쌓입니다.</div>';
+  $('#btn-order').disabled=false;
+  const used=new Set();steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  $$('.node[data-node]').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+  renderScenarioHead();renderState();drawWires();
+}
+$('#btn-order').addEventListener('click',()=>{
+  reset();playing=true;$('#btn-order').disabled=true;
+  timer=setTimeout(tick,120);
+});
+$('#btn-step').addEventListener('click',()=>{
+  if(playing){stopTimer();playing=false;$('#btn-order').disabled=false;}
+  if(finished) return;
+  doStep();
+});
+$('#btn-reset').addEventListener('click',reset);
+$('#chk-fail').addEventListener('change',reset);
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{
+  speed=b.dataset.speed;$$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',x===b?'true':'false'));
+}));
+
+/* 상세 패널 */
+function showDetail(id){
+  selected=id;
+  $$('.node.selected').forEach(n=>n.classList.remove('selected'));
+  const d=$('#detail');
+  if(!id){
+    d.innerHTML='<div class="label">상세</div><h2>박스를 클릭해 보세요</h2><p>각 구성 요소의 역할, 코드 예시, 아는 것과 모르는 것이 여기에 나옵니다.</p>'
+     +'<h3>핵심 규칙</h3><ul><li>변환(<code>grad</code>·<code>vmap</code>·<code>jit</code>)은 f를 고치지 않는다. <b>Tracer를 넣어 f를 Python으로 실행해 보고</b>, 그때 불린 primitive 로 일한다.</li>'
+     +'<li>점선 아래(컴파일된 코드)로 내려가는 것은 jaxpr 에 기록된 primitive 뿐이다. print, 전역 읽기, Python <code>if</code> 는 추적 때 한 번 일어나고 사라진다.</li>'
+     +'<li>그래서 값은 불변이고(<code>jax.Array</code>), 상태는 인자와 반환값으로만 오간다(key, params).</li></ul>'
+     +'<div class="note">Tracer 표기(<code>JitTracer</code>, <code>GradTracer</code>, <code>VmapTracer</code>)는 0.12.2 가 출력하는 이름이다. 소스의 클래스 이름은 각각 <code>DynamicJaxprTracer</code>, <code>LinearizeTracer</code>, <code>BatchTracer</code>.</div>';
+    return;
+  }
+  const n=NODES[id];nodeEl(id).classList.add('selected');
+  d.innerHTML='<div class="label">상세</div><h2>'+esc(n.name)+'</h2><div class="kind-tag">'+esc(n.tag)+'</div>'
+   +'<h3>역할 (책임)</h3><p>'+n.role+'</p>'
+   +'<h3>핵심 코드</h3><pre><code>'+hl(n.code)+'</code></pre>'
+   +'<dl class="kn"><dt>아는 것</dt><dd>'+esc(n.knows)+'</dd><dt>모르는 것</dt><dd>'+esc(n.unknown)+'</dd></dl>';
+}
+$$('.node[data-node]').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+
+/* 초기화 */
+let rz=null;
+window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>{layout();token.style.display='none';},60);});
+if(window.ResizeObserver){new ResizeObserver(()=>layout()).observe($('#grid'));}
+showDetail(null);
+selectScenario('grad');
+layout();
+window.addEventListener('load',layout);
+})();
+</script>
+</body>
+</html>

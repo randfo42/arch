@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hugging Face Transformers 내부 구조 — 오픈소스 시뮬레이터</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12.5px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code,.mono{font-family:var(--mono);font-size:.92em}
+p code,li code,td code,dd code,.ptext code,.note code{background:var(--surface-2);padding:0 4px;border-radius:4px}
+a{color:var(--request)}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:1050px){.principles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.principle{border:1px solid var(--border);border-radius:8px;padding:9px 11px;background:var(--surface)}
+.principle.on{border:2px solid var(--accent);padding:8px 10px;background:#fbf1ec}
+.pname{font-weight:700;font-size:14px;line-height:1.35;display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+.ptext{font-size:13px;margin:4px 0 0;line-height:1.55}
+.psrc{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.45}
+.tag{font-size:11px;font-weight:600;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--muted);white-space:nowrap}
+.tag.official{color:var(--response);border-color:#b9d8c5;background:#edf6f0}
+.tag.interp{color:var(--event);border-color:#d3c4e8;background:#f3eef9}
+.v5{margin:10px 0 0;font-size:13px;color:var(--muted);line-height:1.55}
+.v5 b{color:var(--text)}
+
+/* 컨트롤 */
+.controls{margin-bottom:14px;display:grid;gap:10px}
+.crow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.clabel{font-size:13px;color:var(--muted)}
+.seg{display:inline-flex;flex-wrap:wrap}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;background:var(--surface);color:var(--text);border:1px solid var(--border);margin-left:-1px;cursor:pointer;line-height:1.4}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#fbf1ec;color:var(--accent);font-weight:600;position:relative;z-index:1}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn:disabled{opacity:.5;cursor:default}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:13.5px}
+.chk input{accent-color:var(--accent);width:15px;height:15px;margin:0}
+.chk.off{color:var(--muted)}
+.scn-info{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:900px){.scn-info{grid-template-columns:minmax(0,1fr)}}
+#scenario-code pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:9px 12px;font-family:var(--mono);font-size:12.5px;line-height:1.6;overflow-x:auto;white-space:pre}
+#scenario-principle{font-size:13.5px;line-height:1.55}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 8px;margin:0 6px 4px 0;border:1px solid var(--border);font-weight:600}
+.badge.p{border-color:var(--accent);color:var(--accent);background:#fbf1ec}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+@media (max-width:819px){.main{grid-template-columns:minmax(0,1fr)}}
+.leftcol{display:grid;gap:14px;min-width:0}
+
+/* 다이어그램 */
+#diagram{position:relative}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));row-gap:30px;position:relative}
+.grp{position:relative;border:1px solid var(--border);background:var(--surface-2);border-radius:10px;margin:0 3px}
+.grp.outside{border-style:dashed;border-color:#a9a292;background:#f3f1ea}
+.grp.build{border-style:dashed;border-color:#b79a8c;background:#f6efe9}
+.glabel{position:absolute;top:4px;left:5px;max-width:calc(100% - 10px);padding:0 4px;border-radius:4px;background:inherit;z-index:2;font-size:11.5px;color:var(--muted);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.glabel b{color:var(--text);font-weight:600}
+.node{position:relative;z-index:2;margin:27px 7px 10px;font:inherit;text-align:left;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:8px 7px;cursor:pointer;color:var(--text);min-width:0;display:block}
+.node .nm{display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:-.01em;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.node .sub{display:block;font-size:11px;color:var(--muted);line-height:1.4;margin-top:2px;overflow-wrap:anywhere}
+.node.dim{opacity:.36}
+@media (max-width:1010px){.node .nm{font-size:10.5px} .node .sub{font-size:10.5px} .node{margin:27px 5px 10px}}
+.node.selected{border:2px solid var(--accent);padding:7px 6px}
+.node.active{border-width:2px;padding:7px 6px}
+.node.active.request{border-color:var(--request);background:#eaf1f9}
+.node.active.response{border-color:var(--response);background:#eaf5ee}
+.node.active.event{border-color:var(--event);background:#f2ecf8}
+.node.active.error{border-color:var(--error);background:#fbecea}
+.node:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#wires{position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;pointer-events:none;overflow:visible}
+#wires .wire{fill:none;stroke:#b3ac9c;stroke-width:1.5}
+#wires .live{fill:none;stroke-width:2.6}
+#wires .live.request{stroke:var(--request)} #wires .live.response{stroke:var(--response)}
+#wires .live.event{stroke:var(--event);stroke-dasharray:6 4} #wires .live.error{stroke:var(--error)}
+#token{position:absolute;left:0;top:0;z-index:4;transform:translate(-50%,-50%);padding:1px 8px;border-radius:999px;color:#fff;font-family:var(--mono);font-size:11px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;border:2px solid #fff;max-width:190px;overflow:hidden;text-overflow:ellipsis}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{align-self:end;margin:0 7px 10px;display:grid;gap:2px;font-size:11.5px;color:var(--muted);line-height:1.45}
+.legend div{display:flex;align-items:center;gap:7px}
+.sw{flex:none;width:22px;height:0;border-top:3px solid var(--muted)}
+.sw.request{border-color:var(--request)} .sw.response{border-color:var(--response)} .sw.error{border-color:var(--error)}
+.sw.event{border-top:3px dashed var(--event)}
+.diag-note{margin:10px 2px 0;font-size:12.5px;color:var(--muted);line-height:1.5}
+
+/* 상태 패널 */
+#state table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+#state th{width:34%;text-align:left;font-weight:600;color:var(--muted);vertical-align:top;padding:5px 8px 5px 0;border-bottom:1px solid var(--surface-2);line-height:1.45}
+#state td{padding:5px 8px;border-bottom:1px solid var(--surface-2);font-family:var(--mono);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere;vertical-align:top;border-left:3px solid transparent}
+#state tr.changed td{background:#fdf3d8;border-left-color:#d9a514}
+#state tr.bad td{background:#fbecea;border-left-color:var(--error)}
+.state-hint{font-size:12.5px;color:var(--muted);margin:6px 0 0}
+
+/* 상세 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35;overflow-wrap:anywhere}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:8px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:13px 0 4px}
+#detail p{margin:0 0 6px;font-size:14px}
+#detail ul{margin:0;padding-left:18px;font-size:14px}
+#detail li{margin-bottom:5px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6}
+#detail pre code{font-family:inherit;font-size:inherit;white-space:pre;background:none;padding:0}
+.tk-c{color:#9aa2b3}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:13.5px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+.note{margin-top:12px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 8px 8px 0;font-size:13.5px}
+
+/* 로그 */
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:26px 190px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .n{color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.log-line .ft{font-family:var(--mono);font-size:12px;font-weight:600;overflow-wrap:anywhere}
+.log-line.request .ft{color:var(--request)} .log-line.response .ft{color:var(--response)}
+.log-line.event .ft{color:var(--event)} .log-line.error .ft{color:var(--error)}
+.log-line.summary{grid-template-columns:26px minmax(0,1fr);background:var(--surface-2);border-radius:6px;padding:6px 8px 6px 0;font-weight:600;border-bottom:0;margin-top:4px}
+.log-line.summary.error{color:var(--error)}
+@media (max-width:1000px){.log-line{grid-template-columns:26px 150px minmax(0,1fr)}}
+
+/* 하단 카드 */
+.cards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:819px){.cards{grid-template-columns:minmax(0,1fr)}}
+.card h2{font-size:15px;margin:0 0 4px;line-height:1.4}
+.card p{margin:0;font-size:14px}
+.card .label{margin-bottom:4px}
+.block{margin-top:14px}
+.block p{margin:0 0 6px;font-size:14px}
+.sources{margin:0;padding-left:18px;font-size:13.5px}
+.sources li{margin-bottom:3px;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+
+<h1>Hugging Face Transformers — 모델마다 파일 하나, 입출구는 세 메서드</h1>
+<p class="lead">사전 학습 모델을 Hub 에서 받아 쓰는 PyTorch 라이브러리. 모델 코드는 모델별 파일에 통째로 두고, 불러오기·저장·공유만 공통 메서드로 통일한다.</p>
+<p class="ver">transformers 5.27.1 기준 (PyPI 2026-12-11 배포, 소스는 <code>v5.27.1</code> 태그에서 확인. v5.0.0 은 2026-01-26 배포). 예시 모델은 <code>models/olmo2/</code>.</p>
+
+<section id="context" class="panel" aria-label="설계 철학">
+  <div class="label">설계 철학</div>
+  <div class="principles">
+    <div class="principle" data-p="pt">
+      <div class="pname">PyTorch-first <span class="tag official">공식</span></div>
+      <p class="ptext">모델 클래스는 <code>torch.nn.Module</code> 이고, 백엔드는 PyTorch 하나다.</p>
+      <div class="psrc">Philosophy: "Transformers is a PyTorch-first library." · v5 에서 TensorFlow·Jax 제거</div>
+    </div>
+    <div class="principle" data-p="three">
+      <div class="pname">모델마다 세 클래스 <span class="tag official">공식</span></div>
+      <p class="ptext">모델 하나는 configuration · model · preprocessing 클래스 세 개로 이루어진다.</p>
+      <div class="psrc">Philosophy: "Three core classes are required for each model"</div>
+    </div>
+    <div class="principle" data-p="std">
+      <div class="pname">Standardize, Don't Abstract <span class="tag official">공식</span></div>
+      <p class="ptext">모델 고유 동작은 모델 안에 둔다. 공통 인터페이스는 <code>from_pretrained</code> · <code>save_pretrained</code> · <code>push_to_hub</code> 같은 범용 인프라에만 쓴다.</p>
+      <div class="psrc">Philosophy, Core tenets: "Use shared interfaces only for generic infra."</div>
+    </div>
+    <div class="principle" data-p="file">
+      <div class="pname">One Model, One File <span class="tag official">공식</span></div>
+      <p class="ptext">추론·학습 로직이 사용자가 읽는 모델 파일 하나에 위에서 아래로 다 보인다. 중복은 <code>modular_*.py</code> 와 변환기로 관리한다.</p>
+      <div class="psrc">Philosophy, Core tenets · "Modular transformers" 문서</div>
+    </div>
+  </div>
+  <p class="v5"><b>v5 에서 확인한 변화</b> — TensorFlow·Jax 부분 제거(<code>torch</code> 가 유일한 백엔드) · <code>safe_serialization</code> 인자 제거(저장은 항상 safetensors) · slow/fast 토크나이저 이중 구현을 모델당 <code>tokenization_&lt;model&gt;.py</code> 하나로 통합 · 기본 shard 크기 50GB.</p>
+</section>
+
+<section class="controls panel" aria-label="컨트롤">
+  <div class="crow">
+    <span class="clabel">시나리오</span>
+    <div id="scenario" class="seg" role="group" aria-label="시나리오 선택">
+      <button type="button" data-scenario="load" aria-pressed="true">1. from_pretrained 왕복</button>
+      <button type="button" data-scenario="auto" aria-pressed="false">2. Auto* 매핑</button>
+      <button type="button" data-scenario="pipe" aria-pressed="false">3. pipeline()</button>
+      <button type="button" data-scenario="modular" aria-pressed="false">4. 모델 코드는 어디에</button>
+      <button type="button" data-scenario="train" aria-pressed="false">5. Trainer.train()</button>
+    </div>
+  </div>
+  <div class="scn-info">
+    <div id="scenario-code"><pre></pre></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="crow">
+    <button type="button" id="btn-order" class="btn primary">실행</button>
+    <button type="button" id="btn-step" class="btn">다음 단계</button>
+    <button type="button" id="btn-reset" class="btn">리셋</button>
+    <span class="clabel">속도</span>
+    <div id="speed" class="seg" role="group" aria-label="재생 속도">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+    <label class="chk" id="lbl-fail"><input type="checkbox" id="chk-fail"> <span id="fail-text">실패</span></label>
+    <label class="chk" id="lbl-cached"><input type="checkbox" data-toggle="cached" id="tg-cached"> <span>로컬 캐시에 이미 있음</span></label>
+  </div>
+</section>
+
+<div class="main">
+  <div class="leftcol">
+    <section id="diagram" class="panel" aria-label="구조 다이어그램">
+      <div class="label">구조 — 같은 그림 위에서 시나리오마다 다른 경로가 켜진다</div>
+      <div class="grid" id="grid">
+        <div class="grp" style="grid-row:1;grid-column:1"><span class="glabel"><b>사용자</b></span></div>
+        <div class="grp" style="grid-row:1;grid-column:2 / span 3"><span class="glabel"><b>고수준 API</b> · 세 클래스 위에 얹은 진입점</span></div>
+        <div class="grp" style="grid-row:2;grid-column:1 / span 3"><span class="glabel"><b>모델별 세 클래스</b> · 모델마다 따로 있다 (예: models/olmo2/)</span></div>
+        <div class="grp" style="grid-row:3;grid-column:1 / span 3"><span class="glabel"><b>공통 인프라</b> · 어떤 모델인지 모른다</span></div>
+        <div class="grp outside" style="grid-row:4;grid-column:2 / span 2"><span class="glabel"><b>프로세스 밖</b> · 디스크와 네트워크</span></div>
+        <div class="grp build" style="grid-row:2 / span 3;grid-column:4"><span class="glabel"><b>빌드 타임</b> · 기여자·CI</span></div>
+
+        <button class="node" data-node="user" style="grid-row:1;grid-column:1"><span class="nm">사용자 코드</span><span class="sub">스크립트 · 기여자의 셸</span></button>
+        <button class="node" data-node="pipeline" style="grid-row:1;grid-column:2"><span class="nm">pipeline()</span><span class="sub">pre → forward → post</span></button>
+        <button class="node" data-node="trainer" style="grid-row:1;grid-column:3"><span class="nm">Trainer</span><span class="sub">학습 루프</span></button>
+        <button class="node" data-node="auto" style="grid-row:1;grid-column:4"><span class="nm">Auto*</span><span class="sub">model_type → 클래스 표</span></button>
+
+        <button class="node" data-node="preproc" style="grid-row:2;grid-column:1"><span class="nm">Tokenizer</span><span class="sub">전처리 클래스: 문자열 ↔ ids</span></button>
+        <button class="node" data-node="config" style="grid-row:2;grid-column:2"><span class="nm">Olmo2Config</span><span class="sub">configuration_olmo2.py</span></button>
+        <button class="node" data-node="model" style="grid-row:2;grid-column:3"><span class="nm">Olmo2ForCausalLM</span><span class="sub">modeling_olmo2.py 한 파일</span></button>
+        <button class="node" data-node="converter" style="grid-row:2;grid-column:4"><span class="nm">converter</span><span class="sub">utils/ 의 변환 스크립트</span></button>
+
+        <button class="node" data-node="generate" style="grid-row:3;grid-column:1"><span class="nm">generate()</span><span class="sub">GenerationMixin 디코딩 루프</span></button>
+        <button class="node" data-node="base" style="grid-row:3;grid-column:2"><span class="nm">PreTrainedModel</span><span class="sub">from_/save_pretrained 구현</span></button>
+        <button class="node" data-node="hubutil" style="grid-row:3;grid-column:3"><span class="nm">cached_file()</span><span class="sub">utils/hub.py 파일 찾기</span></button>
+        <button class="node" data-node="modular" style="grid-row:3;grid-column:4"><span class="nm">modular_olmo2.py</span><span class="sub">상속으로 쓴 원본</span></button>
+
+        <div class="legend" style="grid-row:4;grid-column:1" aria-label="범례">
+          <div><span class="sw request"></span>요청·호출</div>
+          <div><span class="sw response"></span>응답·반환</div>
+          <div><span class="sw event"></span>파일 쓰기·부수 효과</div>
+          <div><span class="sw error"></span>실패</div>
+        </div>
+        <button class="node" data-node="cache" style="grid-row:4;grid-column:2"><span class="nm">로컬 캐시</span><span class="sub">~/.cache/huggingface/hub</span></button>
+        <button class="node" data-node="hub" style="grid-row:4;grid-column:3"><span class="nm">Hugging Face Hub</span><span class="sub">저장소 = 파일 + 리비전</span></button>
+        <button class="node" data-node="parent" style="grid-row:4;grid-column:4"><span class="nm">modeling_llama.py</span><span class="sub">다른 모델의 파일</span></button>
+      </div>
+      <svg id="wires" aria-hidden="true">
+        <defs>
+          <marker id="ar-request" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563a8"/></marker>
+          <marker id="ar-response" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d4f"/></marker>
+          <marker id="ar-event" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a4fb0"/></marker>
+          <marker id="ar-error" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+        </defs>
+        <g id="wire-static"></g>
+        <polyline id="wire-live" class="live" points="" style="display:none"></polyline>
+      </svg>
+      <div id="token"></div>
+      <p class="diag-note" id="diag-note"></p>
+    </section>
+
+    <section id="state" class="panel" aria-label="내부 상태">
+      <div class="label">내부 상태 — <span id="state-title"></span></div>
+      <table><tbody id="state-body"></tbody></table>
+      <p class="state-hint">노란 줄이 방금 단계에서 바뀐 값이다.</p>
+    </section>
+
+    <section class="panel" aria-label="단계별 로그">
+      <div class="label">단계별 로그</div>
+      <div id="log"><div class="empty">실행을 누르거나 다음 단계를 눌러 보세요.</div></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-live="polite"></aside>
+</div>
+
+<div class="cards">
+  <section class="panel card">
+    <div class="label">장점</div>
+    <h2>모델 하나를 이해하고 고치는 데 파일 하나면 된다</h2>
+    <p>forward 가 어떻게 도는지 알고 싶으면 <code>modeling_olmo2.py</code> 를 위에서 아래로 읽으면 된다. 다른 모델의 클래스를 따라 여러 파일을 건너다닐 필요가 없고, 그 파일을 복사해 고쳐도 다른 모델은 영향을 받지 않는다. 그러면서도 불러오기·저장·공유는 모든 모델이 같은 세 메서드를 쓴다.</p>
+  </section>
+  <section class="panel card">
+    <div class="label">이 철학의 대가</div>
+    <h2>같은 코드가 모델 수만큼 복제된다</h2>
+    <p>Olmo2 는 기여자가 쓴 <code>modular_olmo2.py</code> 239줄이 사용자가 읽는 <code>modeling_olmo2.py</code> 491줄로 펼쳐진다(v5.27.1). 복제본이 어긋나지 않게 하려고 변환기와 CI 검사라는 장치를 따로 유지해야 하고, 생성된 파일은 손으로 고치면 안 된다. 또 층이나 블록을 골라 조립하는 부품 상자로 쓰기에는 맞지 않는다.</p>
+  </section>
+</div>
+
+<section class="panel block" aria-label="철학이 다른 라이브러리">
+  <div class="label">철학이 다른 라이브러리</div>
+  <p><b>scikit-learn</b> — 공통 부품을 재사용하는 쪽이다. 모든 추정기가 같은 기반 클래스와 믹스인, 같은 검증 유틸리티를 물려받아 <code>fit</code>/<code>predict</code> 규약을 지킨다. Transformers 는 반대로 모델 본체에서는 상속 재사용을 피하고 파일마다 자립시킨 뒤, 공통화는 로딩·저장·생성 같은 인프라에만 적용한다. 공통 부품을 고치면 scikit-learn 은 모든 추정기가 함께 바뀌고, Transformers 는 모델 파일마다 다시 생성해야 한다.</p>
+  <p><a href="oss-09-scikit-learn.html" target="_blank">scikit-learn 시뮬레이터 열기 (oss-09-scikit-learn.html)</a></p>
+</section>
+
+<section class="panel block" aria-label="참고 출처">
+  <div class="label">참고 출처 (2026-12-22 확인)</div>
+  <ul class="sources">
+    <li><a href="https://huggingface.co/docs/transformers/en/philosophy" target="_blank" rel="noopener">Transformers 문서 — Philosophy (Core tenets)</a></li>
+    <li><a href="https://huggingface.co/docs/transformers/en/modular_transformers" target="_blank" rel="noopener">Transformers 문서 — Add a model with modular transformers</a></li>
+    <li><a href="https://huggingface.co/blog/transformers-v5" target="_blank" rel="noopener">Hugging Face 블로그 — Transformers v5</a></li>
+    <li><a href="https://github.com/huggingface/transformers/blob/v5.27.1/MIGRATION_GUIDE_V5.md" target="_blank" rel="noopener">MIGRATION_GUIDE_V5.md (v5.27.1)</a></li>
+    <li><a href="https://github.com/huggingface/transformers/tree/v5.27.1/src/transformers" target="_blank" rel="noopener">소스 — modeling_utils.py, utils/hub.py, trainer.py, pipelines/, models/auto/ (v5.27.1)</a></li>
+    <li><a href="https://github.com/huggingface/transformers/tree/v5.27.1/src/transformers/models/olmo2" target="_blank" rel="noopener">소스 — models/olmo2/ (modular_olmo2.py, modeling_olmo2.py)</a></li>
+    <li><a href="https://github.com/huggingface/transformers/blob/v5.27.1/utils/modular_model_converter.py" target="_blank" rel="noopener">소스 — utils/modular_model_converter.py, check_modular_conversion.py</a></li>
+    <li><a href="https://pypi.org/project/transformers/" target="_blank" rel="noopener">PyPI — transformers 릴리스 이력</a></li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+var $ = function(s){ return document.querySelector(s); };
+var $$ = function(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); };
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function codeHtml(src){
+  return src.split('\n').map(function(line){
+    var e = esc(line), i = e.indexOf('#');
+    return i < 0 ? e : e.slice(0,i) + '<span class="tk-c">' + e.slice(i) + '</span>';
+  }).join('\n');
+}
+
+var REPO = 'allenai/OLMo-2-1124-7B';
+
+/* ---------- 박스 설명 ---------- */
+var NODES = {
+  user:{name:'사용자 코드', kind:'라이브러리 밖 · 스크립트, 노트북, 기여자의 셸',
+    role:'라이브러리를 부르는 쪽이다. 어떤 모델이든 같은 세 메서드(<code>from_pretrained</code>, <code>save_pretrained</code>, <code>push_to_hub</code>)로 불러오고 저장하고 공유한다. 시나리오 4에서는 모델을 추가하는 기여자 역할도 맡는다.',
+    code:'from transformers import AutoModelForCausalLM, AutoTokenizer\n\nrepo = "allenai/OLMo-2-1124-7B"\ntok = AutoTokenizer.from_pretrained(repo)\nmodel = AutoModelForCausalLM.from_pretrained(repo)\n# 저장·재로드·공유도 같은 메서드 세 개로 한다\nmodel.save_pretrained("./out")\nmodel.push_to_hub("me/my-olmo2")',
+    knows:'저장소 이름과 하고 싶은 작업.', not:'파일이 캐시 어디에 놓이는지, 가중치 키가 어떻게 맞춰지는지.'},
+  pipeline:{name:'pipeline()', kind:'고수준 API · pipelines/__init__.py, pipelines/base.py',
+    role:'작업 이름으로 Pipeline 하위 클래스와 Auto 모델 클래스를 고르고, 전처리 클래스와 모델을 묶어 준다. 호출하면 <code>preprocess → forward → postprocess</code> 세 단계를 차례로 돈다. 텍스트 생성에서는 <code>generate()</code> 가 forward 단계 안에서 불린다.',
+    code:'class Pipeline:                # pipelines/base.py (단순화)\n    def run_single(self, inputs, pre, fwd, post):\n        model_inputs = self.preprocess(inputs, **pre)\n        model_outputs = self.forward(model_inputs, **fwd)\n        return self.postprocess(model_outputs, **post)\n\nclass TextGenerationPipeline(Pipeline):\n    def _forward(self, model_inputs, **generate_kwargs):\n        # generate 는 forward 단계 안에서 불린다\n        return self.model.generate(**model_inputs, **generate_kwargs)',
+    knows:'작업 → (Pipeline 클래스, Auto 클래스) 표와 세 단계의 순서.', not:'모델 내부 구조. 모델은 forward 나 generate 를 가진 객체일 뿐이다.'},
+  trainer:{name:'Trainer', kind:'고수준 API · trainer.py',
+    role:'PyTorch 모델을 학습시키는 루프다. 배치를 모델에 넣고 모델이 돌려준 loss 로 역전파·옵티마이저 스텝을 밟는다. 기기 배치와 분산은 내부의 <code>accelerate.Accelerator</code> 에 맡기고, 저장은 모델의 <code>save_pretrained</code> 를 부른다.',
+    code:'# trainer.py 의 학습 한 스텝 (단순화)\noutputs = model(**inputs)            # compute_loss\nloss = outputs["loss"]               # loss 는 모델이 계산해 돌려준다\nself.accelerator.backward(loss)      # training_step\nself.optimizer.step()\nself.lr_scheduler.step()\nmodel.zero_grad()\nself.state.global_step += 1',
+    knows:'학습 루프 순서, TrainingArguments, 콜백.', not:'loss 를 어떻게 계산하는지(모델 몫), 모델이 어떤 아키텍처인지.'},
+  auto:{name:'Auto* (AutoConfig · AutoModelFor… · AutoTokenizer)', kind:'고수준 API · models/auto/',
+    role:'직접 인스턴스가 되지 않는 조회 창구다. <code>config.json</code> 의 <code>model_type</code> 문자열로 표를 찾아 구체 클래스를 고른 다음 그 클래스의 <code>from_pretrained</code> 에 넘긴다. 표는 지연 로딩이라 고른 모델의 모듈만 import 된다.',
+    code:'# models/auto/ 의 표와 조회 (단순화)\nCONFIG_MAPPING_NAMES = {"olmo2": "Olmo2Config", ...}\nMODEL_FOR_CAUSAL_LM_MAPPING_NAMES = {"olmo2": "Olmo2ForCausalLM", ...}\n\nconfig = AutoConfig.from_pretrained(repo)   # config.json 의 model_type\nmodel_class = _get_model_class(config, cls._model_mapping)\n# 실제 로딩은 고른 클래스에 넘긴다\nreturn model_class.from_pretrained(repo, config=config)',
+    knows:'model_type → config 클래스 → 작업별 모델 클래스 이름 표.', not:'가중치 읽는 법. 고른 클래스에 넘기고 끝난다.'},
+  preproc:{name:'Tokenizer (전처리 클래스)', kind:'모델별 세 클래스 중 하나 · tokenization_&lt;model&gt;.py',
+    role:'원시 입력을 모델이 받는 텐서로 바꾸고, 출력 id 를 다시 문자열로 돌린다. 텍스트는 토크나이저, 이미지는 image processor, 오디오는 feature extractor, 멀티모달은 processor 가 이 자리를 맡는다. v5 부터 모델당 토크나이저 파일은 하나다.',
+    code:'tok = AutoTokenizer.from_pretrained(repo)\nenc = tok("The capital of France is", return_tensors="pt")\nenc["input_ids"].shape           # torch.Size([1, T])\ntext = tok.decode(enc["input_ids"][0])\n# v5: slow/fast 구분이 없어지고, 기본 백엔드는\n# Rust 로 만든 tokenizers 라이브러리다\ntok.save_pretrained("./out")',
+    knows:'어휘와 특수 토큰, 채팅 템플릿.', not:'모델 구조와 가중치.'},
+  config:{name:'Olmo2Config (configuration 클래스)', kind:'모델별 세 클래스 중 하나 · models/olmo2/configuration_olmo2.py',
+    role:'모델을 짓는 데 필요한 하이퍼파라미터(층 수, hidden size 등)를 담는다. <code>config.json</code> 과 일대일로 오가며, 그 안의 <code>model_type</code> 이 Auto* 가 클래스를 찾는 열쇠다. 가중치보다 먼저 읽힌다.',
+    code:'# models/olmo2/configuration_olmo2.py (단순화)\nclass Olmo2Config(PreTrainedConfig):\n    model_type = "olmo2"          # Auto* 가 찾는 열쇠\n    hidden_size: int = 4096\n    rms_norm_eps: float = 1e-5\n\nconfig = Olmo2Config.from_pretrained(repo)   # config.json 읽기\nconfig.save_pretrained("./out")              # config.json 쓰기',
+    knows:'모델 모양을 정하는 숫자들.', not:'가중치 값과 forward 계산.'},
+  model:{name:'Olmo2ForCausalLM (model 클래스)', kind:'모델별 세 클래스 중 하나 · models/olmo2/modeling_olmo2.py',
+    role:'<code>torch.nn.Module</code> 이다. 어텐션·정규화·디코더 층·헤드가 이 파일 하나에 다 들어 있고 다른 모델 디렉터리에서 import 하는 것이 없다. 불러오기·저장은 <code>PreTrainedModel</code> 에서, 생성 루프는 <code>GenerationMixin</code> 에서 물려받는다.',
+    code:'# models/olmo2/modeling_olmo2.py — 자동 생성된 단일 파일 (단순화)\nclass Olmo2RMSNorm(nn.Module):       # LlamaRMSNorm 을 상속하지 않는다\n    def forward(self, hidden_states): ...\nclass Olmo2Attention(nn.Module): ...\nclass Olmo2DecoderLayer(GradientCheckpointingLayer): ...\nclass Olmo2PreTrainedModel(PreTrainedModel): ...\nclass Olmo2ForCausalLM(Olmo2PreTrainedModel, GenerationMixin): ...\n# 다른 모델 디렉터리에서 가져오는 import 가 없다',
+    knows:'자기 아키텍처 전부, labels 가 오면 loss 계산.', not:'파일을 어디서 어떻게 받아 오는지, 다른 모델의 코드.'},
+  generate:{name:'generate() — GenerationMixin', kind:'공통 인프라 · generation/',
+    role:'자기회귀 디코딩 루프다. 모델의 forward 를 토큰마다 다시 불러 다음 토큰을 고른다. 생성할 수 있는 모델 클래스가 이 믹스인을 물려받아 같은 루프를 쓴다. 어떤 아키텍처인지는 모르고 logits 만 본다.',
+    code:'# GenerationMixin.generate 의 뼈대 (크게 단순화)\ndef generate(self, input_ids, **kwargs):\n    while not finished:\n        outputs = self(input_ids)             # 모델의 forward\n        next_token = pick(outputs.logits[:, -1])  # 탐욕·샘플링 등\n        input_ids = torch.cat([input_ids, next_token], dim=-1)\n    return input_ids',
+    knows:'디코딩 전략, 멈춤 조건, generation_config.', not:'forward 안에서 무슨 계산을 하는지.'},
+  base:{name:'PreTrainedModel (+ PushToHubMixin)', kind:'공통 인프라 · modeling_utils.py, utils/hub.py',
+    role:'<code>from_pretrained</code> · <code>save_pretrained</code> · <code>push_to_hub</code> 의 실제 구현이 여기 있다. config 를 읽고, 가중치 파일을 찾고, <code>cls(config)</code> 로 빈 모델을 만든 뒤 가중치를 넣는다. 모든 모델 클래스가 물려받는 범용 인프라다.',
+    code:'# modeling_utils.py — PreTrainedModel.from_pretrained (단순화)\nconfig = cls.config_class.from_pretrained(repo)\nfiles = _get_resolved_checkpoint_files(repo, use_safetensors=None)\nmodel = cls(config)                      # 구조만 있는 빈 모델\ncls._load_pretrained_model(model, None, files, load_config)\nmodel.eval()                             # 기본은 평가 모드\nreturn model',
+    knows:'체크포인트 파일 규약(config.json, model.safetensors), 로딩 순서.', not:'cls 가 어떤 아키텍처인지. cls(config) 를 부를 뿐이다.'},
+  hubutil:{name:'cached_file()', kind:'공통 인프라 · utils/hub.py',
+    role:'"저장소 이름 + 파일 이름"을 로컬 파일 경로로 바꿔 준다. 로컬 폴더면 그 안에서 찾고, 아니면 캐시를 먼저 보고 없으면 <code>huggingface_hub</code> 로 내려받는다. config 도 가중치도 토크나이저 파일도 모두 이 함수를 거친다.',
+    code:'# utils/hub.py — cached_files 의 흐름 (단순화)\nhit = try_to_load_from_cache(repo, filename, revision=commit_hash)\nif hit is not None:\n    return hit                    # 캐시 히트: Hub 호출 없음\nhf_hub_download(repo, filename, revision=revision)\n# 받은 파일은 캐시 디렉터리에 놓이고 그 경로가 반환된다\nreturn path_in_cache',
+    knows:'저장소 id, 파일 이름, 리비전, 캐시 위치.', not:'파일 안에 무엇이 들었는지.'},
+  cache:{name:'로컬 캐시', kind:'프로세스 밖 · 디스크 (huggingface_hub 가 관리)',
+    role:'내려받은 파일이 저장소·커밋별로 놓이는 디렉터리다. 같은 커밋의 파일이 이미 있으면 다시 받지 않는다. 위치는 환경 변수 <code>HF_HOME</code> 으로 바꾼다.',
+    code:'# 디스크 레이아웃 (기본 위치, 단순화)\n# ~/.cache/huggingface/hub/\n#   models--allenai--OLMo-2-1124-7B/\n#     snapshots/<커밋 해시>/\n#       config.json\n#       model.safetensors     (큰 모델은 샤드 여러 개)\nfrom huggingface_hub import try_to_load_from_cache\ntry_to_load_from_cache("allenai/OLMo-2-1124-7B", "config.json")',
+    knows:'어느 저장소의 어느 커밋에 어떤 파일이 있는지.', not:'파일의 의미.'},
+  hub:{name:'Hugging Face Hub', kind:'프로세스 밖 · 네트워크',
+    role:'모델 저장소가 있는 곳이다. 저장소는 파일 묶음과 git 식 리비전(브랜치·태그·커밋)으로 되어 있다. <code>push_to_hub</code> 는 저장소를 만들고(<code>create_repo</code>) 바뀐 파일을 커밋으로 올린다(<code>create_commit</code>).',
+    code:'# 일반적인 모델 저장소의 구성 (예시, 단순화)\n# <org>/<model> @ main\n#   config.json              구조 하이퍼파라미터, model_type\n#   model.safetensors        가중치 (pickle 이 아니다)\n#   tokenizer.json           토크나이저\n#   generation_config.json   생성 기본값\nmodel.push_to_hub("me/my-olmo2")   # create_repo 후 create_commit',
+    knows:'파일과 리비전.', not:'그 파일을 누가 어떤 클래스로 읽을지.'},
+  modular:{name:'modular_olmo2.py', kind:'빌드 타임 · 기여자가 쓰고 리뷰어가 읽는 파일',
+    role:'새 모델을 기존 모델과의 차이만으로 적는 파일이다. 여기서는 다른 모델 파일을 import 하고 상속해도 된다. 그대로 쓰는 클래스는 <code>pass</code>, 달라진 메서드만 다시 쓴다. 사용자가 실행하는 코드는 아니다.',
+    code:'# models/olmo2/modular_olmo2.py — 기여자가 쓰는 파일 (발췌)\nfrom ..llama.modeling_llama import LlamaRMSNorm\nfrom ..olmo.modeling_olmo import OlmoForCausalLM\nclass Olmo2RMSNorm(LlamaRMSNorm):       # 달라진 메서드만 다시 쓴다\n    def forward(self, hidden_states):\n        ...\n        return (self.weight * hidden_states).to(input_dtype)\nclass Olmo2ForCausalLM(OlmoForCausalLM):\n    pass                                 # 부모를 그대로 복사하라는 뜻',
+    knows:'부모 모델과 무엇이 다른지.', not:'펼친 결과의 전체 코드.'},
+  converter:{name:'converter (modular_model_converter.py)', kind:'빌드 타임 · utils/ 의 스크립트와 CI 검사',
+    role:'modular 파일을 읽어 부모 클래스 본문을 자식에 복사하고, 이름을 새 모델에 맞게 바꾸고, 의존하는 함수·클래스를 끌어와 독립된 <code>modeling_*.py</code> · <code>configuration_*.py</code> 를 만든다. CI 는 다시 변환한 결과와 저장소의 파일을 비교한다.',
+    code:'# 저장소 루트에서 (기여자·CI)\n#   python utils/modular_model_converter.py olmo2\n#   make fix-repo     # 자동으로 고칠 수 있는 검사를 모두 실행\n# utils/check_modular_conversion.py 의 요지 (단순화)\ngenerated = convert_modular_file("…/modular_olmo2.py")\ndiff = difflib.unified_diff(generated["modeling_"], actual)\nif diff:\n    fail()   # 생성 파일을 손으로 고쳤거나 재생성을 빠뜨렸다',
+    knows:'상속을 한 단계 펼치는 규칙, 이름 치환, 의존성 추적.', not:'모델이 수치적으로 맞는지(그건 테스트 몫).'},
+  parent:{name:'modeling_llama.py (다른 모델의 파일)', kind:'빌드 타임에만 참조 · models/llama/',
+    role:'Olmo2 가 빌려 쓰는 부모 모델의 단일 파일이다. modular 파일이 여기서 클래스를 가져오지만, 변환이 끝난 <code>modeling_olmo2.py</code> 에는 이 파일을 가리키는 import 가 남지 않는다. 그래서 이 파일을 고쳐도 Olmo2 는 다시 변환하기 전까지 그대로다.',
+    code:'# models/llama/modeling_llama.py — 다른 모델의 단일 파일 (발췌)\nclass LlamaRMSNorm(nn.Module):\n    def __init__(self, hidden_size, eps=1e-6):\n        super().__init__()\n        self.weight = nn.Parameter(torch.ones(hidden_size))\n        self.variance_epsilon = eps\n    def forward(self, hidden_states):\n        ...\n        return self.weight * hidden_states.to(input_dtype)',
+    knows:'Llama 의 구조.', not:'자기를 복사해 간 모델이 있는지.'}
+};
+var SHORT = {user:'사용자 코드',pipeline:'pipeline()',trainer:'Trainer',auto:'Auto*',preproc:'Tokenizer',config:'Olmo2Config',model:'Olmo2ForCausalLM',generate:'generate()',base:'PreTrainedModel',hubutil:'cached_file()',cache:'로컬 캐시',hub:'Hub',modular:'modular_olmo2.py',converter:'converter',parent:'modeling_llama.py'};
+
+/* ---------- 시나리오 ---------- */
+function S(from,to,kind,tok,text,st){ return {from:from,to:to,kind:kind,tok:tok,text:text,state:st||null}; }
+
+var SCENARIOS = {
+  load:{
+    principles:['std','pt'],
+    badge:['Standardize, Don\'t Abstract','PyTorch-first'],
+    why:'<code>from_pretrained</code> 는 Olmo2 파일에 없다. 구현은 공통 인프라 <code>PreTrainedModel</code> 한 곳에 있고, 모델 파일은 구조만 댄다. 돌아오는 것은 평가 모드의 <code>torch.nn.Module</code> 이다.',
+    code:'from transformers import Olmo2ForCausalLM\nmodel = Olmo2ForCausalLM.from_pretrained("allenai/OLMo-2-1124-7B")\nmodel.save_pretrained("./out")      # config.json + model.safetensors\nmodel = Olmo2ForCausalLM.from_pretrained("./out")   # 재로드\nmodel.push_to_hub("me/my-olmo2")',
+    run:'from_pretrained 호출', failLabel:'저장소 이름 오타',
+    stateTitle:'가중치 W 는 지금 어디에 있나',
+    note:'읽는 법: 위에서 아래로 내려갈수록 모델에 대해 아는 것이 줄어든다. 맨 아래 점선 상자는 프로세스 밖이다.',
+    rows:[['cls','호출한 클래스 (cls)','—'],['rev','리비전','—'],['config','config 객체','없음'],['cache','캐시 snapshots/<커밋>/','(비어 있음)'],['w','가중치 W 의 위치','Hub 저장소'],['inst','model 인스턴스','없음'],['out','./out/ 폴더','없음'],['net','Hub 접근','아직 없음']],
+    build:function(o){
+      var a=[];
+      if(o.fail){
+        a.push(S('user','model','request','from_pretrained','<code>Olmo2ForCausalLM.from_pretrained("allenai/OLMo-2-1124-7")</code> — 저장소 이름 끝의 B 가 빠졌다.',{cls:'Olmo2ForCausalLM'}));
+        a.push(S('model','base','request','cls=Olmo2ForCausalLM','이 메서드는 Olmo2 파일에 없다. 물려받은 <code>PreTrainedModel.from_pretrained</code> 가 실행된다.'));
+        a.push(S('base','hub','request','resolve_revision','리비전을 커밋 해시로 확정하려 하지만 저장소를 찾지 못한다. best effort 라서 리비전을 그대로 두고 일반 로딩 경로로 넘어간다.',{rev:'main (확정 실패, 그대로 진행)',net:'리비전 조회 실패'}));
+        a.push(S('base','config','request','config_class','<code>cls.config_class.from_pretrained(...)</code> — 먼저 config.json 을 읽으려 한다.'));
+        a.push(S('config','hubutil','request','config.json','<code>cached_file(repo, "config.json")</code>'));
+        a.push(S('hubutil','cache','request','캐시 조회','<code>try_to_load_from_cache</code> → 없음.',{cache:'(비어 있음) — 미스'}));
+        a.push(S('hubutil','hub','request','hf_hub_download','Hub 에 config.json 을 요청한다.',{net:'config.json 요청'}));
+        a.push(S('hub','hubutil','error','RepositoryNotFound','Hub: 그런 저장소가 없다 (<code>RepositoryNotFoundError</code>).',{net:'저장소 없음'}));
+        a.push(S('hubutil','config','error','OSError','<code>cached_files</code> 가 사용자용 메시지로 바꿔 <code>OSError</code> 를 던진다: "… is not a local folder and is not a valid model identifier listed on \'https://huggingface.co/models\'".'));
+        a.push(S('config','base','error','OSError','config 를 만들지 못했다. 가중치 단계까지 가지 않는다.',{config:'만들지 못함'}));
+        a.push(S('base','model','error','OSError','예외가 그대로 올라간다.'));
+        a.push(S('model','user','error','OSError','사용자 코드가 <code>OSError</code> 를 받는다.',{inst:'없음 (예외)'}));
+        return {steps:a, summary:'실패 — OSError: 저장소 이름이 로컬 폴더도 Hub 의 모델 id 도 아니다. config 단계에서 멈췄으므로 가중치는 받지 않았고 모델 인스턴스도 없다.', bad:true};
+      }
+      a.push(S('user','model','request','from_pretrained','<code>Olmo2ForCausalLM.from_pretrained("allenai/OLMo-2-1124-7B")</code> 를 부른다.',{cls:'Olmo2ForCausalLM'}));
+      a.push(S('model','base','request','cls=Olmo2ForCausalLM','이 메서드는 Olmo2 파일에 없다. 물려받은 <code>PreTrainedModel.from_pretrained</code> 가 실행되고, 아는 것은 <code>cls</code> 뿐이다.'));
+      a.push(S('base','hub','request','resolve_revision','<code>resolve_revision</code>: 움직이는 리비전 "main" 이 지금 가리키는 커밋을 한 번 확정한다(best effort).',{net:'리비전 조회'}));
+      a.push(S('hub','base','response','커밋 해시','이후 모든 파일을 같은 커밋 기준으로 찾는다. 커밋이 고정되면 캐시만으로 답할 수 있다.',{rev:'main → <커밋 해시> 로 고정'}));
+      a.push(S('base','config','request','config_class','<code>cls.config_class.from_pretrained(...)</code> — 모델 클래스는 자기 짝인 <code>Olmo2Config</code> 를 안다. 가중치보다 config 가 먼저다.'));
+      a.push(S('config','hubutil','request','config.json','<code>cached_file(repo, "config.json")</code>'));
+      if(o.cached){
+        a.push(S('hubutil','cache','request','캐시 조회','<code>try_to_load_from_cache</code> — 고정된 커밋의 config.json 이 이미 있다.',{cache:'config.json, model.safetensors (이전 실행에서 받음)',w:'디스크 캐시'}));
+        a.push(S('cache','hubutil','response','히트','캐시 히트. Hub 에 파일을 요청하지 않는다.',{net:'파일 다운로드 없음 (캐시 히트)'}));
+      } else {
+        a.push(S('hubutil','cache','request','캐시 조회','<code>try_to_load_from_cache</code> → 없음.',{cache:'(비어 있음) — 미스'}));
+        a.push(S('hubutil','hub','request','hf_hub_download','<code>hf_hub_download</code> 로 config.json 을 받는다.',{net:'config.json 다운로드'}));
+        a.push(S('hub','cache','event','config.json','받은 파일이 캐시의 <code>snapshots/&lt;커밋&gt;/</code> 아래에 놓인다.',{cache:'config.json'}));
+      }
+      a.push(S('hubutil','config','response','파일 경로','캐시 안의 경로가 돌아오고, JSON 을 읽어 <code>Olmo2Config</code> 를 만든다.'));
+      a.push(S('config','base','response','config','config 객체가 준비됐다. 여기까지 가중치는 한 바이트도 읽지 않았다.',{config:'Olmo2Config(model_type="olmo2", …)'}));
+      a.push(S('base','hubutil','request','model.safetensors','<code>_get_resolved_checkpoint_files</code>: <code>use_safetensors=None</code> 이면 safetensors 파일부터 찾는다.'));
+      if(o.cached){
+        a.push(S('hubutil','cache','request','캐시 조회','가중치 파일도 같은 커밋으로 캐시에 있다.'));
+        a.push(S('cache','hubutil','response','히트','캐시 히트.'));
+      } else {
+        a.push(S('hubutil','hub','request','hf_hub_download','가중치 파일을 받는다. 큰 모델은 샤드 여러 개와 index 파일이다(여기서는 하나로 단순화).',{net:'가중치 다운로드'}));
+        a.push(S('hub','cache','event','model.safetensors','가중치가 캐시에 놓인다.',{cache:'config.json, model.safetensors',w:'디스크 캐시'}));
+      }
+      a.push(S('hubutil','base','response','checkpoint_files','가중치 파일의 로컬 경로 목록.'));
+      a.push(S('base','model','request','cls(config)','<code>model = cls(config)</code> — <code>modeling_olmo2.py</code> 에 적힌 구조대로 빈 <code>nn.Module</code> 을 만든다. 공통 코드가 모델 파일을 부르는 유일한 지점이다.',{inst:'구조만 있음 (가중치 미주입)'}));
+      a.push(S('base','model','request','state_dict','<code>_load_pretrained_model</code>: safetensors 의 텐서를 파라미터 이름에 맞춰 넣는다 → <code>_finalize_model_loading</code>(빠진 키·남는 키 보고) → <code>model.eval()</code>.',{w:'메모리 (nn.Module 파라미터)',inst:'가중치 주입 완료, eval 모드'}));
+      a.push(S('model','user','response','model','<code>Olmo2ForCausalLM</code> 인스턴스가 돌아온다. 평범한 <code>torch.nn.Module</code> 이다.'));
+      a.push(S('user','model','request','save_pretrained','<code>model.save_pretrained("./out")</code>'));
+      a.push(S('model','base','request','save','역시 공통 구현이다. config 는 <code>config.json</code> 으로, 가중치는 <code>safe_save_file</code> 로 <code>model.safetensors</code> 에 쓴다. v5 에서 <code>safe_serialization</code> 인자가 없어져 항상 safetensors 다.',{out:'config.json, generation_config.json, model.safetensors',w:'메모리 + ./out/model.safetensors'}));
+      a.push(S('user','model','request','from_pretrained("./out")','같은 메서드에 폴더 경로를 준다. 로컬 디렉터리면 Hub 에서 받지 않고 그 폴더의 config.json 과 model.safetensors 를 읽는다. 왕복이 닫힌다.',{inst:'./out 에서 다시 만든 인스턴스'}));
+      a.push(S('user','model','request','push_to_hub','<code>model.push_to_hub("me/my-olmo2")</code>'));
+      a.push(S('model','base','request','PushToHubMixin','공통 믹스인 <code>PushToHubMixin.push_to_hub</code> 가 받는다. 순서는 저장소 만들기 → 임시 폴더에 저장 → 커밋이다.'));
+      a.push(S('base','hub','request','create_repo','먼저 <code>create_repo(repo_id, exist_ok=True)</code> 로 저장소를 만든다(이미 있으면 그대로 쓴다).',{net:'create_repo'}));
+      a.push(S('base','base','event','임시 폴더에 save','그다음 <code>tempfile.TemporaryDirectory()</code> 안에 <code>save_pretrained</code> 를 한 번 더 한다.'));
+      a.push(S('base','hub','event','create_commit','<code>_upload_modified_files</code>: 임시 폴더의 파일을 <code>create_commit</code> 한 번으로 올린다.',{net:'업로드 (커밋 1개)'}));
+      return {steps:a, summary:'완료 — 평가 모드의 Olmo2ForCausalLM(nn.Module)이 만들어졌고, ./out 에 config.json 과 model.safetensors 가 저장됐다. 불러오기·저장·공유 세 메서드의 구현은 모두 PreTrainedModel 쪽에 있었다.'};
+    }
+  },
+  auto:{
+    principles:['three','std'],
+    badge:['모델마다 세 클래스','Standardize, Don\'t Abstract'],
+    why:'모델마다 클래스가 따로 있으니 이름을 몰라도 고를 방법이 필요하다. Auto* 는 추상 계층이 아니라 표다. <code>model_type</code> 으로 구체 클래스를 찾아 넘기고 빠진다.',
+    code:'from transformers import AutoModelForCausalLM, AutoTokenizer\nmodel = AutoModelForCausalLM.from_pretrained("allenai/OLMo-2-1124-7B")\ntype(model).__name__      # \'Olmo2ForCausalLM\' — Auto 클래스가 아니다\ntok = AutoTokenizer.from_pretrained("allenai/OLMo-2-1124-7B")   # 전처리 클래스도 표로 고른다',
+    run:'Auto 로 불러오기', failLabel:'모르는 model_type',
+    stateTitle:'이름이 클래스로 바뀌는 과정',
+    note:'Auto* 는 표만 가진다. 가중치 로딩은 고른 클래스가 시나리오 1의 경로로 한다(파일은 캐시에 있다고 가정).',
+    rows:[['mt','config.json 의 model_type','(아직 안 읽음)'],['cc','CONFIG_MAPPING 조회 결과','—'],['mc','MODEL_FOR_CAUSAL_LM_MAPPING 조회 결과','—'],['imp','import 된 모델 모듈','없음 (지연 로딩)'],['tk','TOKENIZER_MAPPING_NAMES 조회 결과','—'],['ret','반환 객체의 타입','—']],
+    build:function(o){
+      var a=[];
+      a.push(S('user','auto','request','from_pretrained','<code>AutoModelForCausalLM.from_pretrained(repo)</code>. Auto 클래스는 직접 인스턴스가 되지 않는다. 가진 것은 <code>_model_mapping</code> 표뿐이다.'));
+      a.push(S('auto','config','request','AutoConfig','<code>AutoConfig.from_pretrained</code> → <code>PreTrainedConfig.get_config_dict(repo)</code>: 어떤 클래스인지 아직 모르므로 config.json 을 딕셔너리로만 읽는다.'));
+      a.push(S('config','hubutil','request','config.json','<code>cached_file(repo, "config.json")</code>'));
+      a.push(S('hubutil','cache','request','캐시 조회','이미 받아 둔 config.json 이 있다.'));
+      a.push(S('cache','hubutil','response','히트','캐시 히트.'));
+      if(o.fail){
+        a.push(S('hubutil','config','response','config_dict','딕셔너리가 돌아온다. 이 체크포인트는 설치된 버전보다 새 아키텍처라고 하자.',{mt:'"brand-new-arch"'}));
+        a.push(S('config','auto','error','KeyError','<code>CONFIG_MAPPING["brand-new-arch"]</code> → 표에 없다.',{cc:'KeyError — 표에 없음'}));
+        a.push(S('auto','user','error','ValueError','<code>ValueError</code>: "The checkpoint you are trying to load has model type `brand-new-arch` but Transformers does not recognize this architecture…" 라이브러리를 올리라는 안내가 붙는다.',{ret:'없음 (예외)'}));
+        return {steps:a, summary:'실패 — ValueError: model_type 이 표에 없다. 클래스를 고르지 못했으므로 모델 모듈은 하나도 import 되지 않았고 가중치도 읽지 않았다.', bad:true};
+      }
+      a.push(S('hubutil','config','response','config_dict','딕셔너리가 돌아온다. 열쇠는 한 줄이다.',{mt:'"olmo2"'}));
+      a.push(S('config','auto','response','Olmo2Config','<code>CONFIG_MAPPING["olmo2"]</code> → <code>Olmo2Config</code>. 그 클래스로 config 객체를 만든다.',{cc:'"olmo2" → Olmo2Config',imp:'transformers.models.olmo2'}));
+      a.push(S('auto','auto','event','_get_model_class','<code>_get_model_class(config, cls._model_mapping)</code>: config 클래스로 작업별 표를 한 번 더 찾는다. 지연 로딩 표라서 <code>models.olmo2</code> 모듈만 import 된다.',{mc:'Olmo2Config → Olmo2ForCausalLM'}));
+      a.push(S('auto','model','request','위임','<code>Olmo2ForCausalLM.from_pretrained(repo, config=config)</code> 로 넘긴다. Auto 의 일은 여기서 끝난다.'));
+      a.push(S('model','base','request','from_pretrained','시나리오 1과 같은 경로: 가중치 파일 찾기 → <code>cls(config)</code> → 가중치 주입 → <code>eval()</code>.'));
+      a.push(S('base','model','response','인스턴스','가중치가 들어간 모델.'));
+      a.push(S('model','user','response','Olmo2ForCausalLM','돌아온 객체의 타입은 Auto 클래스가 아니라 구체 클래스다.',{ret:'Olmo2ForCausalLM'}));
+      a.push(S('user','auto','request','AutoTokenizer','<code>AutoTokenizer.from_pretrained(repo)</code>. 같은 방식이다. <code>AutoConfig</code> 로 <code>model_type</code> 을, <code>tokenizer_config.json</code> 에서 <code>tokenizer_class</code> 를 읽고 <code>TOKENIZER_MAPPING_NAMES</code> 표를 찾는다. olmo2 는 전용 토크나이저 클래스 없이 범용 <code>TokenizersBackend</code> 로 등록돼 있다.',{tk:'"olmo2" → TokenizersBackend'}));
+      a.push(S('auto','preproc','request','위임','<code>TokenizersBackend.from_pretrained(repo)</code> 로 넘긴다. 토크나이저 파일(<code>tokenizer.json</code>)을 읽는 일은 고른 클래스가 한다.'));
+      a.push(S('preproc','user','response','tok','전처리 클래스 인스턴스가 돌아온다. 이 시나리오 하나에서 configuration · model · preprocessing 세 클래스가 모두 표 조회로 골라졌다.',{ret:'Olmo2ForCausalLM · TokenizersBackend'}));
+      return {steps:a, summary:'완료 — "olmo2" → Olmo2Config → Olmo2ForCausalLM, 그리고 "olmo2" → TokenizersBackend. Auto* 는 표 조회와 위임만 했다.'};
+    }
+  },
+  pipe:{
+    principles:['three','pt'],
+    badge:['모델마다 세 클래스','PyTorch-first'],
+    why:'pipeline 은 세 클래스 위에 얹은 얇은 조립이다. 전처리 클래스가 앞뒤를, 모델 클래스가 가운데를 맡는다. 텐서는 <code>return_tensors="pt"</code>, forward 는 <code>torch.no_grad</code> 안에서 돈다.',
+    code:'from transformers import pipeline\npipe = pipeline("text-generation", model="allenai/OLMo-2-1124-7B")\npipe("The capital of France is", max_new_tokens=8)\n# [{"generated_text": "The capital of France is …"}]',
+    run:'pipeline 실행', failLabel:null,
+    stateTitle:'데이터가 단계마다 어떤 모양인가',
+    note:'generate() 는 별도 단계가 아니라 forward 단계 안에서 불린다.',
+    rows:[['stage','지금 단계','—'],['data','흐르는 데이터','str: "The capital of France is"'],['kw','kwargs 분배 (_sanitize_parameters)','—'],['ctx','torch 컨텍스트','—'],['loop','generate 루프','—']],
+    build:function(){
+      var a=[];
+      a.push(S('user','pipeline','request','pipeline(task, model)','<code>check_task("text-generation")</code> → <code>SUPPORTED_TASKS</code> 표에서 구현 클래스 <code>TextGenerationPipeline</code> 과 모델 클래스 후보 <code>pt: (AutoModelForCausalLM,)</code> 를 얻는다. 프레임워크 칸은 <code>pt</code> 하나뿐이다.',{stage:'조립'}));
+      a.push(S('pipeline','auto','request','load_model','<code>AutoModelForCausalLM.from_pretrained</code> 와 <code>AutoTokenizer.from_pretrained</code> 를 부른다(시나리오 2의 경로).'));
+      a.push(S('auto','model','event','model','model 클래스 인스턴스.'));
+      a.push(S('auto','preproc','event','tokenizer','preprocessing 클래스 인스턴스.'));
+      a.push(S('pipeline','user','response','pipe','<code>TextGenerationPipeline(model, tokenizer)</code> 가 돌아온다. 여기까지가 조립이다.'));
+      a.push(S('user','pipeline','request','pipe(prompt, max_new_tokens=8)','<code>__call__</code> → <code>_sanitize_parameters</code> 가 kwargs 를 세 단계 몫으로 나눈다 → <code>run_single</code>.',{stage:'호출',kw:'forward 몫: max_new_tokens=8 (generate 로 전달)'}));
+      a.push(S('pipeline','preproc','request','preprocess','① <code>preprocess</code>: <code>tokenizer(prompt, return_tensors="pt")</code>',{stage:'① preprocess'}));
+      a.push(S('preproc','pipeline','response','input_ids','문자열이 텐서가 된다.',{data:'input_ids, attention_mask: torch.Tensor (1, T)'}));
+      a.push(S('pipeline','model','request','forward','② <code>forward</code>: 텐서를 모델의 기기로 옮기고 <code>torch.no_grad</code> 안에서 <code>_forward</code> 를 부른다. 텍스트 생성의 <code>_forward</code> 는 <code>self.model.generate(...)</code> 다.',{stage:'② forward',ctx:'torch.no_grad()'}));
+      a.push(S('model','generate','request','generate','모델이 물려받은 <code>GenerationMixin.generate</code> 가 돈다. 공통 인프라의 디코딩 루프다.',{loop:'시작 (최대 8 토큰)'}));
+      a.push(S('generate','model','request','forward × N','루프가 모델의 <code>forward</code> 를 토큰마다 다시 부른다. 모델 고유 계산은 전부 여기(모델 파일)에 있다.',{loop:'model.forward → logits → 다음 토큰 … 반복'}));
+      a.push(S('model','generate','response','logits','logits 에서 다음 토큰을 골라 <code>input_ids</code> 뒤에 붙인다. 멈춤 조건까지 되풀이한다.',{loop:'끝 (새 토큰 최대 8개)'}));
+      a.push(S('model','pipeline','response','생성된 ids','<code>generate</code> 의 반환값이 forward 단계의 출력이 되고, CPU 로 옮겨진다.',{data:'generated ids: torch.Tensor (1, T + 최대 8)',ctx:'—'}));
+      a.push(S('pipeline','preproc','request','postprocess','③ <code>postprocess</code>: <code>tokenizer.decode(...)</code>',{stage:'③ postprocess'}));
+      a.push(S('preproc','pipeline','response','문자열','id 가 다시 문자열이 된다.',{data:'str: "The capital of France is …"'}));
+      a.push(S('pipeline','user','response','결과','<code>[{"generated_text": "…"}]</code>',{stage:'끝'}));
+      return {steps:a, summary:'완료 — preprocess(전처리 클래스) → forward(모델 클래스, 그 안에서 generate 루프) → postprocess(전처리 클래스). pipeline 자신은 순서와 kwargs 분배만 맡았다.'};
+    }
+  },
+  modular:{
+    principles:['file'],
+    badge:['One Model, One File'],
+    why:'기여자는 상속으로 짧게 쓰고(<code>modular_*.py</code>), 사용자는 상속이 펼쳐진 독립 파일(<code>modeling_*.py</code>)을 읽는다. 변환기와 CI 가 둘을 맞춘다. 오른쪽 점선 열은 런타임에 실행되지 않는다.',
+    code:'# 저장소 루트에서 (기여자)\npython utils/modular_model_converter.py olmo2\n# → models/olmo2/modeling_olmo2.py, configuration_olmo2.py 생성\nmake fix-repo        # 자동 수정 가능한 검사 전부 (modular 변환 포함)',
+    run:'변환기 실행', failLabel:'생성 파일을 직접 수정',
+    stateTitle:'두 파일이 무엇을 import 하나',
+    note:'오른쪽 점선 열(빌드 타임)과 가운데 모델 파일 사이의 경계가 핵심이다. 사용자 프로세스는 경계 왼쪽만 실행한다.',
+    rows:[['mod','modular_olmo2.py (기여자가 씀)','239줄 · llama, olmo 모델 파일을 import'],['gen','modeling_olmo2.py (사용자가 읽음)','(아직 생성 전)'],['norm','Olmo2RMSNorm 의 부모','LlamaRMSNorm (modular 안에서)'],['dep','선언 안 했는데 끌려온 것','—'],['ci','CI 검사 modular_conversion','—'],['rt','런타임에 import 되는 것','—']],
+    build:function(o){
+      var a=[];
+      a.push(S('modular','parent','request','import · 상속','기여자가 쓴 파일: <code>from ..llama.modeling_llama import LlamaRMSNorm</code>, <code>class Olmo2RMSNorm(LlamaRMSNorm)</code>. 여기서는 모델 사이 import 와 상속이 허용된다.'));
+      a.push(S('user','converter','request','converter olmo2','기여자가 <code>python utils/modular_model_converter.py olmo2</code> 를 돌린다.'));
+      a.push(S('converter','modular','request','파싱','<code>libcst</code> 로 modular 파일을 읽어 클래스마다 부모가 누구인지 찾는다.'));
+      a.push(S('modular','parent','request','의존성 추적','부모 클래스 본문과 그것이 쓰는 함수·클래스를 따라간다. <code>Olmo2MLP</code>, <code>apply_rotary_pos_emb</code> 는 modular 에 적지 않았어도 필요하므로 끌려온다.',{dep:'Olmo2MLP, apply_rotary_pos_emb, repeat_kv 등'}));
+      a.push(S('parent','modular','response','부모 본문','부모 본문을 자식에 복사하고 이름을 Llama/Olmo → Olmo2 로 바꾼다. 상속은 한 단계만 펼친다.'));
+      a.push(S('modular','converter','response','펼친 클래스','다시 쓴 메서드는 새 것으로, 나머지는 부모 것 그대로.',{norm:'nn.Module (부모 본문이 복사됨)'}));
+      a.push(S('converter','model','event','파일 쓰기','<code>modeling_olmo2.py</code>(와 <code>configuration_olmo2.py</code>)를 쓴다. 맨 위에 "automatically generated … Do NOT edit this file manually" 헤더를 달고 <code>ruff</code> 로 포맷한다.',{gen:'491줄 · 다른 모델 디렉터리 import 0개'}));
+      if(o.fail){
+        a.push(S('user','model','event','직접 수정','누군가 버그를 고치려고 <code>modeling_olmo2.py</code> 를 직접 편집해 PR 을 올렸다. modular 파일은 그대로다.',{gen:'491줄 + 손으로 고친 줄'}));
+        a.push(S('converter','model','request','CI 검사','CI 의 <code>check_modular_conversion.py</code> 가 modular 에서 다시 변환한 결과와 저장소의 파일을 <code>difflib</code> 로 비교한다.'));
+        a.push(S('model','converter','error','diff 있음','두 내용이 다르다.',{ci:'실패 — 생성본과 저장소 파일이 다름'}));
+        a.push(S('converter','user','error','검사 실패','검사가 실패한다. 고칠 곳은 modular 파일이고, <code>make fix-repo</code> 로 다시 생성해야 한다. 그러지 않으면 다음 변환 때 손으로 고친 줄이 덮어써진다.'));
+        return {steps:a, summary:'실패 — 생성 파일을 직접 고치면 CI 의 modular_conversion 검사에서 걸린다. 단일 파일은 "읽고 복사해 가는" 산출물이고, 저장소 안에서 고칠 원본은 modular 파일이다.', bad:true};
+      }
+      a.push(S('converter','model','request','CI 검사','CI 의 <code>check_modular_conversion.py</code> 가 다시 변환해 저장소의 파일과 비교한다.',{ci:'통과 — 생성본과 저장소 파일이 같음'}));
+      a.push(S('user','model','request','import','런타임: <code>from transformers import Olmo2ForCausalLM</code>. 읽히는 것은 <code>modeling_olmo2.py</code> 다. 이 파일은 llama 도 olmo 도 import 하지 않는다.',{rt:'models/olmo2/ 와 공통 인프라만 (llama·olmo 모델 파일 없음)'}));
+      a.push(S('model','user','response','단일 파일','사용자는 한 파일을 위에서 아래로 읽으면 forward 전체를 본다. 복사해서 고쳐도 다른 모델에 영향이 없다.'));
+      return {steps:a, summary:'완료 — 239줄짜리 modular 파일이 다른 모델 import 가 없는 491줄 단일 파일로 펼쳐졌다. 리뷰어는 짧은 쪽을, 사용자는 펼친 쪽을 읽는다.'};
+    }
+  },
+  train:{
+    principles:['pt','std'],
+    badge:['PyTorch-first','Standardize, Don\'t Abstract'],
+    why:'Trainer 는 PyTorch 학습 루프를 대신 돌려 줄 뿐이다. loss 는 모델이 계산해 돌려주고(모델 고유 동작은 모델 안에), 결과는 다시 <code>save_pretrained</code> 형식으로 나온다.',
+    code:'args = TrainingArguments(output_dir="out")\ncoll = DataCollatorForLanguageModeling(tok, mlm=False)   # labels 를 만드는 collator\ntrainer = Trainer(model=model, args=args, train_dataset=ds, data_collator=coll)\ntrainer.train()\ntrainer.save_model()      # out/ 은 from_pretrained("out") 로 다시 읽힌다',
+    run:'train() 호출', failLabel:null,
+    stateTitle:'학습 루프의 진행',
+    note:'Trainer 는 모델을 nn.Module 로만 다룬다. 한 스텝만 보여 주고 반복은 줄였다.',
+    rows:[['step','state.global_step','0'],['mode','모델 모드','eval (from_pretrained 직후)'],['batch','지금 배치','—'],['loss','loss','—'],['op','방금 한 일','—'],['out','out/ 폴더','없음']],
+    build:function(){
+      var a=[];
+      a.push(S('user','trainer','request','Trainer(...)','<code>Trainer(model, args, train_dataset, data_collator)</code>. 모델을 <code>nn.Module</code> 로 받아 들고, 기기·분산 처리를 맡길 <code>accelerate.Accelerator</code> 를 만든다.',{op:'Accelerator 생성'}));
+      a.push(S('user','trainer','request','train()','<code>train()</code> → <code>_inner_training_loop</code>: DataLoader, 옵티마이저, lr 스케줄러를 준비하고 콜백 <code>on_train_begin</code> 을 부른다.',{op:'DataLoader · optimizer · scheduler 준비'}));
+      a.push(S('trainer','preproc','request','collate','DataLoader 가 <code>data_collator</code> 로 배치를 만든다. 여기서는 <code>DataCollatorForLanguageModeling(tok, mlm=False)</code> 를 넘겼다. 생략하면 기본값은 <code>default_data_collator</code>(토크나이저를 <code>processing_class</code> 로 주면 <code>DataCollatorWithPadding</code>)인데, 둘 다 causal LM 용 <code>labels</code> 를 만들어 주지 않는다.'));
+      a.push(S('preproc','trainer','response','배치','토크나이저로 길이를 맞추고(pad), <code>input_ids</code> 를 복사해 <code>labels</code> 를 만든다. pad 자리는 <code>-100</code> 으로 바꿔 loss 에서 빠진다.',{batch:'{input_ids, attention_mask, labels}: torch.Tensor'}));
+      a.push(S('trainer','model','request','model(**inputs)','<code>training_step</code>: <code>model.train()</code> → <code>compute_loss</code> → <code>outputs = model(**inputs)</code>. 모델을 평범한 PyTorch 모듈로 부른다.',{mode:'train',op:'forward'}));
+      a.push(S('model','trainer','response','outputs["loss"]','labels 가 들어오면 모델의 forward 가 loss 까지 계산해 돌려준다. Trainer 는 <code>outputs["loss"]</code> 를 꺼내기만 한다.',{loss:'outputs["loss"] (스칼라 텐서)'}));
+      a.push(S('trainer','trainer','event','backward · step','<code>accelerator.backward(loss)</code> → 그래디언트 클리핑 → <code>optimizer.step()</code> → <code>lr_scheduler.step()</code> → <code>model.zero_grad()</code> → <code>global_step += 1</code> → 콜백 <code>on_step_end</code>.',{step:'1',op:'backward → optimizer.step → zero_grad'}));
+      a.push(S('trainer','model','request','다음 배치 …','같은 스텝을 <code>num_train_epochs</code> 또는 <code>max_steps</code> 까지 되풀이한다(반복은 줄임).',{step:'N (학습 끝)',op:'반복'}));
+      a.push(S('user','trainer','request','save_model()','<code>trainer.save_model()</code>'));
+      a.push(S('trainer','model','request','save_pretrained','<code>self.model.save_pretrained(output_dir)</code> — Trainer 전용 체크포인트 형식이 따로 있지 않다.'));
+      a.push(S('model','base','request','save','공통 구현이 <code>config.json</code> 과 <code>model.safetensors</code> 를 쓴다.',{out:'config.json, model.safetensors',op:'저장'}));
+      return {steps:a, summary:'완료 — out/ 에 config.json 과 model.safetensors 가 놓였다. 시나리오 1의 from_pretrained("out") 로 그대로 다시 읽힌다. (processing_class=tok 도 주면 토크나이저 파일까지 같은 폴더에 저장된다.)'};
+    }
+  }
+};
+
+/* ---------- 상태 ---------- */
+var cur = 'load', speed = 'normal', DUR = {slow:1400, normal:800, fast:400};
+var flow = null, idx = 0, playing = false, timer = null, anim = null, selected = null, finished = false;
+var stateVals = {};
+var nodeEl = {};
+$$('.node[data-node]').forEach(function(n){ nodeEl[n.dataset.node] = n; });
+var diagram = $('#diagram'), token = $('#token'), wireStatic = $('#wire-static'), wireLive = $('#wire-live');
+var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset'), chkFail = $('#chk-fail'), tgCached = $('#tg-cached');
+var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function opts(){ return {fail: !chkFail.disabled && chkFail.checked, cached: !tgCached.disabled && tgCached.checked}; }
+
+/* ---------- 선 그리기 ---------- */
+function rc(id){
+  var r = nodeEl[id].getBoundingClientRect(), d = diagram.getBoundingClientRect();
+  return {l:r.left-d.left, t:r.top-d.top, r:r.right-d.left, b:r.bottom-d.top, cx:(r.left+r.right)/2-d.left, cy:(r.top+r.bottom)/2-d.top, w:r.width};
+}
+function between(A,B){
+  var lo = Math.min(A.cx,B.cx), hi = Math.max(A.cx,B.cx);
+  return Object.keys(nodeEl).some(function(k){ var R = rc(k); return Math.abs(R.cy-A.cy) < 8 && R.cx > lo+4 && R.cx < hi-4; });
+}
+var laneOf = {};
+function pairKey(a,b){ return a < b ? a+'|'+b : b+'|'+a; }
+function route(from,to){
+  if(from === to) return null;
+  var A = rc(from), B = rc(to), lane = laneOf[pairKey(from,to)] || 0;
+  var sameRow = Math.abs(A.cy-B.cy) < 8, s = B.cx > A.cx ? 1 : -1, y;
+  if(sameRow){
+    if(!between(A,B)) return s > 0 ? [[A.r,A.cy],[B.l,B.cy]] : [[A.l,A.cy],[B.r,B.cy]];
+    y = A.b + 12 + lane*6;
+    return [[A.cx+s*A.w*0.22,A.b],[A.cx+s*A.w*0.22,y],[B.cx-s*B.w*0.22,y],[B.cx-s*B.w*0.22,B.b]];
+  }
+  var down = B.t > A.b;
+  if(Math.abs(A.cx-B.cx) < 8) return down ? [[A.cx,A.b],[B.cx,B.t]] : [[A.cx,A.t],[B.cx,B.b]];
+  var ax = A.cx + s*A.w*0.22, bx = B.cx - s*B.w*0.22;
+  if(down){ y = A.b + 12 + lane*6; return [[ax,A.b],[ax,y],[bx,y],[bx,B.t]]; }
+  y = B.b + 12 + lane*6; return [[ax,A.t],[ax,y],[bx,y],[bx,B.b]];
+}
+function pts(p){ return p.map(function(q){ return q[0].toFixed(1)+','+q[1].toFixed(1); }).join(' '); }
+function drawStatic(){
+  wireStatic.innerHTML = '';
+  if(!flow) return;
+  var seen = {}, n = 0;
+  laneOf = {};
+  flow.steps.forEach(function(st){
+    if(st.from === st.to) return;
+    var k = pairKey(st.from, st.to);
+    if(seen[k]) return; seen[k] = 1;
+    laneOf[k] = n++ % 4;
+    var p = route(st.from, st.to); if(!p) return;
+    var el = document.createElementNS('http://www.w3.org/2000/svg','polyline');
+    el.setAttribute('class','wire'); el.setAttribute('points', pts(p));
+    wireStatic.appendChild(el);
+  });
+  if(idx > 0 && !finished) showLive(flow.steps[idx-1]); else if(idx > 0 && finished) showLive(flow.steps[flow.steps.length-1]);
+}
+function showLive(st){
+  var p = route(st.from, st.to);
+  if(!p){ wireLive.style.display = 'none'; return null; }
+  wireLive.setAttribute('points', pts(p));
+  wireLive.setAttribute('class','live '+st.kind);
+  wireLive.setAttribute('marker-end','url(#ar-'+st.kind+')');
+  wireLive.style.display = '';
+  return p;
+}
+function moveToken(p, st, dur){
+  if(anim){ clearTimeout(anim); anim = null; }
+  if(reduced || !p){ token.style.display = 'none'; return; }
+  var segs = [], total = 0, i;
+  for(i = 0; i < p.length-1; i++){ var L = Math.hypot(p[i+1][0]-p[i][0], p[i+1][1]-p[i][1]); segs.push(L); total += L; }
+  token.className = st.kind; token.textContent = st.tok || ''; token.style.display = 'block';
+  var t0 = Date.now();
+  function frame(){
+    var f = Math.min(1, (Date.now()-t0)/dur), e = f < .5 ? 2*f*f : 1-Math.pow(-2*f+2,2)/2, d = e*total, j = 0;
+    while(j < segs.length-1 && d > segs[j]){ d -= segs[j]; j++; }
+    var r = segs[j] ? d/segs[j] : 1;
+    token.style.left = (p[j][0] + (p[j+1][0]-p[j][0])*r) + 'px';
+    token.style.top = (p[j][1] + (p[j+1][1]-p[j][1])*r) + 'px';
+    anim = f < 1 ? setTimeout(frame, 16) : setTimeout(function(){ token.style.display = 'none'; anim = null; }, 260);
+  }
+  frame();
+}
+
+/* ---------- 렌더 ---------- */
+function renderState(changed, bad){
+  var sc = SCENARIOS[cur];
+  $('#state-title').textContent = sc.stateTitle;
+  $('#state-body').innerHTML = sc.rows.map(function(r){
+    var c = changed && changed.indexOf(r[0]) >= 0;
+    return '<tr class="'+(c ? (bad ? 'changed bad' : 'changed') : '')+'"><th scope="row">'+esc(r[1])+'</th><td>'+esc(stateVals[r[0]])+'</td></tr>';
+  }).join('');
+}
+function renderDetail(id){
+  var d = $('#detail');
+  if(!id){
+    d.innerHTML = '<div class="label">상세</div><h2>박스를 클릭해 보세요</h2><p>박스마다 맡은 책임, 핵심 코드, 아는 것과 모르는 것이 여기에 나옵니다. 재생 중에도 누를 수 있습니다.</p>'
+      + '<h3>핵심 규칙</h3><ul>'
+      + '<li><b>모델 파일은 서로를 모른다.</b> <code>modeling_olmo2.py</code> 는 다른 모델 디렉터리를 import 하지 않는다. 공유는 아래쪽 공통 인프라(<code>PreTrainedModel</code>, <code>generate</code>)로만 한다.</li>'
+      + '<li><b>공통 인프라는 모델을 모른다.</b> <code>from_pretrained</code> 는 <code>cls.config_class</code> 와 <code>cls(config)</code> 만 부른다. 어떤 아키텍처인지는 <code>config.json</code> 의 <code>model_type</code> 과 모델 파일이 정한다.</li>'
+      + '<li><b>빌드 타임과 런타임이 갈린다.</b> 상속으로 쓴 <code>modular_*.py</code> 는 변환기가 읽을 뿐, 사용자 프로세스에서는 실행되지 않는다.</li>'
+      + '</ul><div class="note">시나리오를 바꾸면 같은 그림에서 다른 박스와 선이 켜집니다. 흐린 박스는 그 시나리오에서 쓰이지 않는 부분입니다.</div>';
+    return;
+  }
+  var n = NODES[id];
+  d.innerHTML = '<div class="label">상세</div><h2>'+n.name+'</h2><div class="kind-tag">'+n.kind+'</div>'
+    + '<h3>역할</h3><p>'+n.role+'</p>'
+    + '<h3>핵심 코드</h3><pre><code>'+codeHtml(n.code)+'</code></pre>'
+    + '<dl class="kn"><dt>아는 것</dt><dd>'+n.knows+'</dd><dt>모르는 것</dt><dd>'+n.not+'</dd></dl>';
+}
+function selectNode(id){
+  selected = id;
+  Object.keys(nodeEl).forEach(function(k){ nodeEl[k].classList.toggle('selected', k === id); });
+  renderDetail(id);
+}
+function clearActive(){
+  Object.keys(nodeEl).forEach(function(k){ nodeEl[k].classList.remove('active','request','response','event','error'); });
+}
+function addLog(st, n){
+  var log = $('#log'), e = log.querySelector('.empty'); if(e) e.remove();
+  var div = document.createElement('div');
+  div.className = 'log-line '+st.kind;
+  div.innerHTML = '<span class="n">'+n+'</span><span class="ft">'+esc(SHORT[st.from])+' → '+esc(SHORT[st.to])+'</span><span>'+st.text+'</span>';
+  log.appendChild(div); log.scrollTop = log.scrollHeight;
+}
+function addSummary(){
+  var log = $('#log'), div = document.createElement('div');
+  div.className = 'log-line summary'+(flow.bad ? ' error' : '');
+  div.innerHTML = '<span class="n">■</span><span>'+esc(flow.summary)+'</span>';
+  log.appendChild(div); log.scrollTop = log.scrollHeight;
+}
+
+/* ---------- 흐름 제어 ---------- */
+function stopTimers(){ if(timer){ clearTimeout(timer); timer = null; } if(anim){ clearTimeout(anim); anim = null; } }
+function reset(){
+  stopTimers(); playing = false; finished = false; idx = 0;
+  var sc = SCENARIOS[cur];
+  flow = sc.build(opts());
+  stateVals = {}; sc.rows.forEach(function(r){ stateVals[r[0]] = r[2]; });
+  if(cur === 'load' && opts().cached && !opts().fail){ stateVals.cache = 'config.json, model.safetensors (이전 실행에서 받음)'; stateVals.w = '디스크 캐시'; }
+  var used = {};
+  flow.steps.forEach(function(st){ used[st.from] = 1; used[st.to] = 1; });
+  Object.keys(nodeEl).forEach(function(k){ nodeEl[k].classList.toggle('dim', !used[k]); });
+  clearActive(); token.style.display = 'none'; wireLive.style.display = 'none';
+  $('#log').innerHTML = '<div class="empty">실행을 누르거나 다음 단계를 눌러 보세요.</div>';
+  renderState(null);
+  btnOrder.disabled = false; btnStep.disabled = false;
+  drawStatic();
+}
+function doStep(){
+  var st = flow.steps[idx]; idx++;
+  clearActive();
+  var changed = null;
+  if(st.state){ changed = Object.keys(st.state); changed.forEach(function(k){ stateVals[k] = st.state[k]; }); }
+  renderState(changed, st.kind === 'error');
+  var p = showLive(st);
+  moveToken(p, st, Math.round(DUR[speed]*0.6));
+  nodeEl[st.to].classList.add('active', st.kind);
+  addLog(st, idx);
+  if(idx >= flow.steps.length) finish();
+}
+function finish(){
+  finished = true; playing = false;
+  if(timer){ clearTimeout(timer); timer = null; }
+  addSummary();
+  btnOrder.disabled = false; btnStep.disabled = true;
+}
+function tick(){
+  if(!playing) return;
+  doStep();
+  if(playing) timer = setTimeout(tick, DUR[speed]);
+}
+function play(){
+  reset(); playing = true; btnOrder.disabled = true;
+  timer = setTimeout(tick, 120);
+}
+btnOrder.addEventListener('click', play);
+btnStep.addEventListener('click', function(){
+  if(playing){ playing = false; if(timer){ clearTimeout(timer); timer = null; } btnOrder.disabled = false; }
+  if(finished) return;
+  doStep();
+});
+btnReset.addEventListener('click', reset);
+
+/* ---------- 시나리오·옵션 ---------- */
+function applyScenario(){
+  var sc = SCENARIOS[cur];
+  $$('#scenario [data-scenario]').forEach(function(b){ b.setAttribute('aria-pressed', String(b.dataset.scenario === cur)); });
+  $('#scenario-code pre').innerHTML = codeHtml(sc.code);
+  $('#scenario-principle').innerHTML = '<div class="clabel" style="margin-bottom:3px">이 시나리오가 보여 주는 원칙</div>'
+    + sc.badge.map(function(b){ return '<span class="badge p">'+esc(b)+'</span>'; }).join('') + '<div>'+sc.why+'</div>';
+  $$('.principle').forEach(function(p){ p.classList.toggle('on', sc.principles.indexOf(p.dataset.p) >= 0); });
+  btnOrder.textContent = sc.run;
+  chkFail.checked = false;
+  chkFail.disabled = !sc.failLabel;
+  $('#fail-text').textContent = sc.failLabel ? '실패: ' + sc.failLabel : '실패 변형 없음';
+  $('#lbl-fail').classList.toggle('off', !sc.failLabel);
+  tgCached.disabled = cur !== 'load';
+  if(cur !== 'load') tgCached.checked = false;
+  $('#lbl-cached').classList.toggle('off', cur !== 'load');
+  $('#diag-note').textContent = sc.note;
+  reset();
+}
+$$('#scenario [data-scenario]').forEach(function(b){
+  b.addEventListener('click', function(){ cur = b.dataset.scenario; applyScenario(); });
+});
+$$('#speed [data-speed]').forEach(function(b){
+  b.addEventListener('click', function(){
+    speed = b.dataset.speed;
+    $$('#speed [data-speed]').forEach(function(x){ x.setAttribute('aria-pressed', String(x === b)); });
+  });
+});
+chkFail.addEventListener('change', reset);
+tgCached.addEventListener('change', reset);
+Object.keys(nodeEl).forEach(function(k){
+  nodeEl[k].addEventListener('click', function(){ selectNode(k); });
+});
+var rz = null;
+window.addEventListener('resize', function(){ if(rz) clearTimeout(rz); rz = setTimeout(function(){ token.style.display = 'none'; drawStatic(); }, 80); });
+
+renderDetail(null);
+applyScenario();
+window.addEventListener('load', drawStatic);
+})();
+</script>
+</body>
+</html>

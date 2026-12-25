@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM · RAG 서빙의 구조 — ML 시스템 아키텍처</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;color:var(--muted);font-size:12px}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:2px 8px;line-height:1.5;white-space:nowrap}
+.badge.strong{font-weight:650;color:var(--accent)}
+code{font-family:var(--mono);font-size:.9em}
+a{color:var(--request)}
+
+/* 맥락 카드 */
+#context{margin-bottom:14px;display:grid;gap:6px}
+.ctx-row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
+.ctx-row p{margin:0;flex:1 1 420px;min-width:0;font-size:14px}
+
+/* 컨트롤 바 */
+.controls{display:grid;gap:10px;margin-bottom:14px}
+.ctl-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.ctl-name{font-size:13px;color:var(--muted)}
+.seg{display:inline-flex}
+.seg button{font:inherit;font-size:14px;padding:5px 12px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;border-radius:0;position:relative}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#f8ece5;color:var(--accent);font-weight:600;z-index:1}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent);flex:none}
+.check.off{color:var(--muted);cursor:default}
+.sc-info{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 14px;align-items:start}
+@media (max-width:819px){ .sc-info{grid-template-columns:minmax(0,1fr)} }
+#scenario-code pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:8px 12px;font-family:var(--mono);font-size:12.5px;line-height:1.6;overflow-x:auto;white-space:pre}
+#scenario-principle{display:flex;flex-wrap:wrap;gap:6px;max-width:300px}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#flow-note{font-size:13px;color:var(--muted);margin:-2px 0 10px}
+#diagram{position:relative;padding:6px 12px 12px}
+.grid{position:relative;z-index:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:24px;row-gap:56px;pointer-events:none}
+.grid > *{pointer-events:auto}
+.node{font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;cursor:pointer;min-height:66px;display:flex;flex-direction:column;justify-content:center;min-width:0;margin:0;transition:opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13.5px;line-height:1.3}
+.node .sb{font-size:12px;color:var(--muted);line-height:1.35;margin-top:2px}
+.node .tag{align-self:flex-start;font-size:11px;line-height:1.4;margin-top:4px;padding:0 6px;border-radius:6px;background:var(--surface-2);color:var(--accent);font-weight:600}
+.node.end{background:var(--surface-2)}
+.node.res{border-style:dashed}
+.node.dim{opacity:.38}
+.node.selected{border:2px solid var(--accent);padding:9px 13px}
+.node.active{border-width:2px;border-style:solid;padding:9px 13px}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ebf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+.group{position:absolute;z-index:0;border:1px solid var(--border);background:var(--surface-2);border-radius:12px;opacity:.8}
+.group.offline{border-style:dashed}
+.group-label{position:absolute;z-index:1;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;line-height:1}
+#wires{position:absolute;left:0;top:0;z-index:2;pointer-events:none;overflow:visible}
+#wires .w{stroke:#a39c8c;stroke-width:1.5;fill:none}
+#wires .w.off{opacity:.3}
+#wires .act{stroke-width:3;fill:none}
+#token{position:absolute;left:0;top:0;z-index:3;transform:translate(-50%,-50%);padding:1px 8px;border-radius:6px;color:#fff;font-family:var(--mono);font-size:11.5px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;border:2px solid #fff;max-width:200px;overflow:hidden;text-overflow:ellipsis}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{grid-column:1;grid-row:1;align-self:center;display:grid;gap:2px;font-size:12px;color:var(--muted);line-height:1.4}
+.legend div{display:flex;align-items:center;gap:7px}
+.sw{flex:none;width:20px;height:4px;border-radius:2px}
+
+/* 내부 상태 */
+#state table{width:100%;border-collapse:collapse;font-size:13.5px;table-layout:fixed}
+#state th{width:150px;text-align:left;font-weight:600;color:var(--muted);vertical-align:top;padding:6px 10px 6px 0;border-bottom:1px solid var(--surface-2);font-size:13px}
+#state td{padding:6px 8px;border-bottom:1px solid var(--surface-2);vertical-align:top;overflow-wrap:anywhere;border-left:3px solid transparent}
+#state tr:last-child th,#state tr:last-child td{border-bottom:0}
+#state td.changed{background:#f8ece5;border-left-color:var(--accent)}
+#state td.err{background:#fbecea;border-left-color:var(--error)}
+#state .none{color:var(--muted)}
+#state .mono{font-family:var(--mono);font-size:12.5px}
+#state ol{margin:0;padding-left:20px}
+#state .sc{font-family:var(--mono);font-size:12.5px;color:var(--request);font-weight:600}
+#state .drop{color:var(--muted);text-decoration:line-through}
+#state .cur{display:inline-block;width:7px;height:14px;background:var(--event);vertical-align:-2px;margin-left:2px}
+@media (max-width:560px){ #state th{width:96px} }
+
+/* 상세 패널 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px}
+#detail ul{margin:0;padding-left:18px}
+#detail li{margin-bottom:6px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6}
+#detail pre code{font-family:inherit;font-size:inherit;white-space:pre}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:14px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+.note{margin-top:12px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 8px 8px 0;font-size:13.5px}
+
+/* 로그 */
+.block{margin-top:16px}
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:28px 210px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no,.log-line .route{font-family:var(--mono);font-size:12.5px;font-weight:600}
+.log-line.request .no,.log-line.request .route{color:var(--request)}
+.log-line.response .no,.log-line.response .route{color:var(--response)}
+.log-line.event .no,.log-line.event .route{color:var(--event)}
+.log-line.error .no,.log-line.error .route{color:var(--error)}
+.log-line.result{border-bottom:0;font-weight:600;padding-top:7px}
+.log-line.result .route{color:var(--text)}
+.log-line.result.bad .msg{color:var(--error)}
+.log-line.result.ok .msg{color:var(--response)}
+@media (max-width:700px){ .log-line{grid-template-columns:28px minmax(0,1fr)} .log-line .msg{grid-column:2} }
+
+/* 요약·도구·출처 */
+.summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:16px}
+@media (max-width:700px){ .summary{grid-template-columns:minmax(0,1fr)} }
+.summary h2{font-size:16px;margin:0 0 4px;line-height:1.4}
+.summary p{margin:0}
+.summary .good .label{color:var(--response)}
+.summary .bad .label{color:var(--error)}
+.tools ul,.refs ul{margin:0;padding-left:18px;font-size:14px}
+.tools li,.refs li{margin-bottom:4px;overflow-wrap:anywhere}
+.tools p{margin:8px 0 0;font-size:14px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>LLM · RAG 서빙의 구조</h1>
+  <p class="lead">질문이 들어오면 관련 문서를 먼저 찾아(Retrieval) 프롬프트에 끼워 넣고, 그 프롬프트로 LLM이 답을 생성해(Generation) 토큰 단위로 흘려보내는 서빙 구조입니다.</p>
+  <p class="ver">확인 기준: vLLM stable 문서(v0.35.0 표기) · Milvus 2.6.x 문서 · pgvector README · TGI 공식 문서(maintenance mode 안내 포함) — 2026-12 확인. 화면의 점수·토큰 수·모델 이름(<code>embed-v1</code> 등)은 설명용 예시 값입니다.</p>
+</header>
+
+<section class="panel" id="context" aria-label="적용된 패턴">
+  <div class="label" style="margin:0">적용된 패턴</div>
+  <div class="ctx-row">
+    <span class="badge strong">Pipe &amp; Filter</span>
+    <p>질문 하나가 임베딩 → 검색 → 리랭크 → 프롬프트 조립 → 생성을 <b>한 방향으로</b> 지나며 모양이 바뀝니다(문자열 → 벡터 → 청크 목록 → 프롬프트 → 토큰). 각 단계는 앞뒤 단계를 모르고 입력·출력 형식만 지킵니다.</p>
+  </div>
+  <div class="ctx-row">
+    <span class="badge strong">MSA</span>
+    <p>임베딩·리랭커·LLM·벡터 DB는 필요한 자원(GPU 크기, 메모리)과 부하가 서로 달라, <b>각자 따로 배포·확장·교체</b>되는 서비스로 두고 오케스트레이터가 네트워크로 차례로 호출합니다.</p>
+  </div>
+  <div class="ctx-row">
+    <span class="badge">주의할 결합</span>
+    <p>서비스는 독립적이지만 <b>색인 경로와 질의 경로는 같은 임베딩 모델</b>을 써야 합니다. 벡터 DB 안의 벡터와 질문 벡터가 같은 공간에 있어야 거리 비교가 의미를 갖기 때문입니다.</p>
+  </div>
+</section>
+
+<section class="panel controls" aria-label="시뮬레이터 조작">
+  <div class="ctl-row">
+    <span class="ctl-name">시나리오</span>
+    <div class="seg" id="scenario" role="group" aria-label="시나리오">
+      <button type="button" data-scenario="query" aria-pressed="true">질의 경로 (온라인)</button>
+      <button type="button" data-scenario="index" aria-pressed="false">색인 경로 (오프라인)</button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <button class="btn primary" id="btn-order" type="button">질문 보내기</button>
+    <button class="btn" id="btn-step" type="button">다음 단계</button>
+    <button class="btn" id="btn-reset" type="button">리셋</button>
+    <span style="display:inline-flex;align-items:center;gap:8px;white-space:nowrap"><span class="ctl-name">속도</span>
+    <div class="seg" id="speed" role="group" aria-label="재생 속도">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div></span>
+  </div>
+  <div class="ctl-row">
+    <label class="check" id="lbl-cache"><input type="checkbox" data-toggle="cache-hit" id="chk-cache"><span>시맨틱 캐시 적중 (비슷한 질문이 이미 있음)</span></label>
+    <span class="sep" aria-hidden="true"></span>
+    <label class="check" id="lbl-fail"><input type="checkbox" id="chk-fail"><span id="fail-label">검색 점수 미달 (문서에 없는 질문)</span></label>
+  </div>
+  <div class="sc-info">
+    <div id="scenario-code"></div>
+    <div id="scenario-principle"></div>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section class="panel" aria-label="다이어그램">
+      <div class="label">구조와 흐름</div>
+      <div id="flow-note">선은 "누가 누구를 호출하는가"입니다. 모델 서비스끼리는 서로 직접 호출하지 않고, 오케스트레이터(온라인)와 색인 작업(오프라인)만이 순서를 압니다.</div>
+      <div id="diagram">
+        <div class="group" data-group="orch"></div><div class="group-label" data-group-label="orch">오케스트레이터 프로세스 (온라인)</div>
+        <div class="group" data-group="svc"></div><div class="group-label" data-group-label="svc">독립 서비스</div>
+        <div class="group offline" data-group="offline"></div><div class="group-label" data-group-label="offline">오프라인 색인 경로 (배치)</div>
+
+        <div class="grid">
+          <div class="legend" aria-label="범례">
+            <div><span class="sw" style="background:var(--request)"></span>요청</div>
+            <div><span class="sw" style="background:var(--response)"></span>응답</div>
+            <div><span class="sw" style="background:var(--event)"></span>스트리밍 조각 · 비동기</div>
+            <div><span class="sw" style="background:var(--error)"></span>실패 · 폴백</div>
+          </div>
+          <button type="button" class="node end" data-node="client" style="grid-column:2 / span 2;grid-row:1"><span class="nm">클라이언트</span><span class="sb">질문을 보내고 답을 조각으로 받는 앱</span></button>
+          <button type="button" class="node res" data-node="logs" style="grid-column:4;grid-row:1"><span class="nm">로그 · 트레이스</span><span class="sb">단계별 기록</span></button>
+
+          <button type="button" class="node res" data-node="cache" style="grid-column:1;grid-row:2"><span class="nm">시맨틱 캐시</span><span class="sb">비슷한 질문의 답 보관</span><span class="tag">별도 저장소 (Redis)</span></button>
+          <button type="button" class="node" data-node="gateway" style="grid-column:2 / span 2;grid-row:2"><span class="nm">API 게이트웨이 · 오케스트레이터</span><span class="sb">필터를 차례로 호출하는 "파이프"</span></button>
+          <button type="button" class="node" data-node="prompt" style="grid-column:4;grid-row:2"><span class="nm">프롬프트 조립</span><span class="sb">지시 + 문맥 + 질문</span></button>
+
+          <button type="button" class="node" data-node="embed" style="grid-column:1;grid-row:3"><span class="nm">임베딩 서비스</span><span class="sb">텍스트 → 벡터</span><span class="tag">질의·색인 공용</span></button>
+          <button type="button" class="node res" data-node="vdb" style="grid-column:2;grid-row:3"><span class="nm">벡터 DB</span><span class="sb">top-k 유사도 검색</span></button>
+          <button type="button" class="node" data-node="rerank" style="grid-column:3;grid-row:3"><span class="nm">리랭커</span><span class="sb">후보를 다시 채점</span></button>
+          <button type="button" class="node" data-node="llm" style="grid-column:4;grid-row:3"><span class="nm">LLM 추론 서버</span><span class="sb">토큰을 스트리밍</span></button>
+
+          <button type="button" class="node" data-node="indexer" style="grid-column:1 / span 2;grid-row:4"><span class="nm">색인 작업</span><span class="sb">배치 임베딩 후 벡터 DB에 적재</span></button>
+          <button type="button" class="node" data-node="chunker" style="grid-column:3;grid-row:4"><span class="nm">청크 분할</span><span class="sb">문서 → 조각</span></button>
+          <button type="button" class="node res" data-node="docs" style="grid-column:4;grid-row:4"><span class="nm">문서 원본</span><span class="sb">카페 운영 문서</span></button>
+        </div>
+        <svg id="wires" aria-hidden="true"></svg>
+        <div id="token"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="내부 상태">
+      <div class="label" id="state-title">내부 상태 — 단계마다 데이터가 어떻게 변하는가</div>
+      <div id="state" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <aside class="panel" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="panel block" aria-label="단계별 로그">
+  <div class="label">단계별 로그</div>
+  <div id="log"></div>
+</section>
+
+<section class="summary">
+  <div class="panel good">
+    <div class="label">장점</div>
+    <h2>부품 하나만 바꾸거나 늘릴 수 있다</h2>
+    <p>리랭커를 더 좋은 모델로 바꾸거나 LLM 서버만 GPU를 늘려도 나머지 단계는 그대로입니다. 단계마다 입력·출력이 분명해서 "검색이 틀렸나, 생성이 틀렸나"를 로그에서 단계별로 나눠 볼 수 있고, 모델을 다시 학습하지 않고 문서만 다시 색인해 지식을 갱신합니다.</p>
+  </div>
+  <div class="panel bad">
+    <div class="label">이럴 땐 오버엔지니어링</div>
+    <h2>문서가 몇 장뿐이라 프롬프트에 통째로 넣어도 되는 경우</h2>
+    <p>카페 매뉴얼이 A4 몇 장이면 전부 시스템 프롬프트에 붙이는 편이 더 정확하고 단순합니다. 청크 분할·임베딩·벡터 DB·리랭커는 각각 조정할 값과 장애 지점을 늘리고, "검색이 놓쳐서 틀리는" 새로운 실패 유형을 만듭니다. 문서가 컨텍스트에 안 들어갈 만큼 많거나 자주 바뀔 때 도입하세요.</p>
+  </div>
+</section>
+
+<section class="panel block tools" aria-label="실제 도구">
+  <div class="label">실제 도구 — 이 박스들이 뭐라고 불리는가</div>
+  <ul>
+    <li><b>오케스트레이션</b>: LangChain은 같은 구성을 document loaders · text splitters · embedding models · vector stores · retrievers 라는 교체 가능한 부품으로, LlamaIndex는 Loading → Indexing → Storing → Querying 단계와 Retriever · Node Postprocessor(필터·리랭크) · Response Synthesizer 로 부릅니다.</li>
+    <li><b>벡터 DB</b>: FAISS(서버가 아닌 라이브러리. <code>index.add</code> / <code>index.search</code>), Milvus(Lite · Standalone · Distributed 배포, 데이터 단위는 collection), pgvector(Postgres 확장. <code>&lt;=&gt;</code> 가 코사인 거리, 기본은 정확 검색이고 HNSW · IVFFlat 인덱스를 만들면 근사 검색).</li>
+    <li><b>리랭커</b>: sentence-transformers 의 <code>CrossEncoder.rank()</code>, LlamaIndex 의 <code>SentenceTransformerRerank</code> · <code>SimilarityPostprocessor(similarity_cutoff=…)</code>.</li>
+    <li><b>LLM 추론 서버</b>: vLLM(<code>vllm serve</code>, OpenAI 호환 <code>/v1/chat/completions</code> · <code>/v1/embeddings</code>, Cohere 형식 <code>/v1/rerank</code>), TGI(SSE 토큰 스트리밍 · continuous batching. 공식 문서가 현재 maintenance mode 라고 밝히고 vLLM · SGLang 등을 권합니다). 스트리밍은 <code>stream=true</code> 로 켜며 server-sent events 로 전달됩니다.</li>
+    <li><b>시맨틱 캐시</b>: RedisVL 의 <code>SemanticCache</code>(<code>check</code> / <code>store</code>, <code>vectorizer</code>, <code>distance_threshold</code>).</li>
+  </ul>
+  <p>이어서 보기: <a href="ml-07-model-serving.html" target="_blank">ml-07 온라인 추론 서버</a>(LLM 서버 박스 하나의 안쪽 — 큐와 배칭) · <a href="oss-12-hf-transformers.html" target="_blank">oss-12 Hugging Face Transformers</a>(임베딩·리랭커·LLM 모델이 로드되는 방식)</p>
+</section>
+
+<section class="panel block refs" aria-label="참고 출처">
+  <div class="label">참고 출처 (확인한 문서)</div>
+  <ul>
+    <li><a href="https://docs.vllm.ai/en/stable/serving/online_serving/" target="_blank" rel="noopener">vLLM — Online Serving (지원 API 목록)</a> · <a href="https://docs.vllm.ai/en/stable/getting_started/quickstart/" target="_blank" rel="noopener">Quickstart</a> · <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener">README</a></li>
+    <li><a href="https://huggingface.co/docs/text-generation-inference/index" target="_blank" rel="noopener">Hugging Face — Text Generation Inference</a></li>
+    <li><a href="https://developers.openai.com/api/reference/resources/chat" target="_blank" rel="noopener">OpenAI API Reference — Chat Completions (stream, chunk 형식)</a></li>
+    <li><a href="https://github.com/pgvector/pgvector" target="_blank" rel="noopener">pgvector README</a> · <a href="https://github.com/facebookresearch/faiss/wiki/Getting-started" target="_blank" rel="noopener">Faiss wiki — Getting started</a></li>
+    <li><a href="https://milvus.io/docs/overview.md" target="_blank" rel="noopener">Milvus — Overview</a> · <a href="https://milvus.io/docs/quickstart.md" target="_blank" rel="noopener">Quickstart</a></li>
+    <li><a href="https://docs.langchain.com/oss/python/langchain/retrieval" target="_blank" rel="noopener">LangChain — Retrieval</a> · <a href="https://docs.langchain.com/oss/python/integrations/splitters" target="_blank" rel="noopener">Text splitters</a></li>
+    <li><a href="https://developers.llamaindex.ai/python/framework/understanding/rag/" target="_blank" rel="noopener">LlamaIndex — Introduction to RAG</a> · <a href="https://developers.llamaindex.ai/python/framework/module_guides/querying/node_postprocessors/node_postprocessors/" target="_blank" rel="noopener">Node Postprocessor Modules</a></li>
+    <li><a href="https://sbert.net/docs/cross_encoder/usage/usage.html" target="_blank" rel="noopener">Sentence Transformers — Cross Encoder Usage</a> · <a href="https://docs.redisvl.com/en/latest/user_guide/03_llmcache.html" target="_blank" rel="noopener">RedisVL — Semantic Caching</a></li>
+  </ul>
+</section>
+
+<!-- ---------- 상세 패널 내용 ---------- -->
+<template data-detail="_init">
+  <h2>박스를 클릭해 보세요</h2>
+  <div class="kind-tag">역할, 핵심 코드, 아는 것 / 모르는 것이 여기에 나옵니다.</div>
+  <h3>핵심 규칙</h3>
+  <ul>
+    <li><b>순서는 한 곳만 안다.</b> 임베딩 서비스·벡터 DB·리랭커·LLM 서버는 서로를 모릅니다. 온라인에서는 오케스트레이터가, 오프라인에서는 색인 작업이 차례로 호출합니다.</li>
+    <li><b>두 경로는 임베딩 모델로 묶여 있다.</b> 색인 때 쓴 모델과 질의 때 쓰는 모델이 다르면 검색이 무의미해집니다.</li>
+    <li><b>LLM의 응답은 한 번에 오지 않는다.</b> 토큰 조각이 여러 번 도착하고(보라색), 오케스트레이터는 받는 즉시 클라이언트로 넘깁니다.</li>
+  </ul>
+  <div class="note">문맥을 못 찾았을 때 LLM에게 그냥 물으면 그럴듯하게 지어낼 수 있습니다. 그래서 "모른다"로 답하는 폴백 경로를 따로 둡니다 — <b>검색 점수 미달</b>을 켜고 실행해 보세요.</div>
+</template>
+
+<template data-detail="client">
+  <h2>클라이언트</h2>
+  <div class="kind-tag">파이프라인의 시작과 끝</div>
+  <h3>역할(책임)</h3>
+  <p>질문을 한 번 보내고, 답을 조각(chunk) 단위로 받아 화면에 이어 붙입니다. 전체 답을 기다리지 않으므로 첫 글자가 보이기까지의 시간이 짧아집니다. 뒤에 서비스가 몇 개 있는지는 알 필요가 없습니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code>from openai import OpenAI
+# 앱은 오케스트레이터의 주소 하나만 안다 (주소·모델명은 예시)
+client = OpenAI(base_url="http://rag-api:8080/v1", api_key="EMPTY")
+stream = client.chat.completions.create(
+    model="cafe-rag", stream=True,
+    messages=[{"role": "user", "content": "우유 스티머 세척은 언제 해요?"}])
+for chunk in stream:                 # 조각이 하나씩 도착 (SSE)
+    print(chunk.choices[0].delta.content or "", end="")</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>오케스트레이터의 주소, 응답이 조각으로 온다는 것</dd><dt>모르는 것</dt><dd>검색·리랭크·LLM이 어디서 어떻게 도는지, 캐시에서 온 답인지</dd></dl>
+</template>
+
+<template data-detail="gateway">
+  <h2>API 게이트웨이 · 오케스트레이터</h2>
+  <div class="kind-tag">온라인 경로의 순서를 아는 유일한 곳</div>
+  <h3>역할(책임)</h3>
+  <p>질의 경로의 단계를 순서대로 호출하고, 앞 단계의 출력을 다음 단계의 입력으로 넘깁니다. 논리적으로는 일직선 파이프라인이지만 물리적으로는 이 프로세스가 각 서비스를 하나씩 부르는 모양이라, 다이어그램에서는 부채꼴로 보입니다. 임계값 미달 시 폴백, 타임아웃, 스트리밍 중계, 로깅도 여기서 결정합니다. LangChain · LlamaIndex 같은 프레임워크가 이 자리의 코드를 돕습니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code># 단순화: 필터를 차례로 호출. 0.3 은 0~1(Sigmoid) 리랭크 점수 기준의 임계값
+def answer(question):
+    if hits := cache.check(prompt=question):
+        return hits[0]["response"]
+    q_vec  = embed([question])[0]
+    chunks = search(q_vec, limit=5)
+    top    = [c for c in rerank(question, chunks) if c["score"] &gt;= 0.3][:3]
+    if not top:
+        return "문서에서 찾지 못했습니다."   # LLM을 부르지 않는 폴백
+    return llm_stream(build_prompt(question, top))</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>단계의 순서, 각 서비스의 주소와 입출력 형식, 임계값</dd><dt>모르는 것</dt><dd>각 모델의 내부(가중치, GPU, 배칭), 벡터 인덱스의 구조</dd></dl>
+</template>
+
+<template data-detail="cache">
+  <h2>시맨틱 캐시</h2>
+  <div class="kind-tag">별도 저장소(Redis) · 선택 부품</div>
+  <h3>역할(책임)</h3>
+  <p>문자열이 똑같지 않아도 <b>뜻이 가까운</b> 질문이 이미 답해진 적 있으면 그 답을 돌려줍니다. 질문을 벡터로 바꿔 과거 질문들과의 거리를 재고, 임계값보다 가까우면 적중입니다. 즉 <b>캐시 조회에도 임베딩 계산이 1회 필요합니다</b>. RedisVL 에서는 캐시에 넘겨 준 vectorizer 가 <code>check(prompt=…)</code> 안에서 이 계산을 하며, 이 모델은 문서 색인용 모델과 별개여도 됩니다(캐시끼리만 비교하므로). 임베딩 서비스가 만든 벡터를 <code>check(vector=…)</code> 로 넘겨 공유할 수도 있습니다. 적중하면 건너뛰는 것은 벡터 검색·리랭크·LLM 생성입니다. 임계값이 느슨하면 다른 질문에 엉뚱한 답이 나가므로 보수적으로 잡습니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code># RedisVL 의 SemanticCache 사용 예 (import 생략)
+cache = SemanticCache(name="ragcache", redis_url="redis://localhost:6379",
+                      vectorizer=HFTextVectorizer("redis/langcache-embed-v2"),
+                      distance_threshold=0.1)  # 코사인 거리, 낮을수록 엄격
+hits = cache.check(prompt=question)     # vectorizer 가 질문을 임베딩해 비교
+if hits:
+    answer = hits[0]["response"]        # 검색·리랭크·생성을 건너뜀
+else:
+    answer = run_rag(question)
+    cache.store(prompt=question, response=answer)</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>과거 질문의 벡터와 그때의 답, 거리 임계값, 자기 vectorizer(캐시용 임베딩 모델)</dd><dt>모르는 것</dt><dd>그 답이 어떤 문서에서 나왔는지, 문서가 그 뒤에 바뀌었는지(무효화는 별도 과제)</dd></dl>
+</template>
+
+<template data-detail="prompt">
+  <h2>프롬프트 조립</h2>
+  <div class="kind-tag">오케스트레이터 안의 필터 (모델 없음)</div>
+  <h3>역할(책임)</h3>
+  <p>시스템 지시, 리랭크를 통과한 청크, 사용자 질문을 정해진 틀에 끼워 LLM에 보낼 메시지 목록을 만듭니다. 청크에 번호와 출처를 붙여 두어야 답변에 출처 표기가 가능합니다. 모델의 컨텍스트 길이를 넘지 않도록 청크 수와 토큰 수를 여기서 조절합니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code>SYSTEM = "아래 문맥만 근거로 답하고, 문맥에 없으면 모른다고 답하세요."
+def build_prompt(question, chunks):
+    # 청크에 번호와 출처를 붙여 답변의 [1][2] 표기와 연결한다
+    context = "\n\n".join(f"[{i+1}] ({c['source']}) {c['text']}"
+                          for i, c in enumerate(chunks))
+    return [{"role": "system", "content": SYSTEM},
+            {"role": "user", "content": f"문맥:\n{context}\n\n질문: {question}"}]</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>프롬프트 틀, 청크의 텍스트와 출처, 토큰 예산</dd><dt>모르는 것</dt><dd>청크가 어떻게 검색됐는지, 어떤 LLM이 읽을지</dd></dl>
+</template>
+
+<template data-detail="embed">
+  <h2>임베딩 서비스</h2>
+  <div class="kind-tag">모델 서비스 · 질의 경로와 색인 경로가 함께 사용</div>
+  <h3>역할(책임)</h3>
+  <p>텍스트를 고정 길이 벡터로 바꿉니다. 뜻이 비슷한 텍스트가 가까운 벡터가 되도록 학습된 모델입니다. <b>문서 청크를 색인할 때와 질문을 검색할 때 같은 모델</b>이어야 두 벡터를 비교할 수 있으므로, 모델을 바꾸려면 전체 재색인과 질의 경로 전환을 함께 해야 합니다. 색인 경로에서는 큰 배치로, 질의 경로에서는 한 건씩 낮은 지연으로 불립니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code># OpenAI 호환 /v1/embeddings 호출 (vLLM 등이 제공)
+EMBED_MODEL = "embed-v1"     # 색인과 질의가 반드시 같은 값 (예시 이름)
+def embed(texts: list[str]) -&gt; list[list[float]]:
+    res = client.embeddings.create(model=EMBED_MODEL, input=texts)
+    return [d.embedding for d in res.data]
+
+q_vec = embed(["우유 스티머 세척은 언제 해요?"])[0]    # 질의 경로: 1건
+vecs  = embed([c["text"] for c in chunks])             # 색인 경로: 배치</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>텍스트 → 벡터 변환, 자기 모델의 차원 수</dd><dt>모르는 것</dt><dd>벡터가 검색에 쓰일지 적재에 쓰일지, 호출자가 누구인지</dd></dl>
+</template>
+
+<template data-detail="vdb">
+  <h2>벡터 DB</h2>
+  <div class="kind-tag">저장소 · 두 경로가 만나는 곳</div>
+  <h3>역할(책임)</h3>
+  <p>청크의 벡터와 원문·메타데이터를 저장하고, 질문 벡터에 가까운 것 k개를 돌려줍니다. 색인 경로가 쓰고(write) 질의 경로가 읽는(read) 곳이라 두 경로가 여기서만 만납니다. 데이터가 많아지면 전부 비교하는 대신 HNSW 같은 인덱스로 근사 검색을 해서 속도를 얻고 재현율을 조금 내줍니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code>from pymilvus import MilvusClient
+client = MilvusClient("milvus_demo.db")          # Milvus Lite (파일 하나)
+client.create_collection(collection_name="cafe_docs", dimension=1024)
+res = client.search(collection_name="cafe_docs", data=[q_vec],
+                    limit=5, output_fields=["text", "source"])
+# 결과 한 건: {"id": 17, "distance": ..., "entity": {"text": ..., "source": ...}}
+# pgvector 라면: SELECT * FROM chunks ORDER BY embedding &lt;=&gt; %s LIMIT 5</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>벡터, 차원 수, 거리 계산과 인덱스</dd><dt>모르는 것</dt><dd>벡터를 만든 모델이 무엇인지(차원만 검사), 텍스트의 뜻</dd></dl>
+</template>
+
+<template data-detail="rerank">
+  <h2>리랭커</h2>
+  <div class="kind-tag">모델 서비스 · 정밀 채점</div>
+  <h3>역할(책임)</h3>
+  <p>벡터 검색이 빠르게 골라 온 후보 몇 개를 질문과 <b>한 쌍으로 같이 읽고</b> 관련도 점수를 다시 매깁니다(cross-encoder). 쌍마다 모델을 한 번씩 돌려야 해서 느리기 때문에 전체 문서가 아니라 top-k 후보에만 씁니다. 점수가 임계값 미만인 후보를 버리는 기준도 보통 이 점수입니다. 다만 <b>점수 척도는 모델마다 다르므로 임계값은 그 척도에 맞춰야 합니다</b>: 아래 MS MARCO 모델은 기본으로 0~1 이 아닌 logit 을 내므로, 이 화면의 0~1 점수와 임계 0.30 은 Sigmoid 를 적용한 값 기준입니다(순위는 바뀌지 않습니다).</p>
+  <h3>핵심 코드</h3>
+  <pre><code>import torch
+from sentence_transformers import CrossEncoder
+# 이 모델은 logit(예: 8.92, -4.32)을 낸다 → Sigmoid 로 0~1 점수로 바꾼다
+model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2",
+                     activation_fn=torch.nn.Sigmoid())
+# 질문과 청크를 한 쌍으로 넣어 채점한다 (느리지만 정확)
+ranks = model.rank(question, [c["text"] for c in chunks])
+# [{"corpus_id": 2, "score": 0.94}, ...]  점수가 높은 순으로 정렬됨
+top = [chunks[r["corpus_id"]] for r in ranks if r["score"] &gt;= 0.3][:3]</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>(질문, 청크) 쌍의 관련도 점수 내는 법</dd><dt>모르는 것</dt><dd>후보가 어디서 왔는지, 통과한 청크가 어디에 쓰이는지</dd></dl>
+</template>
+
+<template data-detail="llm">
+  <h2>LLM 추론 서버</h2>
+  <div class="kind-tag">모델 서비스 · 가장 비싸고 느린 단계</div>
+  <h3>역할(책임)</h3>
+  <p>조립된 프롬프트를 받아 토큰을 하나씩 생성하고, 다 끝나기를 기다리지 않고 생성되는 대로 조각을 내보냅니다(<code>stream=true</code>, server-sent events). vLLM · TGI 같은 서버는 OpenAI 호환 API를 제공해 클라이언트 코드를 바꾸지 않고 서버를 교체할 수 있습니다. 서버 안에서는 여러 요청을 함께 처리하는 continuous batching 과 이미 계산한 어텐션 값을 재사용하는 KV 캐시로 처리량을 높입니다(자세한 큐·배칭 구조는 ml-07).</p>
+  <h3>핵심 코드</h3>
+  <pre><code># 서버 기동(셸): vllm serve &lt;model&gt;   → http://localhost:8000
+from openai import OpenAI
+llm = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+def llm_stream(messages):
+    stream = llm.chat.completions.create(
+        model=MODEL, messages=messages, stream=True)
+    for chunk in stream:                      # 조각마다 한 번씩 돈다
+        if text := chunk.choices[0].delta.content:
+            yield text                        # 받는 즉시 클라이언트로 중계</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>메시지 목록, 생성 파라미터, 자기 모델</dd><dt>모르는 것</dt><dd>프롬프트 속 문맥이 검색 결과라는 것, 벡터 DB의 존재</dd></dl>
+</template>
+
+<template data-detail="logs">
+  <h2>로그 · 트레이스</h2>
+  <div class="kind-tag">저장소 · 응답 경로 밖에서 비동기로 기록</div>
+  <h3>역할(책임)</h3>
+  <p>요청 한 건이 각 단계에서 무엇을 받고 내보냈는지(검색된 청크와 점수, 프롬프트 토큰 수, 단계별 지연)를 남깁니다. 답이 틀렸을 때 검색이 놓친 것인지 생성이 틀린 것인지를 가르는 근거가 되고, 나중에 검색 품질 평가 데이터로도 씁니다. 기록이 응답을 늦추지 않도록 응답을 보낸 뒤 비동기로 씁니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code># 단순화: 요청 한 건의 단계별 기록 (숫자는 예시)
+trace = {
+    "question": question, "cache_hit": False,
+    "embed_model": "embed-v1",
+    "retrieved": [(c["id"], c["score"]) for c in chunks],
+    "prompt_tokens": 727, "completion_tokens": 58,
+    "latency_ms": {"embed": 12, "search": 8, "rerank": 45, "llm": 1400},
+}
+log.info(json.dumps(trace, ensure_ascii=False))  # 평가·디버깅의 근거</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>단계별 입출력 요약과 걸린 시간</dd><dt>모르는 것</dt><dd>답이 맞았는지(평가는 별도 작업)</dd></dl>
+</template>
+
+<template data-detail="docs">
+  <h2>문서 원본</h2>
+  <div class="kind-tag">오프라인 경로의 Source</div>
+  <h3>역할(책임)</h3>
+  <p>세척 매뉴얼, 오픈 체크리스트, 레시피 같은 카페 운영 문서가 있는 곳입니다. 색인 경로는 여기서 텍스트와 함께 파일 이름 같은 메타데이터를 읽어 옵니다. 이 메타데이터가 벡터 DB까지 따라가야 답변에 출처를 표기할 수 있습니다. 문서가 바뀌면 질의 경로가 아니라 색인 경로를 다시 돌립니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code># 단순화: 원본 문서를 텍스트 + 메타데이터로 읽는다
+from pathlib import Path
+def load(folder):
+    for path in Path(folder).glob("*.md"):
+        yield {"text": path.read_text(encoding="utf-8"),
+               "source": path.name}     # 출처 표기에 쓰일 메타데이터
+
+docs = list(load("cafe_docs/"))         # 세척매뉴얼.md 등 3개</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>문서의 내용과 파일 이름</dd><dt>모르는 것</dt><dd>청크, 벡터, 누가 질문하는지</dd></dl>
+</template>
+
+<template data-detail="chunker">
+  <h2>청크 분할</h2>
+  <div class="kind-tag">오프라인 경로의 필터</div>
+  <h3>역할(책임)</h3>
+  <p>문서를 검색 단위인 작은 조각으로 자릅니다. 조각이 너무 크면 관련 없는 내용이 섞여 검색 점수가 흐려지고 프롬프트를 많이 차지하며, 너무 작으면 문맥이 끊깁니다. 경계에서 문장이 잘리는 것을 줄이려고 앞뒤 조각을 조금 겹칩니다. 실무에서는 LangChain 의 <code>RecursiveCharacterTextSplitter(chunk_size=…, chunk_overlap=…)</code> 같은 분할기를 씁니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code># 단순화: 고정 길이 + 겹침(overlap)으로 자르기
+def split(doc, size=500, overlap=50):
+    text, step = doc["text"], size - overlap
+    for n, start in enumerate(range(0, len(text), step)):
+        yield {"text": text[start:start + size],
+               "source": doc["source"], "chunk_no": n}  # 출처를 달고 다닌다
+
+chunks = [c for d in docs for c in split(d)]</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>자르는 크기와 겹침, 원본의 출처</dd><dt>모르는 것</dt><dd>임베딩 모델, 조각이 어디에 저장되는지</dd></dl>
+</template>
+
+<template data-detail="indexer">
+  <h2>색인 작업</h2>
+  <div class="kind-tag">오프라인 경로의 순서를 아는 배치 작업</div>
+  <h3>역할(책임)</h3>
+  <p>청크를 배치로 묶어 임베딩 서비스에 보내고, 돌아온 벡터를 원문·출처와 함께 벡터 DB에 적재합니다. 사용자 요청과 무관하게 문서가 바뀔 때나 주기적으로 돕니다. 질의 경로와 <b>같은 임베딩 모델</b>을 써야 하므로, 어떤 모델로 색인했는지를 기록해 두고 질의 쪽 설정과 맞는지 확인하는 것이 이 작업의 중요한 책임입니다.</p>
+  <h3>핵심 코드</h3>
+  <pre><code># 단순화: 색인 작업(배치). 질의 경로와 같은 embed() 를 쓴다
+def index(chunks, batch=32):
+    for i in range(0, len(chunks), batch):
+        part = chunks[i:i + batch]
+        vecs = embed([c["text"] for c in part])     # 같은 EMBED_MODEL
+        client.insert(collection_name="cafe_docs", data=[
+            {"id": i + j, "vector": v, "text": c["text"], "source": c["source"]}
+            for j, (c, v) in enumerate(zip(part, vecs))])</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>색인 순서, 임베딩 서비스와 벡터 DB의 주소, 사용한 모델 이름</dd><dt>모르는 것</dt><dd>질문, 리랭커, LLM — 온라인 경로 전체</dd></dl>
+</template>
+
+<script>
+(function(){
+'use strict';
+
+var NAMES = { client:'클라이언트', gateway:'오케스트레이터', cache:'시맨틱 캐시', prompt:'프롬프트 조립',
+  embed:'임베딩 서비스', vdb:'벡터 DB', rerank:'리랭커', llm:'LLM 서버', logs:'로그',
+  docs:'문서 원본', chunker:'청크 분할', indexer:'색인 작업' };
+var GROUPS = { orch:['gateway','prompt'], svc:['embed','vdb','rerank','llm'], offline:['indexer','chunker','docs'] };
+var GROUP_LABEL_POS = { orch:'left', svc:'left', offline:'right' };
+/* 그려 둘 연결선(호출 관계) */
+var EDGES = [['client','gateway'],['gateway','cache'],['gateway','prompt'],['gateway','logs'],
+  ['gateway','embed'],['gateway','vdb'],['gateway','rerank'],['gateway','llm'],
+  ['docs','chunker'],['chunker','indexer'],['indexer','embed'],['indexer','vdb']];
+var SPEEDS = { slow:1400, normal:800, fast:400 };
+var COLORS = { request:'#2563a8', response:'#2e7d4f', event:'#7a4fb0', error:'#c0392b' };
+
+function $(s){ return document.querySelector(s); }
+function $$(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); }
+var diagram = $('#diagram'), wires = $('#wires'), token = $('#token');
+var logEl = $('#log'), detail = $('#detail'), stateEl = $('#state');
+var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset');
+var chkFail = $('#chk-fail'), chkCache = $('#chk-cache');
+function nodeEl(id){ return diagram.querySelector('.node[data-node="' + id + '"]'); }
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+var reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches:false };
+
+var scenario = 'query', speed = 'normal';
+var flow = null, idx = 0, playing = false, timer = null, finished = false;
+var selected = null, activeStep = null, stateVals = {}, stateChanged = {};
+
+/* ---------- 시나리오 정의 ---------- */
+var Q_OK = '우유 스티머 세척은 언제, 어떻게 해요?';
+var Q_MISS = '직원 연차는 며칠인가요?';
+var MODEL_OK = '<span class="mono">색인 = embed-v1 (1024차원) · 질의 = embed-v1 (1024차원)</span> → 일치';
+
+var SCENARIOS = {
+  query: {
+    btn:'질문 보내기',
+    failLabel:'검색 점수 미달 (문서에 없는 질문)',
+    code:function(){
+      var q = chkFail.checked ? Q_MISS : Q_OK;
+      return 'POST /v1/chat/completions  {"stream": true}\n' +
+             'q = "' + q + '"\n' +
+             'answer = llm(build_prompt(q, rerank(q, search(embed(q)))))   # 한 방향 파이프';
+    },
+    principles:['Pipe & Filter: 단계마다 데이터 모양이 바뀜','MSA: 단계마다 다른 서비스'],
+    rows:[['q','질문 (문자열)'],['cache','시맨틱 캐시'],['qvec','질문 벡터'],['hits','검색 결과 top-5'],
+      ['rank','리랭크 후'],['prompt','조립된 프롬프트'],['answer','생성 중인 답변'],['model','임베딩 모델 (결합)']]
+  },
+  index: {
+    btn:'색인 실행',
+    failLabel:'임베딩 모델만 교체 (재색인 없이)',
+    code:function(){
+      var m = chkFail.checked ? 'embed-v2' : 'embed-v1';
+      return 'chunks = [c for d in load("cafe_docs/") for c in split(d)]   # 문서 3개 → 청크 42개\n' +
+             'vecs   = embed([c["text"] for c in chunks])   # EMBED_MODEL = "' + m + '"\n' +
+             'client.insert(collection_name="cafe_docs", data=rows(chunks, vecs))';
+    },
+    principles:['Pipe & Filter (배치)','결합: 질의 경로와 같은 임베딩 모델'],
+    rows:[['docs','문서'],['chunks','청크'],['vecs','벡터'],['store','벡터 DB (cafe_docs)'],['model','임베딩 모델 (결합)']]
+  }
+};
+
+function hitList(items){
+  return '<ol>' + items.map(function(it){
+    return '<li' + (it[2] ? ' class="drop"' : '') + '>' + esc(it[0]) + ' <span class="sc">' + it[1] + '</span></li>';
+  }).join('') + '</ol>';
+}
+
+function buildFlow(){
+  var S = [], init = {}, result;
+  var fail = chkFail.checked && !chkFail.disabled, hit = chkCache.checked && !chkCache.disabled;
+
+  if (scenario === 'index'){
+    init.model = MODEL_OK;
+    init.store = '<span class="mono">기존 0행 · 컬렉션 차원 1024 (생성 시 고정)</span>';
+    S.push({ from:'docs', to:'chunker', kind:'request', label:'문서 3개',
+      text:'문서 3개를 텍스트와 출처(파일 이름)로 읽어 넘긴다.',
+      state:{ docs:'<span class="mono">세척매뉴얼.md · 오픈체크리스트.md · 레시피.md</span> (3개)' } });
+    S.push({ from:'chunker', to:'indexer', kind:'request', label:'청크 42개',
+      text:'500자 단위, 50자 겹침으로 잘라 청크 42개를 만들었다. 각 청크는 출처를 달고 다닌다.',
+      state:{ chunks:'42개 · 예: <span class="mono">{text:"스팀 완드는 사용 직후…", source:"세척매뉴얼.md", chunk_no:3}</span>' } });
+    if (!fail){
+      S.push({ from:'indexer', to:'embed', kind:'request', label:'배치 임베딩',
+        text:'청크 텍스트를 배치(32개씩)로 임베딩 서비스에 보낸다. 질의 경로가 쓰는 것과 같은 서비스, 같은 모델(embed-v1)이다.' });
+      S.push({ from:'embed', to:'indexer', kind:'response', label:'42 × 1024',
+        text:'청크마다 1024차원 벡터 하나씩, 42개가 돌아온다.',
+        state:{ vecs:'<span class="mono">42 × 1024 float · 모델 embed-v1</span>' } });
+      S.push({ from:'indexer', to:'vdb', kind:'request', label:'insert 42행',
+        text:'벡터 + 원문 + 출처를 한 행으로 묶어 벡터 DB에 적재한다.' });
+      S.push({ from:'vdb', to:'indexer', kind:'response', label:'insert_count 42',
+        text:'42행 적재 완료. 이제 질의 경로가 이 컬렉션을 검색할 수 있다.',
+        state:{ store:'<span class="mono">42행 (id, vector[1024], text, source)</span>', model:MODEL_OK + ' — 색인에 쓴 모델 이름을 기록해 둔다' } });
+      result = { ok:true, text:'완료 — 문서 3개 → 청크 42개 → 1024차원 벡터 42개 → 벡터 DB 적재. 질의 경로는 같은 embed-v1 으로 질문을 벡터화해야 한다.' };
+    } else {
+      init.store = '<span class="mono">기존 42행 (embed-v1 으로 만든 1024차원 벡터) · 컬렉션 차원 1024</span>';
+      init.model = '<span class="mono">색인 설정만 embed-v2 (1536차원) 로 변경 · 질의 = embed-v1 (1024차원)</span>';
+      S.push({ from:'indexer', to:'embed', kind:'request', label:'배치 임베딩 (v2)',
+        text:'색인 작업의 설정만 embed-v2 로 바꾼 채 새 문서를 임베딩한다. 기존 42행과 질의 경로는 여전히 embed-v1 이다.' });
+      S.push({ from:'embed', to:'indexer', kind:'response', label:'42 × 1536',
+        text:'embed-v2 는 1536차원 벡터를 돌려준다. 임베딩 서비스 입장에서는 정상 응답이다.',
+        state:{ vecs:'<span class="mono">42 × 1536 float · 모델 embed-v2</span>' } });
+      S.push({ from:'indexer', to:'vdb', kind:'request', label:'insert 42행',
+        text:'1536차원 벡터를 1024차원으로 만든 컬렉션에 넣으려 한다.' });
+      S.push({ from:'vdb', to:'indexer', kind:'error', label:'차원 불일치',
+        text:'적재 거부: 컬렉션은 1024차원인데 1536차원 벡터가 왔다. 차원이 달라서 드러났을 뿐, 차원이 같은 다른 모델이었다면 에러 없이 섞여 들어가 검색 품질만 조용히 무너진다.',
+        errKeys:['store','model'],
+        state:{ store:'<span class="mono">기존 42행 그대로 · 새 벡터 적재 실패 (1536 ≠ 1024)</span>',
+                model:'<span class="mono">색인 = embed-v2 · 질의 = embed-v1</span> → 불일치' } });
+      result = { ok:false, text:'실패 — 임베딩 모델 불일치로 적재 중단. 최종 상태: 벡터 DB는 기존 42행 그대로. 모델을 바꾸려면 새 컬렉션에 전체 재색인한 뒤 질의 경로의 모델과 컬렉션을 함께 전환해야 한다.' };
+    }
+    return { steps:S, init:init, result:result };
+  }
+
+  /* ----- 질의 경로 ----- */
+  var q = fail ? Q_MISS : Q_OK;
+  init.model = MODEL_OK;
+  S.push({ from:'client', to:'gateway', kind:'request', label:'질문',
+    text:'질문 "' + q + '" 을 stream=true 로 보낸다.',
+    state:{ q:'<span class="mono">"' + esc(q) + '"</span>' } });
+  S.push({ from:'gateway', to:'cache', kind:'request', label:'check',
+    text:'가장 먼저 캐시에 비슷한 질문이 있었는지 묻는다. 캐시 클라이언트는 자기 vectorizer 로 질문을 벡터로 바꿔(캐시용 임베딩 1회) Redis 에 저장된 과거 질문들과 거리를 잰다. 이 모델은 색인용 embed-v1 과 별개일 수 있다.' });
+
+  if (hit){
+    S.push({ from:'cache', to:'gateway', kind:'response', label:'hit',
+      text:'적중: 과거 질문 "스티머 세척 주기 알려줘" 와의 거리 0.06 ≤ 임계 0.10. 저장된 답과 출처를 돌려준다.',
+      state:{ cache:'<b>hit</b> — <span class="mono">"스티머 세척 주기 알려줘"</span> 와 거리 <span class="sc">0.06</span> ≤ 임계 0.10',
+              qvec:'<span class="none">검색용 벡터는 만들지 않음 (캐시 조회용 임베딩 1회는 이미 수행)</span>', hits:'<span class="none">건너뜀</span>', rank:'<span class="none">건너뜀</span>', prompt:'<span class="none">건너뜀 (LLM 호출 없음)</span>' } });
+    S.push({ from:'gateway', to:'client', kind:'response', label:'저장된 답',
+      text:'저장된 답을 그대로 응답한다. 벡터 검색·리랭크·LLM 생성을 하지 않았으므로 든 비용은 캐시 조회용 임베딩 1회와 Redis 조회뿐이고, 응답은 곧바로 끝난다.',
+      state:{ answer:'스팀 완드는 사용 직후마다 젖은 행주로 닦고 1~2초 스팀을 분사하세요. 마감 때는 팁을 분해해 세척액에 담급니다. [1][2] <span class="none">(캐시에서)</span>' } });
+    S.push({ from:'gateway', to:'logs', kind:'event', label:'trace',
+      text:'cache_hit=true 로 기록한다(비동기).' });
+    return { steps:S, init:init, result:{ ok:true, text:'완료 — 캐시 적중. 벡터 검색·리랭크·LLM 호출 0회로 저장된 답을 반환(임베딩은 캐시 조회용으로 1회 계산됨). 단, 문서가 바뀌었다면 옛 답이 나갈 수 있어 캐시 무효화가 필요하다.' } };
+  }
+
+  S.push({ from:'cache', to:'gateway', kind:'response', label:'miss',
+    text:'미적중: 가장 가까운 과거 질문과의 거리 0.41 > 임계 0.10. 전체 파이프라인을 탄다.',
+    state:{ cache:'miss — 가장 가까운 과거 질문과 거리 <span class="sc">0.41</span> &gt; 임계 0.10' } });
+  S.push({ from:'gateway', to:'embed', kind:'request', label:'embed(q)',
+    text:'질문 문자열을 임베딩 서비스에 보낸다. 색인 때 쓴 것과 같은 모델(embed-v1)이어야 한다(캐시 조회에 쓴 임베딩과는 별개의 계산).' });
+  S.push({ from:'embed', to:'gateway', kind:'response', label:'벡터 1024',
+    text:'질문이 1024차원 벡터가 되어 돌아온다. 이제부터 "뜻이 가까운 문서"는 "거리가 가까운 벡터"다.',
+    state:{ qvec:'<span class="mono">' + (fail ? '[-0.044, 0.091, 0.012, -0.070, …]' : '[0.021, -0.113, 0.064, 0.007, …]') + '</span> (1024차원)' } });
+  S.push({ from:'gateway', to:'vdb', kind:'request', label:'search k=5',
+    text:'질문 벡터와 가장 가까운 청크 5개를 요청한다.' });
+
+  if (!fail){
+    S.push({ from:'vdb', to:'gateway', kind:'response', label:'청크 5개',
+      text:'유사도 순으로 청크 5개와 점수, 원문, 출처가 돌아온다. 빠르지만 거친 1차 선별이다.',
+      state:{ hits:hitList([['세척매뉴얼.md#3 "스팀 완드는 사용 직후…"','0.82'],['오픈체크리스트.md#2 "오픈 전 스팀 분사…"','0.79'],
+        ['세척매뉴얼.md#4 "마감 시 스티머 팁 분해…"','0.77'],['레시피.md#5 "라떼 우유 온도…"','0.74'],['세척매뉴얼.md#1 "그라인더 청소 주기…"','0.61']]) } });
+    S.push({ from:'gateway', to:'rerank', kind:'request', label:'(q, 청크×5)',
+      text:'질문과 후보 5개를 리랭커에 보낸다. 리랭커는 질문과 청크를 한 쌍으로 같이 읽고 채점한다.' });
+    S.push({ from:'rerank', to:'gateway', kind:'response', label:'재정렬',
+      text:'순서가 바뀌었다: 3위였던 "마감 시 분해 세척"이 1위로. 임계 0.30 미만인 2개는 버리고 3개만 남긴다.',
+      state:{ rank:hitList([['세척매뉴얼.md#4 (3위 → 1위)','0.94'],['세척매뉴얼.md#3','0.91'],['오픈체크리스트.md#2','0.52'],
+        ['레시피.md#5 — 임계 0.30 미만, 버림','0.08',1],['세척매뉴얼.md#1 — 버림','0.03',1]]) } });
+    S.push({ from:'gateway', to:'prompt', kind:'request', label:'청크 3 + q',
+      text:'남은 청크 3개와 질문을 프롬프트 틀에 끼운다.' });
+    S.push({ from:'prompt', to:'gateway', kind:'response', label:'messages',
+      text:'시스템 지시 + 번호 붙인 문맥 [1][2][3] + 질문으로 이루어진 메시지 목록이 완성됐다(약 727토큰).',
+      state:{ prompt:'<span class="mono">system 96 + 문맥[1][2][3] 612 + 질문 19 = 727 토큰</span> (예시)' } });
+    S.push({ from:'gateway', to:'llm', kind:'request', label:'stream=true',
+      text:'POST /v1/chat/completions 로 메시지를 보낸다. 응답은 한 번에 오지 않고 연결이 열린 채 조각으로 온다.' });
+    var a1 = '스팀 완드는 사용 직후마다', a2 = a1 + ' 젖은 행주로 닦고 1~2초 스팀을 분사하세요.', a3 = a2 + ' 마감 때는 팁을 분해해 세척액에 담급니다. [1][2]';
+    S.push({ from:'llm', to:'gateway', kind:'event', label:'"스팀 완드는…"',
+      text:'조각 1 도착: delta.content = "스팀 완드는 사용 직후마다". 나머지는 아직 생성 중이다.' });
+    S.push({ from:'gateway', to:'client', kind:'event', label:'"스팀 완드는…"',
+      text:'받은 조각을 즉시 클라이언트로 중계한다. 사용자는 답의 첫 부분을 이미 읽고 있다.',
+      state:{ answer:esc(a1) + '<span class="cur"></span>' } });
+    S.push({ from:'llm', to:'gateway', kind:'event', label:'" 젖은 행주로…"',
+      text:'조각 2 도착: " 젖은 행주로 닦고 1~2초 스팀을 분사하세요."' });
+    S.push({ from:'gateway', to:'client', kind:'event', label:'" 젖은 행주로…"',
+      text:'조각 2 중계. 같은 HTTP 연결 위로 이벤트가 계속 흐른다.',
+      state:{ answer:esc(a2) + '<span class="cur"></span>' } });
+    S.push({ from:'llm', to:'gateway', kind:'event', label:'… [1][2] 끝',
+      text:'마지막 조각 도착: " 마감 때는 … [1][2]", 이어서 finish_reason="stop" 과 data: [DONE].' });
+    S.push({ from:'gateway', to:'client', kind:'event', label:'끝 + 출처',
+      text:'마지막 조각과 함께 [1][2] 가 가리키는 출처(세척매뉴얼.md#4, #3)를 붙여 스트림을 닫는다.',
+      state:{ answer:esc(a3) + '<br><span class="none">출처: [1] 세척매뉴얼.md#4 · [2] 세척매뉴얼.md#3</span>' } });
+    S.push({ from:'gateway', to:'cache', kind:'event', label:'store',
+      text:'완성된 답을 질문과 함께 캐시에 저장한다(응답을 보낸 뒤 비동기로).',
+      state:{ cache:'miss → 이번 질문과 답을 저장함' } });
+    S.push({ from:'gateway', to:'logs', kind:'event', label:'trace',
+      text:'검색된 청크와 점수, 프롬프트 토큰 수, 단계별 지연을 기록한다(비동기).' });
+    result = { ok:true, text:'완료 — 5개 검색 → 3개로 리랭크 → 727토큰 프롬프트 → 답을 3조각으로 스트리밍하고 출처 2건을 표기했다.' };
+  } else {
+    S.push({ from:'vdb', to:'gateway', kind:'response', label:'청크 5개 (낮음)',
+      text:'벡터 검색은 "가까운 순 5개"를 항상 돌려준다. 문서에 연차 내용이 없어도 5개가 온다 — 점수만 낮을 뿐이다.',
+      state:{ hits:hitList([['오픈체크리스트.md#1 "오픈 조 출근 시간…"','0.38'],['오픈체크리스트.md#4 "마감 조 인수인계…"','0.35'],
+        ['세척매뉴얼.md#1 "그라인더 청소 주기…"','0.33'],['레시피.md#1 "에스프레소 추출…"','0.31'],['레시피.md#5 "라떼 우유 온도…"','0.30']]) } });
+    S.push({ from:'gateway', to:'rerank', kind:'request', label:'(q, 청크×5)',
+      text:'질문과 후보 5개를 리랭커에 보내 정말 관련 있는지 다시 채점한다.' });
+    S.push({ from:'rerank', to:'gateway', kind:'response', label:'전부 < 0.30',
+      text:'리랭커 점수가 전부 임계 0.30 미만이다. 통과한 문맥이 0개.',
+      errKeys:['rank'],
+      state:{ rank:hitList([['오픈체크리스트.md#1','0.11',1],['오픈체크리스트.md#4','0.07',1],['세척매뉴얼.md#1','0.02',1],['레시피.md#1','0.01',1],['레시피.md#5','0.01',1]]) + '통과 0개 (임계 0.30)' } });
+    S.push({ from:'gateway', to:'client', kind:'error', label:'폴백 응답',
+      text:'폴백: 프롬프트 조립과 LLM 호출을 건너뛰고 "운영 문서에서 관련 내용을 찾지 못했습니다" 로 답한다. 문맥 없이 LLM에 물으면 그럴듯한 연차 일수를 지어낼 수 있기 때문이다.',
+      errKeys:['answer'],
+      state:{ prompt:'<span class="none">조립하지 않음 (문맥 0개)</span>',
+              answer:'"운영 문서에서 관련 내용을 찾지 못했습니다. 매니저에게 문의해 주세요." <span class="none">(고정 문구, LLM 미호출)</span>' } });
+    S.push({ from:'gateway', to:'logs', kind:'event', label:'no_context',
+      text:'no_context 로 기록한다. 이런 질문이 쌓이면 "어떤 문서를 추가로 색인해야 하는가"의 근거가 된다. 폴백 답은 캐시에 저장하지 않는다.' });
+    result = { ok:false, text:'폴백 — 임계값(0.30)을 넘는 문맥이 0개라 지어내지 않고 "찾지 못했다"고 응답. 최종 상태: LLM 호출 0회, 캐시 저장 안 함, no_context 로그 1건.' };
+  }
+  return { steps:S, init:init, result:result };
+}
+
+/* ---------- 상태 패널 ---------- */
+function renderState(){
+  var rows = SCENARIOS[scenario].rows;
+  var h = '<table><tbody>';
+  rows.forEach(function(r){
+    var v = stateVals[r[0]], c = stateChanged[r[0]];
+    h += '<tr><th scope="row">' + r[1] + '</th><td' + (c ? ' class="' + (c === 'err' ? 'err' : 'changed') + '"' : '') + '>' +
+      (v == null ? '<span class="none">—</span>' : v) + '</td></tr>';
+  });
+  stateEl.innerHTML = h + '</tbody></table>';
+}
+
+/* ---------- 다이어그램 좌표 ---------- */
+function rel(el){
+  var r = el.getBoundingClientRect(), d = diagram.getBoundingClientRect();
+  return { l:r.left - d.left, t:r.top - d.top, r:r.right - d.left, b:r.bottom - d.top,
+           cx:(r.left + r.right) / 2 - d.left, cy:(r.top + r.bottom) / 2 - d.top, w:r.width, h:r.height };
+}
+function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+function edgePoints(aId, bId){
+  var a = rel(nodeEl(aId)), b = rel(nodeEl(bId));
+  if (Math.abs(a.cy - b.cy) < Math.min(a.h, b.h) / 2){
+    var y = (Math.max(a.t, b.t) + Math.min(a.b, b.b)) / 2;
+    return a.cx < b.cx ? [a.r, y, b.l, y] : [a.l, y, b.r, y];
+  }
+  var lo = Math.max(a.l, b.l), hi = Math.min(a.r, b.r), ax, bx;
+  if (hi - lo >= 36){ ax = bx = (lo + hi) / 2; }
+  else { ax = clamp(b.cx, a.l + 18, a.r - 18); bx = clamp(a.cx, b.l + 18, b.r - 18); }
+  return a.cy < b.cy ? [ax, a.b, bx, b.t] : [ax, a.t, bx, b.b];
+}
+function svgEl(name, attrs){
+  var e = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (var k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+function usedSets(){
+  var nodes = {}, edges = {};
+  flow.steps.forEach(function(s){ nodes[s.from] = nodes[s.to] = 1; edges[s.from + '|' + s.to] = edges[s.to + '|' + s.from] = 1; });
+  return { nodes:nodes, edges:edges };
+}
+function layout(){
+  var d = diagram.getBoundingClientRect();
+  wires.setAttribute('width', d.width); wires.setAttribute('height', d.height);
+  Object.keys(GROUPS).forEach(function(g){
+    var l = 1e9, t = 1e9, r = -1e9, b = -1e9;
+    GROUPS[g].forEach(function(id){ var p = rel(nodeEl(id)); l = Math.min(l, p.l); t = Math.min(t, p.t); r = Math.max(r, p.r); b = Math.max(b, p.b); });
+    var box = diagram.querySelector('[data-group="' + g + '"]'), lab = diagram.querySelector('[data-group-label="' + g + '"]');
+    box.style.left = (l - 9) + 'px'; box.style.top = (t - 24) + 'px';
+    box.style.width = (r - l + 18) + 'px'; box.style.height = (b - t + 33) + 'px';
+    lab.style.top = (t - 17) + 'px';
+    if (GROUP_LABEL_POS[g] === 'right'){ lab.style.left = 'auto'; lab.style.right = (d.width - r) + 'px'; }
+    else { lab.style.left = l + 'px'; lab.style.right = 'auto'; }
+  });
+  while (wires.firstChild) wires.removeChild(wires.firstChild);
+  var used = usedSets();
+  EDGES.forEach(function(e){
+    var p = edgePoints(e[0], e[1]);
+    wires.appendChild(svgEl('line', { x1:p[0], y1:p[1], x2:p[2], y2:p[3], 'class':'w' + (used.edges[e[0] + '|' + e[1]] ? '' : ' off') }));
+  });
+  if (activeStep){
+    var q = edgePoints(activeStep.from, activeStep.to), col = COLORS[activeStep.kind];
+    var dx = q[2] - q[0], dy = q[3] - q[1], len = Math.sqrt(dx * dx + dy * dy) || 1, ux = dx / len, uy = dy / len;
+    var tx = q[2] - ux * 2, ty = q[3] - uy * 2, bx2 = tx - ux * 9, by2 = ty - uy * 9;
+    wires.appendChild(svgEl('line', { x1:q[0], y1:q[1], x2:bx2, y2:by2, 'class':'act', stroke:col }));
+    wires.appendChild(svgEl('polygon', { fill:col, points:[tx, ty, bx2 - uy * 5, by2 + ux * 5, bx2 + uy * 5, by2 - ux * 5].join(',') }));
+  }
+}
+function applyDim(){
+  var used = usedSets();
+  $$('.node[data-node]').forEach(function(n){ n.classList.toggle('dim', !used.nodes[n.dataset.node]); });
+}
+
+/* ---------- 토큰 ---------- */
+function moveToken(step){
+  if (reduceMotion.matches){ token.style.display = 'none'; return; }
+  var p = edgePoints(step.from, step.to);
+  token.className = step.kind; token.textContent = step.label || '';
+  token.style.transition = 'none'; token.style.display = 'block';
+  token.style.left = p[0] + 'px'; token.style.top = p[1] + 'px';
+  void token.offsetWidth;
+  var dur = Math.round(SPEEDS[speed] * 0.6);
+  token.style.transition = 'left ' + dur + 'ms ease, top ' + dur + 'ms ease';
+  token.style.left = (p[0] + p[2]) / 2 + 'px'; token.style.top = (p[1] + p[3]) / 2 + 'px';
+}
+
+/* ---------- 로그 ---------- */
+function addLog(cls, no, route, msg){
+  var e = logEl.querySelector('.empty'); if (e) e.remove();
+  var line = document.createElement('div');
+  line.className = 'log-line ' + cls;
+  line.innerHTML = '<span class="no">' + no + '</span><span class="route">' + esc(route) + '</span><span class="msg">' + esc(msg) + '</span>';
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+/* ---------- 재생 ---------- */
+function clearActive(){
+  $$('.node.active').forEach(function(n){ n.classList.remove('active'); n.removeAttribute('data-kind'); });
+}
+function doStep(){
+  var s = flow.steps[idx++];
+  clearActive();
+  activeStep = s;
+  var to = nodeEl(s.to); to.classList.add('active'); to.setAttribute('data-kind', s.kind);
+  stateChanged = {};
+  if (s.state){ for (var k in s.state){ stateVals[k] = s.state[k]; stateChanged[k] = 'chg'; } }
+  (s.errKeys || []).forEach(function(k){ stateChanged[k] = 'err'; });
+  renderState();
+  layout();
+  moveToken(s);
+  addLog(s.kind, idx, NAMES[s.from] + ' → ' + NAMES[s.to], s.text);
+}
+function finish(){
+  if (finished) return;
+  finished = true; playing = false; clearTimeout(timer);
+  token.style.display = 'none';
+  addLog('result ' + (flow.result.ok ? 'ok' : 'bad'), '', '결과', flow.result.text);
+  btnOrder.disabled = false;
+}
+function tick(){
+  if (!playing) return;
+  if (idx >= flow.steps.length){ finish(); return; }
+  doStep();
+  timer = setTimeout(tick, SPEEDS[speed]);
+}
+function reset(){
+  clearTimeout(timer); playing = false; finished = false; idx = 0; activeStep = null;
+  flow = buildFlow();
+  clearActive();
+  token.style.display = 'none';
+  logEl.innerHTML = '<div class="empty">아직 실행하지 않았습니다. "' + SCENARIOS[scenario].btn + '" 또는 "다음 단계"를 누르세요.</div>';
+  stateVals = {}; stateChanged = {};
+  for (var k in flow.init) stateVals[k] = flow.init[k];
+  renderState(); applyDim(); layout();
+  btnOrder.disabled = false;
+}
+function play(){
+  reset();
+  playing = true; btnOrder.disabled = true;
+  tick();
+}
+function stepOnce(){
+  if (playing){ clearTimeout(timer); playing = false; btnOrder.disabled = false; }
+  if (finished) return;
+  if (idx < flow.steps.length) doStep();
+  if (idx >= flow.steps.length) finish();
+}
+
+/* ---------- 컨트롤 상태 ---------- */
+function syncControls(){
+  var sc = SCENARIOS[scenario];
+  $$('#scenario [data-scenario]').forEach(function(b){ b.setAttribute('aria-pressed', String(b.dataset.scenario === scenario)); });
+  btnOrder.textContent = sc.btn;
+  $('#fail-label').textContent = sc.failLabel;
+  chkCache.disabled = scenario !== 'query';
+  if (chkCache.disabled) chkCache.checked = false;
+  chkFail.disabled = scenario === 'query' && chkCache.checked;
+  if (chkFail.disabled) chkFail.checked = false;
+  $('#lbl-cache').classList.toggle('off', chkCache.disabled);
+  $('#lbl-fail').classList.toggle('off', chkFail.disabled);
+  $('#scenario-code').innerHTML = '<pre>' + esc(sc.code()) + '</pre>';
+  var pr = sc.principles.slice();
+  if (scenario === 'query' && chkCache.checked) pr.push('캐시 적중: 검색·리랭크·LLM 을 건너뜀');
+  if (scenario === 'query' && chkFail.checked) pr.push('폴백: 문맥이 없으면 생성하지 않음');
+  if (scenario === 'index' && chkFail.checked) pr.push('실패: 임베딩 모델 불일치');
+  $('#scenario-principle').innerHTML = pr.map(function(p){ return '<span class="badge">' + esc(p) + '</span>'; }).join('');
+}
+function changed(){ syncControls(); reset(); }
+
+/* ---------- 상세 ---------- */
+function showDetail(id){
+  var t = document.querySelector('template[data-detail="' + (id || '_init') + '"]');
+  detail.innerHTML = t.innerHTML;
+  $$('.node.selected').forEach(function(n){ n.classList.remove('selected'); });
+  selected = id || null;
+  if (id) nodeEl(id).classList.add('selected');
+}
+
+/* ---------- 이벤트 ---------- */
+btnOrder.addEventListener('click', play);
+btnStep.addEventListener('click', stepOnce);
+btnReset.addEventListener('click', reset);
+chkFail.addEventListener('change', changed);
+chkCache.addEventListener('change', changed);
+$$('#scenario [data-scenario]').forEach(function(b){
+  b.addEventListener('click', function(){ scenario = b.dataset.scenario; chkFail.checked = false; changed(); });
+});
+$$('#speed [data-speed]').forEach(function(b){
+  b.addEventListener('click', function(){
+    speed = b.dataset.speed;
+    $$('#speed [data-speed]').forEach(function(x){ x.setAttribute('aria-pressed', String(x === b)); });
+  });
+});
+$$('.node[data-node]').forEach(function(n){
+  n.addEventListener('click', function(){ showDetail(n.dataset.node); });
+});
+window.addEventListener('resize', layout);
+if (window.ResizeObserver) new ResizeObserver(function(){ layout(); }).observe(diagram);
+
+showDetail(null);
+syncControls();
+flow = buildFlow();
+reset();
+window.addEventListener('load', layout);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,977 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pandas 내부 구조 — 라벨, 블록, Copy-on-Write</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12.5px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.9em;background:var(--surface-2);padding:0 4px;border-radius:4px}
+a{color:var(--request)}
+.badge{display:inline-block;font-size:12px;line-height:1.5;background:var(--surface-2);border-radius:6px;padding:1px 7px;white-space:nowrap}
+.tag{display:inline-block;font-size:11px;line-height:1.4;border:1px solid var(--border);border-radius:5px;padding:0 5px;color:var(--muted);margin-left:6px;vertical-align:1px;font-weight:500}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.phil{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 22px}
+@media (max-width:819px){ .phil{grid-template-columns:minmax(0,1fr)} }
+.phil h3{font-size:14.5px;margin:0;line-height:1.4}
+.phil p{margin:2px 0 0;font-size:13.5px;line-height:1.55}
+.phil .src{color:var(--muted);font-size:12.5px}
+.phil .seen{font-size:12.5px;color:var(--muted)}
+.phil .seen b{color:var(--accent);font-weight:600}
+
+/* 컨트롤 */
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:10px}
+.ctl-label{font-size:13px;color:var(--muted);margin-right:6px;white-space:nowrap}
+.ctl{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 0}
+.seg{display:inline-flex;flex-wrap:wrap}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;white-space:nowrap}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#f8ece6;color:var(--accent);font-weight:600;position:relative;z-index:1}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap}
+.btn:hover:not(:disabled),.seg button:hover{border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;cursor:pointer;white-space:nowrap}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{color:var(--muted);cursor:default}
+.scn{display:grid;grid-template-columns:minmax(0,58fr) minmax(0,42fr);gap:16px;margin-bottom:14px;align-items:start}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6}
+pre code{font-family:inherit;font-size:inherit;background:none;padding:0;white-space:pre;color:inherit}
+#scenario-principle .badge{margin:0 6px 6px 0;background:#f8ece6;color:var(--accent);font-weight:600}
+#scenario-principle p{margin:2px 0 0;font-size:13.5px}
+#scenario-principle .vnote{color:var(--muted);font-size:12.5px;margin-top:6px}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;padding:38px 16px 16px}
+.grid{position:relative;z-index:3;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:30px;row-gap:50px;pointer-events:none}
+.grid > *{pointer-events:auto}
+.node{font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;cursor:pointer;min-height:66px;display:flex;flex-direction:column;justify-content:center;min-width:0;transition:opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13.5px;line-height:1.3}
+.node .sb{font-size:12px;color:var(--muted);line-height:1.35;margin-top:2px}
+.node.dim{opacity:.36}
+.node.selected{border:2px solid var(--accent);padding:9px 13px}
+.node.active{border-width:2px;padding:9px 13px}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ebf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+.group{position:absolute;z-index:0;border:1px solid var(--border);background:var(--surface-2);border-radius:12px;opacity:.8}
+.group.edge{border-style:dashed;border-color:#b9b2a1}
+.group-label{position:absolute;z-index:3;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;line-height:1;background:var(--surface-2);padding:3px 6px;border-radius:4px}
+#wires{position:absolute;left:0;top:0;z-index:2;pointer-events:none;overflow:visible}
+#wires .edge{fill:none;stroke:#b3ac9c;stroke-width:1.4}
+#wires .act{fill:none;stroke-width:2.6}
+#token{position:absolute;left:0;top:0;z-index:4;transform:translate(-50%,-50%);padding:1px 8px;border-radius:6px;color:#fff;font-family:var(--mono);font-size:11.5px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;border:2px solid #fff}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{grid-column:2 / span 2;grid-row:1;align-self:center;display:flex;flex-wrap:wrap;gap:3px 14px;font-size:12px;color:var(--muted);line-height:1.4}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.sw{flex:none;width:20px;height:3px;border-radius:2px}
+.legend .wide{flex-basis:100%;white-space:normal;display:block}
+
+/* 내부 상태 */
+#state table{border-collapse:collapse;width:100%;font-size:12.5px}
+#state th{font-weight:600;color:var(--muted);text-align:left;padding:3px 8px 3px 0;border-bottom:1px solid var(--border);font-size:12px;white-space:nowrap}
+#state td{padding:4px 8px 4px 0;border-bottom:1px solid var(--surface-2);font-family:var(--mono);font-size:12px;vertical-align:top;word-break:break-word}
+#state td.own{font-weight:700}
+.st-sub{font-size:12px;font-weight:600;color:var(--muted);margin:0 0 4px}
+.st-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:14px}
+@media (max-width:560px){ .st-two{grid-template-columns:minmax(0,1fr)} }
+.kv{margin:0;display:grid;gap:5px}
+.kv div{font-size:12px;line-height:1.45;padding:3px 6px;border-radius:6px}
+.kv dt{color:var(--muted);font-family:var(--mono);font-size:11.5px;word-break:break-word}
+.kv dd{margin:0;font-family:var(--mono);word-break:break-word}
+.chg{background:#fbf0c9;outline:1px solid #e3c96a}
+td.chg{outline:none;box-shadow:inset 0 0 0 1px #e3c96a}
+.st-empty{color:var(--muted);font-size:13px}
+
+/* 상세 패널 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px;font-size:14px}
+#detail ul{margin:0;padding-left:18px;font-size:14px}
+#detail li{margin-bottom:6px}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:13.5px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+.tk-c{color:#8b93a5}
+
+/* 로그 */
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:24px 196px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.log-line .hop{font-size:12.5px;font-weight:600}
+.log-line.request .hop{color:var(--request)} .log-line.response .hop{color:var(--response)}
+.log-line.event .hop{color:var(--event)} .log-line.error .hop{color:var(--error)}
+.log-line.sum{background:var(--surface-2);border-radius:6px;padding:6px 8px;grid-template-columns:minmax(0,1fr);font-weight:600;border-bottom:0;margin-top:4px}
+.log-line.sum.bad{color:var(--error)}
+
+/* 하단 카드 */
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h3{font-size:15px;margin:0 0 4px}
+.cards p{margin:0;font-size:14px}
+.below{margin-top:16px}
+.below p{margin:0 0 6px;font-size:14px}
+.below ul{margin:0;padding-left:18px;font-size:13.5px}
+.below li{margin-bottom:2px;word-break:break-all}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>pandas — 라벨이 붙은 표와 그 아래의 블록</h1>
+  <p class="lead">DataFrame은 얇은 Python 껍데기이고, 실제 데이터는 dtype별 블록(BlockManager)과 Index에 있다. 라벨을 위치로 바꾸고, 블록을 공유하다가 쓰는 순간에만 복사한다.</p>
+  <p class="ver">pandas 3.1.2 (2026-11-30 릴리스) 문서·소스 기준. 화면의 값은 pandas 3.1.2 / 2.3.3 을 Python 3.13, NumPy 2.5.5, PyArrow 27.0.0 에서 직접 실행해 확인한 결과다.</p>
+</header>
+
+<section id="context" class="panel">
+  <p class="label">설계 철학</p>
+  <div class="phil">
+    <div>
+      <h3>라벨이 붙은 데이터와 자동 정렬<span class="tag">공식</span></h3>
+      <p>행과 열에 이름(Index)을 붙이고, 계산할 때 위치가 아니라 라벨끼리 맞춘다.</p>
+      <p class="src">Package overview: "labeled data", "Automatic and explicit data alignment"</p>
+      <p class="seen">보이는 곳: <b>선택</b>(라벨 → 위치), <b>정렬과 결측</b></p>
+    </div>
+    <div>
+      <h3>실무 데이터를 위한 유연함<span class="tag">공식</span></h3>
+      <p>dtype이 섞인 열, 빠진 값, 임의의 Python 함수까지 한 표 안에서 받아 준다.</p>
+      <p class="src">Package overview: "fast, flexible, and expressive", "practical, real-world data analysis", "flexible containers"</p>
+      <p class="seen">보이는 곳: <b>생성</b>(dtype별 블록), <b>groupby</b>의 apply, <b>백엔드</b></p>
+    </div>
+    <div>
+      <h3>split-apply-combine<span class="tag">공식</span></h3>
+      <p>그룹 연산은 나누기, 그룹마다 적용하기, 결과 합치기의 세 단계다.</p>
+      <p class="src">Group by 가이드와 Package overview의 기능 설명 용어(설계 원칙으로 선언된 문구는 아님): "Splitting … Applying … Combining"</p>
+      <p class="seen">보이는 곳: <b>groupby</b>(factorize → 집계 → result_index)</p>
+    </div>
+    <div>
+      <h3>가능한 곳에서는 불변성<span class="tag">공식</span></h3>
+      <p>대부분의 메서드는 입력을 건드리지 않고 새 객체를 돌려준다. 3.0부터는 Copy-on-Write가 유일한 동작이다.</p>
+      <p class="src">Package overview: "we like to favor immutability where sensible" · 3.0 릴리스 노트: 인덱싱 결과는 "always behaves as if it were a copy"</p>
+      <p class="seen">보이는 곳: <b>선택</b>, <b>Copy-on-Write</b>(2.x ↔ 3.x 토글)</p>
+    </div>
+  </div>
+</section>
+
+<div class="controls">
+  <div class="ctl"><span class="ctl-label">시나리오</span>
+    <div id="scenario" class="seg" role="group" aria-label="시나리오">
+      <button data-scenario="create" aria-pressed="true">1 생성</button>
+      <button data-scenario="select" aria-pressed="false">2 선택</button>
+      <button data-scenario="align" aria-pressed="false">3 정렬과 결측</button>
+      <button data-scenario="groupby" aria-pressed="false">4 groupby</button>
+      <button data-scenario="cow" aria-pressed="false">5 Copy-on-Write</button>
+      <button data-scenario="backend" aria-pressed="false">6 백엔드</button>
+    </div>
+  </div>
+</div>
+<div class="controls">
+  <div class="ctl" style="gap:6px">
+    <button id="btn-order" class="btn primary">실행</button>
+    <button id="btn-step" class="btn">다음 단계</button>
+    <button id="btn-reset" class="btn">리셋</button>
+  </div>
+  <div class="ctl"><span class="ctl-label">속도</span>
+    <div id="speed" class="seg" role="group" aria-label="속도">
+      <button data-speed="slow" aria-pressed="false">느리게</button>
+      <button data-speed="normal" aria-pressed="true">보통</button>
+      <button data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+  </div>
+  <div class="ctl"><span class="ctl-label">동작 기준</span>
+    <div class="seg" role="group" aria-label="pandas 버전 동작">
+      <button data-toggle="version" data-value="3x" aria-pressed="true">3.x 동작</button>
+      <button data-toggle="version" data-value="2x" aria-pressed="false">2.x 동작</button>
+    </div>
+  </div>
+  <label class="check" id="fail-label"><input type="checkbox" id="chk-fail"> <span id="fail-text">없는 라벨 조회 (KeyError)</span></label>
+</div>
+
+<div class="scn">
+  <div>
+    <p class="label">실행할 코드</p>
+    <div id="scenario-code"><pre><code></code></pre></div>
+  </div>
+  <div class="panel">
+    <p class="label">이 시나리오가 보여 주는 원칙</p>
+    <div id="scenario-principle"></div>
+  </div>
+</div>
+
+<div class="main">
+  <div class="left">
+    <section class="panel">
+      <p class="label">구조</p>
+      <div id="diagram">
+        <svg id="wires" aria-hidden="true"></svg>
+        <div class="grid" id="grid">
+          <button class="node" data-node="user" style="grid-row:1;grid-column:1"><span class="nm">사용자 코드</span><span class="sb">노트북·스크립트, apply의 함수</span></button>
+          <div class="legend" aria-label="범례">
+            <span><i class="sw" style="background:var(--request)"></i>요청(호출)</span>
+            <span><i class="sw" style="background:var(--response)"></i>응답(반환)</span>
+            <span><i class="sw" style="background:var(--event)"></i>콜백·지연된 일</span>
+            <span><i class="sw" style="background:var(--error)"></i>실패·경고</span>
+            <span class="wide">흐린 박스는 이 시나리오에서 쓰이지 않는다. 점선 경계 아래는 컴파일된 코드다.</span>
+          </div>
+          <button class="node" data-node="indexing" style="grid-row:2;grid-column:1"><span class="nm">인덱싱</span><span class="sb">__getitem__ · loc · iloc</span></button>
+          <button class="node" data-node="align" style="grid-row:2;grid-column:2"><span class="nm">정렬 (align)</span><span class="sb">연산 전에 라벨 맞추기</span></button>
+          <button class="node" data-node="groupby" style="grid-row:2;grid-column:3"><span class="nm">GroupBy</span><span class="sb">Grouper · 그룹 코드</span></button>
+          <button class="node" data-node="frame" style="grid-row:3;grid-column:1"><span class="nm">DataFrame / Series</span><span class="sb">라벨과 데이터를 묶는 껍데기</span></button>
+          <button class="node" data-node="index" style="grid-row:3;grid-column:2"><span class="nm">Index</span><span class="sb">라벨 → 위치 (해시 엔진)</span></button>
+          <button class="node" data-node="expr" style="grid-row:3;grid-column:3"><span class="nm">pd.col Expression</span><span class="sb" id="expr-sub">지연된 열 참조 (3.0)</span></button>
+          <button class="node" data-node="mgr" style="grid-row:4;grid-column:1"><span class="nm">BlockManager</span><span class="sb">blknos · blklocs 로 열 찾기</span></button>
+          <button class="node" data-node="block" style="grid-row:4;grid-column:2"><span class="nm">Block</span><span class="sb">같은 dtype 열 묶음 하나</span></button>
+          <button class="node" data-node="refs" style="grid-row:4;grid-column:3"><span class="nm">BlockValuesRefs</span><span class="sb" id="refs-sub">메모리를 나눠 쓰는 블록 목록</span></button>
+          <button class="node" data-node="numpy" style="grid-row:5;grid-column:1"><span class="nm">NumPy ndarray</span><span class="sb">숫자 열의 기본 저장소</span></button>
+          <button class="node" data-node="arrow" style="grid-row:5;grid-column:2"><span class="nm">Arrow 배열</span><span class="sb">str 기본 저장, 선택적 숫자 저장</span></button>
+          <button class="node" data-node="cython" style="grid-row:5;grid-column:3"><span class="nm">Cython 커널</span><span class="sb">hashtable · groupby · join</span></button>
+        </div>
+        <div id="token"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <p class="label">내부 상태</p>
+      <div id="state"></div>
+    </section>
+
+    <section class="panel">
+      <p class="label">단계별 로그</p>
+      <div id="log"><div class="empty">실행을 누르면 단계가 여기에 쌓인다.</div></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel"></aside>
+</div>
+
+<div class="cards">
+  <section class="panel">
+    <p class="label">장점</p>
+    <h3>라벨만 맞으면 계산이 된다</h3>
+    <p>길이와 순서가 다른 두 Series를 더해도 Index가 라벨을 위치로 바꿔 짝을 맞추고, 짝이 없는 자리는 결측으로 남긴 채 계산을 끝낸다. dtype이 다른 열도 블록으로 나눠 한 표에 담으므로, 정리되지 않은 실제 데이터를 손질하기 전에 바로 다룰 수 있다.</p>
+  </section>
+  <section class="panel">
+    <p class="label">이 철학의 대가</p>
+    <h3>유연함은 즉시 실행과 암묵적 변환으로 값을 치른다</h3>
+    <p>모든 연산이 호출 즉시 실행되므로 쿼리 전체를 보고 최적화할 기회가 없고, <code>apply</code>에 넘긴 함수는 그룹 수만큼 Python에서 호출된다. 정렬은 편하지만 정수 열이 결측 때문에 조용히 float64가 되고, 참조 추적과 블록 관리라는 내부 복잡도가 생긴다.</p>
+  </section>
+</div>
+
+<section class="panel below">
+  <p class="label">철학이 다른 라이브러리</p>
+  <p><b>Polars</b> — 인덱스가 없고 행은 정수 위치로만 가리킨다. 데이터는 Arrow 메모리 규격으로 저장하고, 결측은 모든 dtype에서 <code>null</code>이며, 타입 변환에 엄격하다. <code>pl.col("a") + pl.col("b")</code>는 pandas의 <code>pd.col</code>과 모양이 같지만, lazy 모드에서는 쿼리 계획의 한 노드가 되어 실행 전에 최적화된다. pandas의 Expression은 DataFrame을 받는 함수를 감싼 것이어서 넘겨받는 즉시 계산한다. <a href="oss-03-polars.html" target="_blank">oss-03-polars.html 에서 Polars 구조 보기</a></p>
+</section>
+
+<section class="panel below">
+  <p class="label">참고 출처</p>
+  <ul>
+    <li><a href="https://pandas.pydata.org/docs/getting_started/overview.html" target="_blank" rel="noopener">pandas Package overview (3.1.2)</a></li>
+    <li><a href="https://pandas.pydata.org/docs/whatsnew/v3.0.0.html" target="_blank" rel="noopener">What's new in 3.0.0 — str dtype, Copy-on-Write, pd.col</a></li>
+    <li><a href="https://pandas.pydata.org/docs/user_guide/migration.html" target="_blank" rel="noopener">Migration guide — Copy-on-Write, chained assignment, read-only arrays</a></li>
+    <li><a href="https://pandas.pydata.org/docs/development/copy_on_write.html" target="_blank" rel="noopener">Developer guide — Copy-on-Write reference tracking</a></li>
+    <li><a href="https://pandas.pydata.org/docs/user_guide/groupby.html" target="_blank" rel="noopener">Group by: split-apply-combine</a></li>
+    <li><a href="https://github.com/pandas-dev/pandas/blob/v3.1.2/pandas/core/internals/managers.py" target="_blank" rel="noopener">소스 v3.1.2 — core/internals/managers.py</a></li>
+    <li><a href="https://github.com/pandas-dev/pandas/blob/v3.1.2/pandas/_libs/internals.pyx" target="_blank" rel="noopener">소스 v3.1.2 — _libs/internals.pyx (BlockValuesRefs)</a></li>
+    <li><a href="https://docs.pola.rs/user-guide/migration/pandas/" target="_blank" rel="noopener">Polars user guide — Coming from pandas</a></li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const SPEEDS = {slow:1400, normal:800, fast:400};
+const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- 박스 정의 ---------- */
+const NODES = {
+user:{name:'사용자 코드', kind:'pandas 바깥 · Python',
+ role:'DataFrame을 만들고, 라벨로 고르고, 계산을 요청한다. <code>groupby().apply(f)</code>에 넘긴 함수 <code>f</code>도 여기에 속하므로, pandas가 그룹마다 이쪽으로 되돌아와 호출한다. 3.x에서는 꺼낸 조각을 고쳐도 원본이 바뀌지 않으므로, 원본을 고치려면 원본에 대고 한 번에 대입해야 한다.',
+ code:`import pandas as pd
+
+df = pd.DataFrame({"k": ["a", "b"], "v": [1.0, 2.0]})
+s = df["v"]            # 라벨로 꺼낸다
+s.iloc[0] = 99         # 3.x: s만 바뀐다 (df는 그대로)
+df.loc[0, "v"] = 99    # 원본을 고치려면 원본에 한 번에`,
+ knows:'라벨(열 이름, 행 이름)과 공개 API.', unknown:'열이 어느 블록에 들어 있는지, 지금 복사가 일어났는지.'},
+indexing:{name:'인덱싱', kind:'pandas 객체와 연산 · Python',
+ role:'<code>df[...]</code>, <code>.loc</code>, <code>.iloc</code>의 입구다. 키의 종류(라벨 하나, 라벨 목록, 슬라이스, 불리언 마스크)를 가려내고, Index에 물어 라벨을 정수 위치로 바꾼 뒤 BlockManager에 위치로 요청한다. 열 하나나 슬라이스는 view로 남는다. 행을 고르는 마스크와 위치 목록은 take로 새 배열을 만든다. 열 라벨 목록은 그 위치가 한 블록 안에서 슬라이스로 표현되면(<code>[0, 1]</code> → <code>0:2</code>) 복사 없이 view로 자르고, 그렇지 않으면(<code>[2, 0, 1]</code>, 중복된 <code>[0, 0]</code>) take로 복사한다.',
+ code:`# DataFrame.__getitem__ (pandas/core/frame.py, 단순화)
+def __getitem__(self, key):
+    if is_hashable(key):                   # df["v"]
+        loc = self.columns.get_loc(key)    # 라벨 → 위치
+        return self._ixs(loc, axis=1)      # mgr.iget(loc): view
+    if com.is_bool_indexer(key):           # df[mask]
+        return self._getitem_bool_array(key)   # nonzero → take(복사)
+    indexer = self.columns._get_indexer_strict(key, "columns")[1]
+    return self.take(indexer, axis=1)      # df[["a", "b"]]
+    # 열 take: 위치가 슬라이스로 표현되면 view, 아니면 복사`,
+ knows:'키의 종류를 구분하는 법, Index와 BlockManager의 인터페이스.', unknown:'라벨이 실제로 어느 위치인지(Index가 안다), 배열의 메모리 배치.'},
+align:{name:'정렬 (align)', kind:'pandas 객체와 연산 · Python',
+ role:'두 객체를 연산하기 전에 라벨을 맞춘다. 인덱스가 같으면 아무 일도 하지 않고, 다르면 두 인덱스를 outer join 해서 공통 인덱스와 각자의 위치 배열을 얻은 뒤 양쪽을 재배치한다. 짝이 없는 자리는 NaN으로 채워지고, 정수 열은 NaN을 담기 위해 float64가 된다.',
+ code:`# Series 산술 (pandas/core/series.py, 단순화)
+def _arith_method(self, other, op):
+    self, other = self._align_for_op(other)   # 먼저 라벨을 맞춘다
+    return base.IndexOpsMixin._arith_method(self, other, op)
+
+def _align_for_op(self, right):
+    if not self.index.equals(right.index):
+        return self.align(right)   # outer join + 재배치, 빈 곳은 NaN
+    return self, right`,
+ knows:'두 인덱스가 같은지, 다르면 어떻게 합칠지.', unknown:'그 뒤에 어떤 연산(+, -, 비교)이 실행되는지.'},
+groupby:{name:'GroupBy', kind:'pandas 객체와 연산 · Python',
+ role:'<code>df.groupby("k")</code>는 무엇으로 나눌지만 기록한 객체를 만든다. 집계가 호출되면 키 열을 factorize 해서 행마다 그룹 번호(코드)를 붙이고, 내장 집계는 그 코드 배열과 값을 Cython 루프에 넘긴다. <code>apply</code>는 그룹마다 조각을 만들어 사용자 함수를 호출하는 Python 루프다.',
+ code:`# pandas/core/groupby (단순화)
+ids = grouper.ids                 # [0, 1, 0, 1]  factorize 결과
+keys = grouper.result_index       # Index(['a', 'b'], name='k')
+# 내장 집계: 컴파일된 루프 한 번
+libgroupby.group_mean(out, counts, values, ids)
+# apply: 그룹 수만큼 파이썬 함수 호출
+for key, group in zip(keys, splitter):
+    results.append(f(group))`,
+ knows:'그룹 코드, 그룹 수, 결과에 붙일 인덱스.', unknown:'apply에 넘어온 함수가 무슨 일을 하는지(그래서 최적화할 수 없다).'},
+frame:{name:'DataFrame / Series', kind:'pandas 객체와 연산 · Python',
+ role:'사용자가 만지는 객체다. 스스로 데이터를 갖지 않고 <code>_mgr</code>(BlockManager) 하나를 들고 있으며, 행 라벨과 열 라벨도 매니저의 축이다. 생성자는 입력을 배열로 바꿔 매니저를 만들고, 메서드 대부분은 매니저에 일을 넘긴 뒤 결과를 새 DataFrame으로 감싸 돌려준다.',
+ code:`# pandas/core/frame.py, generic.py (단순화)
+class DataFrame(NDFrame):
+    def __init__(self, data=None, index=None, columns=None):
+        mgr = dict_to_mgr(data, index, columns)  # dict인 경우
+        object.__setattr__(self, "_mgr", mgr)    # 데이터는 전부 _mgr에
+
+    @property
+    def index(self):               # 행 라벨은 매니저의 축
+        return self._mgr.axes[1]`,
+ knows:'자신의 BlockManager, 공개 API의 의미.', unknown:'열이 몇 개의 블록으로 나뉘어 있는지는 신경 쓰지 않는다.'},
+index:{name:'Index', kind:'pandas 객체와 연산 · Python (엔진은 Cython)',
+ role:'라벨의 배열이자 라벨 → 위치 사전이다. <code>get_loc</code>, <code>get_indexer</code>로 라벨을 정수 위치로 바꾸고, 두 인덱스를 join 해서 정렬에 쓸 위치 배열을 만든다. 선택, 정렬, groupby 결과 모두 이 객체를 거치므로 pandas에서 라벨이 일급인 이유가 여기에 있다.',
+ code:`idx = pd.Index(["x", "y", "z"])
+idx.get_loc("y")                # 1  (라벨 → 위치, 해시 테이블 엔진)
+idx.get_indexer(["x", "z"])     # array([0, 2])
+idx.slice_indexer("x", "y")     # slice(0, 2)  끝 라벨 포함
+# 두 인덱스의 합집합과 각자의 위치 배열
+a, b = pd.Index(["a", "b"]), pd.Index(["b"])
+a.join(b, how="outer", return_indexers=True)
+# (Index(['a', 'b']), None, array([-1, 0]))`,
+ knows:'라벨 값들과 그 위치.', unknown:'그 위치에 어떤 데이터가 있는지.'},
+expr:{name:'pd.col Expression', kind:'pandas 객체와 연산 · Python (3.0에서 추가)',
+ role:'<code>pd.col("a")</code>는 "나중에 넘겨받을 DataFrame의 a 열"을 뜻하는 지연 객체다. 연산자를 쓰면 함수를 한 겹 더 감싼 새 Expression이 된다. <code>assign</code>이나 <code>loc</code>이 이 객체를 받으면 그 자리에서 함수를 호출해 계산하며, 쿼리 계획이나 최적화기는 없다.',
+ code:`# pandas/core/col.py (단순화)
+class Expression:
+    def __init__(self, func, repr_str):
+        self._func = func          # DataFrame을 받는 함수 하나
+    def _eval_expression(self, df):
+        return self._func(df)      # 호출되는 즉시 계산
+    def __add__(self, other):      # 새 Expression으로 감싼다
+        return Expression(lambda df: self._func(df) + other._func(df),
+                          f"{self!r} + {other!r}")`,
+ knows:'열 이름과, 그 열에 적용할 연산의 순서.', unknown:'어느 DataFrame에 적용될지, 결과의 dtype.'},
+mgr:{name:'BlockManager', kind:'내부 저장 · Python',
+ role:'DataFrame의 실제 저장소다. 같은 dtype의 열을 모은 Block 여러 개와 두 축(열 Index, 행 Index)을 갖는다. <code>blknos</code>와 <code>blklocs</code> 두 배열로 "i번째 열은 몇 번 블록의 몇 번째 줄"인지 찾는다. 쓰기 전에는 그 블록에 다른 참조가 있는지 확인하고, 있으면 고칠 열만 복사한다.',
+ code:`# pandas/core/internals/managers.py (단순화)
+mgr = df._mgr                  # 비공개 속성. 구조만 보려고 접근
+mgr.blocks    # (str 블록, float64 블록(2x4), int64 블록(1x4))
+mgr.blknos    # [0 1 1 2]  열 i가 몇 번째 블록에 있나
+mgr.blklocs   # [0 0 1 0]  그 블록 안에서 몇 번째 줄인가
+def iget(self, i):             # 열 하나 꺼내기
+    block = self.blocks[self.blknos[i]]
+    return block.iget(self.blklocs[i])   # 2D 배열의 한 줄 = view`,
+ knows:'블록 목록, 열 → 블록 대응, 두 축.', unknown:'라벨의 의미(위치만 받는다), 배열 안의 계산 방법.'},
+block:{name:'Block', kind:'내부 저장 · Python + Cython',
+ role:'같은 dtype의 열 묶음 하나다. NumPy dtype이면 열들을 2차원 배열(열 수 x 행 수)로 쌓은 NumpyBlock이고, str이나 Arrow 같은 확장 dtype이면 열마다 1차원 확장 배열을 담은 ExtensionBlock이다. 얕은 복사는 같은 배열의 view와 같은 참조 추적기를 넘겨받는다.',
+ code:`# pandas/core/internals/blocks.py, _libs/internals.pyx (단순화)
+class Block:
+    values      # ndarray(2D: 열 수 x 행 수) 또는 확장 배열(1D)
+    mgr_locs    # 이 블록이 표의 몇 번째 열들인가
+    refs        # BlockValuesRefs: 같은 메모리를 보는 블록 목록
+
+    def copy(self, *, deep):
+        values = self.values.copy() if deep else self.values.view()
+        refs = None if deep else self.refs   # 얕은 복사는 refs 공유
+        return type(self)(values, self.mgr_locs, refs=refs)`,
+ knows:'자기 배열, 표에서의 열 위치, 참조 추적기.', unknown:'열 이름과 행 라벨, 다른 dtype의 블록.'},
+refs:{name:'BlockValuesRefs', kind:'내부 저장 · Cython',
+ role:'Copy-on-Write의 장부다. 같은 메모리를 보는 블록들이 이 객체 하나를 함께 가리키고, 객체는 그 블록들을 약한 참조로 적어 둔다. 블록이 사라지면 약한 참조도 죽으므로 "지금 살아 있는 공유자가 나 말고 또 있는가"를 정확히 답할 수 있다. 답이 예일 때만 쓰기 전에 복사한다.',
+ code:`# pandas/_libs/internals.pyx (단순화)
+class BlockValuesRefs:
+    def __init__(self, blk=None):
+        self.referenced_blocks = [weakref.ref(blk)]  # 약한 참조
+    def add_reference(self, blk):
+        self.referenced_blocks.append(weakref.ref(blk))
+    def has_reference(self):
+        self._clear_dead_references(force=True)  # 죽은 참조 정리
+        return len(self.referenced_blocks) > 1   # 나 말고 또 있나`,
+ knows:'같은 배열을 보는 블록(과 Index)의 약한 참조 목록.', unknown:'배열의 내용, 누가 언제 쓰려고 하는지.'},
+numpy:{name:'NumPy ndarray', kind:'컴파일된 코드와 배열 · C',
+ role:'숫자, 불리언, 날짜 열의 기본 저장소다. 슬라이스는 복사 없이 view를 만들지만 위치 목록으로 고르면 새 배열이 된다. 정수 배열에는 결측을 표시할 자리가 없어서, 정렬 중에 빈 자리가 생기면 pandas가 float64 배열을 새로 만든다. 3.x에서 밖으로 내준 view는 읽기 전용이다.',
+ code:`arr = df.to_numpy()        # 블록이 1개면 복사 없이 view
+arr.flags.writeable        # False  (3.x)
+arr[0, 0] = 100            # ValueError: assignment destination is read-only
+# 결측 표현: 정수 배열에는 NaN 자리가 없다
+s = pd.Series([1, 2], index=["a", "b"]).reindex(["a", "c"])
+s.dtype                    # float64  ([1.0, nan])`,
+ knows:'dtype, shape, 연속된 메모리, 벡터 연산.', unknown:'라벨, 결측의 의미, 누가 이 메모리를 함께 보는지.'},
+arrow:{name:'Arrow 배열', kind:'컴파일된 코드와 배열 · C++ (PyArrow)',
+ role:'3.0부터 문자열 열의 기본 dtype은 <code>str</code>이고, PyArrow가 설치돼 있으면 Arrow 버퍼에 저장한다(없으면 NumPy object 배열로 대체한다고 문서에 적혀 있다). 숫자도 <code>int64[pyarrow]</code>처럼 Arrow에 둘 수 있으며, 이때 결측은 값과 별개로 표시되어 정수 dtype이 유지된다. 확장 배열은 1차원이라 열마다 블록 하나가 된다.',
+ code:`s = pd.Series(["a", "b"])           # 3.x 기본 문자열 dtype
+s.dtype                             # str
+type(s.array)                       # ArrowStringArray (pyarrow 설치 시)
+# 숫자도 Arrow에 저장할 수 있다 (선택 사항)
+n = pd.Series([1, None, 3], dtype="int64[pyarrow]")
+n.isna().tolist()                   # [False, True, False]
+(n + 1).dtype                       # int64[pyarrow]  정수 유지, 결측은 <NA>`,
+ knows:'Arrow 버퍼와 결측 표시, 문자열 커널.', unknown:'BlockManager의 2차원 쌓기(여기에는 끼지 못한다).'},
+cython:{name:'Cython 커널', kind:'컴파일된 코드와 배열 · Cython/C',
+ role:'<code>pandas/_libs</code>에 있는 컴파일된 루프들이다. 해시 테이블로 라벨을 정수 코드로 바꾸고(factorize), 코드 배열을 따라 그룹별로 누적하고(groupby), 두 키 배열에서 행 위치 쌍을 만든다(join). Python 계층은 무엇을 할지 정하고, 행 단위 반복은 여기서만 돈다.',
+ code:`# pandas/_libs/*.pyx — 컴파일된 루프들 (호출 형태는 단순화)
+codes, uniques = pd.factorize(pd.Series(["a", "b", "a", "b"]), sort=True)
+codes        # array([0, 1, 0, 1])   해시 테이블로 라벨 → 정수 코드
+uniques      # Index(['a', 'b'], dtype='str')
+# groupby.pyx: 코드 배열을 따라 한 번 훑으며 그룹별로 누적
+libgroupby.group_mean(out, counts, values, ids)
+# join.pyx: 양쪽 키 코드로 행 위치 쌍을 만든다
+lidx, ridx = libjoin.inner_join(lkey, rkey, count)`,
+ knows:'타입이 정해진 배열과 정수 코드.', unknown:'DataFrame, 라벨의 의미, 사용자 함수.'}
+};
+
+const POS = {user:[0,0], indexing:[1,0], align:[1,1], groupby:[1,2], frame:[2,0], index:[2,1], expr:[2,2],
+             mgr:[3,0], block:[3,1], refs:[3,2], numpy:[4,0], arrow:[4,1], cython:[4,2]};
+const GROUPS = [
+  {label:'사용자 코드 (Python)', rows:[0]},
+  {label:'pandas 객체와 연산 (Python)', rows:[1,2]},
+  {label:'내부 저장 (BlockManager)', rows:[3]},
+  {label:'컴파일된 코드와 배열 (C · Cython)', rows:[4], edge:true}
+];
+const PR = {label:'라벨이 붙은 데이터와 자동 정렬', flex:'실무 데이터를 위한 유연함', sac:'split-apply-combine', immut:'가능한 곳에서는 불변성'};
+
+/* ---------- 시나리오 ---------- */
+const B = (own,type,dtype,shape,cols,refs) => [own,type,dtype,shape,cols,refs];
+const S = (from,to,kind,tok,text,state) => ({from,to,kind,tok,text,state});
+const ONE = '자기만 (약한 참조 1)';
+
+const SCENARIOS = {
+/* 1 ---------------------------------------------------------------- */
+create:{
+ principles:['flex','label'],
+ why:'dtype이 다른 열을 한 표에 담기 위해 dtype별 블록으로 나눠 저장하고(유연함), 행과 열에는 Index를 만들어 붙인다(라벨).',
+ vnote:{'3x':'3.x: 문자열 열은 str dtype의 확장 배열이 되어 열마다 블록 하나를 차지한다.', '2x':'2.x: 문자열 열은 Python 객체 포인터를 담은 object dtype의 NumpyBlock이었다.'},
+ code:()=>`df = pd.DataFrame({"k": ["a", "b", "a", "b"],
+                   "v": [1.0, -2.0, 3.0, 4.0],
+                   "w": [10.0, 20.0, 30.0, 40.0],
+                   "n": [1, 2, 3, 4]})`,
+ init:()=>({blocks:[],idx:{},share:{}}),
+ steps:(v)=>{
+  const x3 = v==='3x', sd = x3?'str':'object';
+  return [
+  S('user','frame','request','dict','<code>DataFrame.__init__</code>이 dict를 받아 <code>dict_to_mgr</code>로 넘긴다. 저장소를 만드는 일이 생성자의 전부다.'),
+  S('frame','index','request','Index','dict의 키로 열 Index를, 행에는 기본 <code>RangeIndex</code>를 만든다. 라벨은 처음부터 데이터와 따로 있는 객체다.',
+    {idx:{'df.columns':`Index(['k', 'v', 'w', 'n'], dtype='${sd}')`,'df.index':'RangeIndex(start=0, stop=4, step=1)'}}),
+  x3 ? S('frame','arrow','request','"k"','문자열 리스트 <code>k</code>는 str dtype으로 추론되어 <code>ArrowStringArray</code>가 된다(PyArrow 설치 시). object 배열이 아니다.',
+    {share:{'k의 저장소':'ArrowStringArray (Arrow 버퍼, 결측은 NaN으로 보임)'}})
+     : S('frame','numpy','request','"k"','2.x: 문자열 리스트 <code>k</code>는 Python str 객체의 포인터를 담은 object dtype ndarray가 된다.',
+    {share:{'k의 저장소':'ndarray(dtype=object) — 원소마다 Python 객체'}}),
+  S('frame','numpy','request','v w n','숫자 리스트 <code>v</code>, <code>w</code>, <code>n</code>은 각각 float64, float64, int64 ndarray가 된다.',
+    {share:{'v, w, n의 저장소':'ndarray 3개 (float64, float64, int64)'}}),
+  S('frame','mgr','request','arrays','<code>arrays_to_mgr</code> → <code>_form_blocks</code>: 열 배열들을 dtype별로 묶는다.'),
+  S('mgr','block','request','쌓기', x3
+    ? 'float64 열 둘은 <code>(2, 4)</code> 배열 하나로 쌓고(이때 복사), int64는 <code>(1, 4)</code> 블록, str은 확장 배열이라 쌓지 못해 1차원 ExtensionBlock이 된다.'
+    : 'float64 열 둘은 <code>(2, 4)</code> 배열 하나로 쌓고(이때 복사), int64와 object는 각각 <code>(1, 4)</code> NumpyBlock이 된다.',
+    {blocks:[ x3?B('df','ExtensionBlock','str','(4,)','k','—'):B('df','NumpyBlock','object','(1, 4)','k','—'),
+              B('df','NumpyBlock','float64','(2, 4)','v, w','—'), B('df','NumpyBlock','int64','(1, 4)','n','—')]}),
+  S('block','refs','request','refs','블록마다 <code>BlockValuesRefs</code>가 새로 생기고 자기 자신만 약한 참조로 적힌다. 아직 메모리를 나눠 쓰는 객체가 없다.',
+    {blocks:[ x3?B('df','ExtensionBlock','str','(4,)','k',ONE):B('df','NumpyBlock','object','(1, 4)','k',ONE),
+              B('df','NumpyBlock','float64','(2, 4)','v, w',ONE), B('df','NumpyBlock','int64','(1, 4)','n',ONE)],
+     share:{'has_reference()':'False — 세 블록 모두 공유자 없음'}}),
+  S('mgr','frame','response','mgr','매니저가 완성된다. <code>blknos</code>, <code>blklocs</code>가 "열 i는 몇 번 블록의 몇 번째 줄"인지 알려 준다.',
+    {idx:{'mgr.blknos':'[0 1 1 2]  (열 → 블록 번호)','mgr.blklocs':'[0 0 1 0]  (블록 안에서의 줄)'}}),
+  S('frame','user','response','df','<code>df</code>가 반환된다. 사용자에게는 열 4개짜리 표지만 안에는 블록 3개와 Index 2개가 있다.')
+ ];},
+ result:(v)=> v==='3x' ? '결과: df 생성 — 블록 3개(str ExtensionBlock 1, float64 2x4, int64 1x4)와 Index 2개. 공유 참조 없음.'
+                       : '결과(2.x): df 생성 — 블록 3개(object 1x4, float64 2x4, int64 1x4). 문자열은 object dtype.'
+},
+/* 2 ---------------------------------------------------------------- */
+select:{
+ principles:['label','immut'],
+ why:'세 가지 선택 모두 Index가 라벨을 위치로 바꾼 뒤에야 블록에 닿는다(라벨). 결과는 언제나 복사본처럼 동작하지만, 안에서는 가능한 한 view를 돌려주고 참조만 적어 둔다(불변성).',
+ vnote:{'3x':'3.x: view로 꺼낸 조각은 원본과 같은 BlockValuesRefs를 가리킨다. 누가 쓰려고 하면 그때 복사한다.', '2x':'2.x 기본 동작: 같은 view지만 쓰기 전 복사가 없어서, 조각을 고치면 원본도 바뀌었다.'},
+ failLabel:'없는 라벨 조회 (KeyError)',
+ code:(v,f)=> f ? `df = pd.DataFrame({"v": [1.0, -2.0, 3.0]}, index=["x", "y", "z"])
+df["q"]                # 없는 열 라벨` :
+`df = pd.DataFrame({"v": [1.0, -2.0, 3.0]}, index=["x", "y", "z"])
+s = df["v"]            # 열 하나
+a = df.loc["x":"y"]    # 라벨 슬라이스
+c = df[df.v > 0]       # 불리언 마스크`,
+ init:(v)=>({blocks:[B('df','NumpyBlock','float64','(1, 3)','v',ONE)],
+   idx:{'df.index':`Index(['x', 'y', 'z'], dtype='${v==='3x'?'str':'object'}')`,'df.columns':`Index(['v'], dtype='${v==='3x'?'str':'object'}')`},share:{}}),
+ steps:(v,f)=>{
+  const x3 = v==='3x';
+  if(f) return [
+   S('user','indexing','request','["q"]','<code>df["q"]</code> → <code>__getitem__</code>. 키가 해시 가능한 값 하나이므로 열 라벨로 해석한다.'),
+   S('indexing','index','request','get_loc','<code>df.columns.get_loc("q")</code>: 열 Index의 해시 엔진에 라벨을 묻는다.',{idx:{"columns.get_loc('q')":'조회 중'}}),
+   S('index','indexing','error','KeyError','라벨 <code>q</code>가 없다. Index는 비슷한 라벨을 추측하지 않고 <code>KeyError: \'q\'</code>를 낸다.',{idx:{"columns.get_loc('q')":"KeyError: 'q'"}}),
+   S('indexing','user','error','KeyError','예외가 그대로 사용자에게 전달된다. 블록에는 닿지도 않았다.',{share:{'df':'변화 없음 (BlockManager에 요청이 가지 않음)'}})
+  ];
+  const sh = n => x3 ? `공유 (약한 참조 ${n})` : 'view (쓰기 전 복사 없음)';
+  return [
+  S('user','indexing','request','["v"]','<code>df["v"]</code> → <code>__getitem__</code>. 키가 라벨 하나다.'),
+  S('indexing','index','request','get_loc','<code>df.columns.get_loc("v")</code> → <code>0</code>. 라벨이 정수 위치로 바뀐다.',{idx:{"columns.get_loc('v')":'0'}}),
+  S('indexing','mgr','request','iget(0)','<code>mgr.iget(0)</code>: <code>blknos[0]</code>, <code>blklocs[0]</code>으로 블록과 그 안의 줄을 찾는다.'),
+  S('mgr','block','request','view','블록의 2차원 배열에서 한 줄을 잘라 1차원 블록을 새로 만든다. ndarray view이므로 복사한 바이트는 0이다.',
+    {blocks:[B('df','NumpyBlock','float64','(1, 3)','v',ONE),B('s','NumpyBlock (1D)','float64','(3,)','v','—')]}),
+  x3 ? S('block','refs','request','+ref','새 블록은 원본 블록의 <code>BlockValuesRefs</code>를 그대로 넘겨받고 거기에 자신을 적는다. 약한 참조가 2개가 된다.',
+        {blocks:[B('df','NumpyBlock','float64','(1, 3)','v',sh(2)),B('s','NumpyBlock (1D)','float64','(3,)','v',sh(2))],share:{'s ↔ df':'같은 ndarray (복사 0회), has_reference() = True'}})
+     : S('block','numpy','event','view','2.x 기본 동작: 새 블록은 같은 ndarray를 보는 view일 뿐, 쓰기를 막거나 미루는 장치가 없다.',
+        {blocks:[B('df','NumpyBlock','float64','(1, 3)','v',sh()),B('s','NumpyBlock (1D)','float64','(3,)','v',sh())],share:{'s ↔ df':'같은 ndarray — s.iloc[0] = 99 를 하면 df도 99가 된다'}}),
+  S('indexing','user','response','s', x3 ? '<code>s</code> 반환. 안에서는 view지만, 쓰는 순간 복사되므로 사용자에게는 복사본처럼 보인다.' : '<code>s</code> 반환. 2.x에서는 이 Series를 고치면 <code>df</code>가 함께 바뀐다.'),
+  S('user','indexing','request','.loc','<code>df.loc["x":"y"]</code>: 라벨 슬라이스.'),
+  S('indexing','index','request','slice','<code>df.index.slice_indexer("x", "y")</code> → <code>slice(0, 2)</code>. 라벨 슬라이스는 끝 라벨을 포함한다.',{idx:{"index.slice_indexer('x','y')":'slice(0, 2)'}}),
+  S('indexing','mgr','request','slice','위치 슬라이스로 블록을 자른다. 슬라이스는 view로 만들 수 있으므로 역시 복사가 없다.',
+    {blocks:[B('df','NumpyBlock','float64','(1, 3)','v',sh(3)),B('s','NumpyBlock (1D)','float64','(3,)','v',sh(3)),B('a','NumpyBlock','float64','(1, 2)','v',sh(3))],
+     share:{'a ↔ df':'같은 ndarray의 앞 2칸 (view)'}}),
+  S('indexing','user','response','a','<code>a</code> 반환: 행 x, y.'),
+  S('user','indexing','request','mask','<code>df.v &gt; 0</code>이 불리언 Series를 만들고, <code>df[mask]</code>는 <code>_getitem_bool_array</code>로 간다.',{idx:{'mask (df.v > 0)':'[True, False, True]'}}),
+  S('indexing','mgr','request','take','<code>mask.nonzero()</code> → 위치 <code>[0, 2]</code> → <code>take</code>.',{idx:{'mask.nonzero()':'[0, 2]'}}),
+  S('mgr','numpy','request','복사','떨어진 위치들은 view로 표현할 수 없다. NumPy가 새 배열을 만들어 값을 복사한다.',
+    {blocks:[B('df','NumpyBlock','float64','(1, 3)','v',sh(3)),B('s','NumpyBlock (1D)','float64','(3,)','v',sh(3)),B('a','NumpyBlock','float64','(1, 2)','v',sh(3)),B('c','NumpyBlock','float64','(1, 2)','v',x3?ONE:'독립 배열')],
+     share:{'c ↔ df':'공유 없음 (take가 새 배열을 만듦)'}}),
+  S('indexing','index','request','take','행 Index도 같은 위치로 take 해서 새 Index를 만든다.',{idx:{'c.index':`Index(['x', 'z'], dtype='${x3?'str':'object'}')`}}),
+  S('indexing','user','response','c','<code>c</code> 반환: 행 x, z. 처음부터 독립된 복사본이다.')
+ ];},
+ result:(v,f)=> f ? "실패: KeyError: 'q' — 없는 라벨은 Index에서 걸린다. 최종 상태: df 변화 없음."
+   : v==='3x' ? '결과: s와 a는 df의 view(복사 0회, 참조 3개가 같은 배열을 공유), c는 새 배열. 셋 다 고쳐도 df는 바뀌지 않는다.'
+              : '결과(2.x): s와 a는 df의 view, c는 새 배열. s나 a를 고치면 df가 바뀌고, c를 고치면 바뀌지 않아 결과를 예측하기 어려웠다.'
+},
+/* 3 ---------------------------------------------------------------- */
+align:{
+ principles:['label','flex'],
+ why:'덧셈보다 정렬이 먼저다. 길이도 라벨도 다른 두 Series를 Index끼리 outer join 해서 맞추고(라벨과 자동 정렬), 짝이 없는 자리는 NaN으로 채운 채 계산을 계속한다(유연함). 그 대가로 int64가 float64가 된다.',
+ vnote:{'3x':'이 흐름은 2.x와 3.x가 같다. 다른 점은 문자열 Index의 dtype 표기(str)뿐이다.', '2x':'이 흐름은 2.x와 3.x가 같다. 다른 점은 문자열 Index의 dtype 표기(object)뿐이다.'},
+ code:()=>`s1 = pd.Series([1, 2], index=["a", "b"])
+s2 = pd.Series([1], index=["b"])
+r = s1 + s2`,
+ init:(v)=>({blocks:[B('s1','NumpyBlock (1D)','int64','(2,)','—',ONE),B('s2','NumpyBlock (1D)','int64','(1,)','—',ONE)],
+   idx:{'s1.index':"Index(['a', 'b'])",'s2.index':"Index(['b'])"},share:{}}),
+ steps:()=>[
+  S('user','frame','request','s1 + s2','<code>s1 + s2</code> → <code>Series._arith_method</code>. 값을 더하기 전에 정렬 단계를 먼저 부른다.'),
+  S('frame','align','request','align?','<code>_align_for_op</code>: <code>s1.index.equals(s2.index)</code>가 False이므로 <code>s1.align(s2)</code>를 실행한다.',{share:{'index.equals':'False → 정렬 필요'}}),
+  S('align','index','request','join','<code>s1.index.join(s2.index, how="outer")</code>: 합집합 인덱스와 각자의 위치 배열을 구한다.'),
+  S('index','cython','request','라벨 대조','라벨을 서로 대조하는 반복은 <code>pandas/_libs</code>의 컴파일된 코드가 맡는다(인덱스 상태에 따라 경로가 달라진다 — 단순화).'),
+  S('index','align','response','indexer','결과: 인덱스 <code>[\'a\', \'b\']</code>, s1 쪽은 <code>None</code>(그대로), s2 쪽은 <code>[-1, 0]</code>. -1은 "그 라벨이 없다"는 뜻이다.',
+    {idx:{'outer join 결과':"Index(['a', 'b'])",'s1 위치 배열':'None  (이미 같은 순서)','s2 위치 배열':'[-1, 0]  (-1 = 라벨 없음)'}}),
+  S('align','mgr','request','reindex','s2를 위치 배열 <code>[-1, 0]</code>으로 재배치한다. -1 자리는 채울 값 NaN으로 메운다.'),
+  S('mgr','numpy','event','int→float','int64 배열에는 NaN을 넣을 수 없다. float64 배열 <code>[NaN, 1.0]</code>을 새로 만든다. 여기서 dtype이 바뀐다.',
+    {blocks:[B('s1','NumpyBlock (1D)','int64','(2,)','—',ONE),B('s2','NumpyBlock (1D)','int64','(1,)','—',ONE),B('정렬된 s2','NumpyBlock (1D)','float64','(2,)','—',ONE)],
+     share:{'정렬된 s2':'[NaN, 1.0] — int64 → float64 승격'}}),
+  S('align','frame','response','left, right','정렬이 끝난 두 Series가 돌아온다. 이제 같은 인덱스, 같은 길이다.',{share:{'정렬된 s1':'[1, 2]  int64'}}),
+  S('frame','numpy','request','add','<code>ops.arithmetic_op</code>: ndarray 덧셈 <code>[1, 2] + [NaN, 1.0]</code>. 위치끼리 더하는 평범한 NumPy 연산이다.',{share:{'덧셈':'[1, 2] + [NaN, 1.0] = [NaN, 3.0]'}}),
+  S('frame','user','response','r','결과 배열에 공통 인덱스를 붙여 <code>r</code>을 돌려준다.',
+    {blocks:[B('s1','NumpyBlock (1D)','int64','(2,)','—',ONE),B('s2','NumpyBlock (1D)','int64','(1,)','—',ONE),B('r','NumpyBlock (1D)','float64','(2,)','—',ONE)],
+     idx:{'r.index':"Index(['a', 'b'])"}})
+ ],
+ result:()=>"결과: r = a NaN, b 3.0 (dtype float64). 'a'는 s2에 없어서 NaN이 됐고, 그 때문에 int64가 float64로 바뀌었다."
+},
+/* 4 ---------------------------------------------------------------- */
+groupby:{
+ principles:['sac','flex'],
+ why:'split은 factorize로 만든 그룹 코드, apply는 그룹별 계산, combine은 result_index를 붙이는 일이다(split-apply-combine). 내장 집계는 컴파일된 루프 한 번이고, apply는 어떤 함수든 받는 대신 그룹마다 Python으로 되돌아온다(유연함).',
+ vnote:{'3x':'이 흐름은 2.x와 3.x가 같다. 3.x에서는 키 열 k가 str dtype이다.', '2x':'이 흐름은 2.x와 3.x가 같다. 2.x에서는 키 열 k가 object dtype이다.'},
+ code:()=>`df = pd.DataFrame({"k": ["a", "b", "a", "b"], "v": [1.0, -2.0, 3.0, 4.0]})
+m  = df.groupby("k")["v"].mean()                     # 내장 집계
+m2 = df.groupby("k")["v"].apply(lambda x: x.mean())  # 임의 함수`,
+ init:(v)=>({blocks:[v==='3x'?B('df','ExtensionBlock','str','(4,)','k',ONE):B('df','NumpyBlock','object','(1, 4)','k',ONE),B('df','NumpyBlock','float64','(1, 4)','v',ONE)],
+   idx:{'df.index':'RangeIndex(start=0, stop=4, step=1)'},share:{}}),
+ steps:()=>[
+  S('user','groupby','request','groupby','<code>df.groupby("k")["v"]</code>: GroupBy 객체만 만든다. 문서 표현대로 필요해질 때까지 분할은 일어나지 않는다.',{share:{'GroupBy 객체':'만들어짐 — 분할은 아직 안 함'}}),
+  S('user','groupby','request','.mean()','<code>.mean()</code> → <code>_cython_agg_general("mean")</code>. 이제 그룹 코드가 필요하다.'),
+  S('groupby','cython','request','factorize','split: 키 열을 <code>factorize</code> 한다. 해시 테이블이 라벨마다 정수 코드를 매긴다.'),
+  S('cython','groupby','response','codes','코드 <code>[0, 1, 0, 1]</code>과 고유값 <code>[\'a\', \'b\']</code>. 데이터를 실제로 쪼개지 않고 행마다 그룹 번호만 붙였다.',{idx:{'그룹 코드 (ids)':'[0, 1, 0, 1]','고유 키':"['a', 'b']  (ngroups = 2)"}}),
+  S('groupby','index','request','result_index','고유 키로 결과에 붙일 인덱스를 만든다.',{idx:{'result_index':"Index(['a', 'b'], name='k')"}}),
+  S('groupby','cython','request','group_mean','apply: <code>libgroupby.group_mean</code>에 값 배열과 코드 배열을 넘긴다. 4행을 한 번 훑으며 그룹별 합과 개수를 누적한다.',{share:{'집계 경로':'컴파일된 루프 1회 (Python 함수 호출 0회)'}}),
+  S('cython','numpy','response','[2.0, 1.0]','그룹별 평균이 ndarray로 나온다.',{share:{'집계 결과':'[2.0, 1.0]'}}),
+  S('groupby','frame','request','wrap','combine: 결과 배열에 <code>result_index</code>를 붙여 Series로 감싼다.'),
+  S('frame','user','response','m','<code>m</code> 반환: a 2.0, b 1.0.'),
+  S('user','groupby','request','.apply(f)','<code>.apply(f)</code> → <code>_python_apply_general</code>. 그룹 코드는 앞에서 만든 것을 다시 쓴다.'),
+  S('groupby','mgr','request','split','스플리터가 그룹마다 Series 조각을 만든다. 이번에는 데이터를 실제로 나눈다.',{share:{'apply 조각':'a → [1.0, 3.0] (행 0, 2) · b → [-2.0, 4.0] (행 1, 3)'}}),
+  S('groupby','user','event','f(a)','그룹 a 조각으로 사용자 함수 <code>f</code>를 호출한다. 인터프리터로 되돌아오는 첫 번째 왕복이다.',{share:{'Python 함수 호출':'1회'}}),
+  S('groupby','user','event','f(b)','그룹 b 조각으로 <code>f</code>를 다시 호출한다. 그룹이 100만 개면 100만 번 호출된다.',{share:{'Python 함수 호출':'2회 (그룹 수만큼)'}}),
+  S('groupby','frame','request','wrap','combine: 함수가 돌려준 값들을 모아 <code>result_index</code>와 함께 Series로 만든다.'),
+  S('frame','user','response','m2','<code>m2</code> 반환. 값은 <code>m</code>과 같고 경로만 달랐다.')
+ ],
+ result:()=>'결과: m과 m2 모두 a 2.0, b 1.0. mean()은 컴파일된 루프 1회, apply()는 그룹 수(2)만큼 Python 함수를 호출했다.'
+},
+/* 5 ---------------------------------------------------------------- */
+cow:{
+ principles:['immut'],
+ why:'3.x에서는 한 문장이 객체 하나만 바꾼다. 부분 선택은 블록을 공유하다가 쓰는 순간 고칠 열만 복사하고, 임시 객체에 쓰는 체인 대입은 경고하며, 밖으로 내준 배열은 읽기 전용이다. 2.x 동작으로 바꿔 보면 같은 코드가 어디서 원본을 건드렸는지 보인다.',
+ vnote:{'3x':'3.x: Copy-on-Write는 끌 수 없는 유일한 동작이다(mode.copy_on_write 옵션은 효과가 없고 4.0에서 제거 예정).', '2x':'2.x 기본 동작(2.3.3에서 확인): 복사 시점과 부작용이 연산마다 달랐다.'},
+ code:(v)=> v==='3x' ? `df = pd.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6], "c": [7, 8, 9]})
+df2 = df[["a", "b"]]; df2.iloc[0, 0] = 100   # ① 쓰는 순간에만 복사
+df["a"][df["b"] > 4] = 1                     # ② ChainedAssignmentError 경고
+df.to_numpy()[0, 0] = 100                    # ③ ValueError (read-only)`
+ : `df = pd.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6], "c": [7, 8, 9]})
+df2 = df[["a", "b"]]; df2.iloc[0, 0] = 100   # ① 즉시 복사 + SettingWithCopyWarning
+df["a"][df["b"] > 4] = 1                     # ② df가 바뀐다
+df.to_numpy()[0, 0] = 100                    # ③ df가 조용히 바뀐다`,
+ init:()=>({blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c',ONE)],
+   idx:{'df.columns':"Index(['a', 'b', 'c'])",'df 값':'a=[1,2,3] b=[4,5,6] c=[7,8,9]'},share:{}}),
+ steps:(v)=> v==='3x' ? [
+  S('user','indexing','request','[cols]','① <code>df[["a", "b"]]</code> → <code>__getitem__</code>. 키가 라벨 목록이다.'),
+  S('indexing','index','request','indexer','<code>columns._get_indexer_strict</code> → 위치 <code>[0, 1]</code>.',{idx:{'열 라벨 → 위치':"['a', 'b'] → [0, 1]"}}),
+  S('indexing','mgr','request','take','<code>take(axis=1)</code>: 위치 <code>[0, 1]</code>은 슬라이스 <code>0:2</code>로 바꿀 수 있으므로 블록을 복사하지 않고 자른다.'),
+  S('mgr','block','request','view','같은 ndarray의 앞 두 줄을 보는 새 블록이 생긴다. 복사한 바이트는 0이다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c',ONE),B('df2','NumpyBlock','int64','(2, 3)','a, b','—')],share:{'df2 ↔ df':'같은 ndarray (복사 0바이트)'}}),
+  S('block','refs','request','+ref','새 블록이 원본의 <code>BlockValuesRefs</code>에 약한 참조로 등록된다. 이제 2개다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c','공유 (약한 참조 2)'),B('df2','NumpyBlock','int64','(2, 3)','a, b','공유 (약한 참조 2)')]}),
+  S('indexing','user','response','df2','<code>df2</code> 반환. 여기까지는 지연 복사 상태다.'),
+  S('user','indexing','request','iloc=','<code>df2.iloc[0, 0] = 100</code> → 매니저의 <code>column_setitem</code>.'),
+  S('mgr','refs','request','has_ref?','쓰기 전에 묻는다: <code>has_reference()</code>? 죽은 참조를 정리한 뒤에도 2개이므로 True.',{share:{'쓰기 전 검사':'has_reference() = True → 복사 필요'}}),
+  S('mgr','numpy','event','지금 복사','이제서야 복사한다. 고칠 열 a만 새 배열로 복사하고 df2의 블록을 둘로 쪼갠다. 열 b는 여전히 df와 같은 메모리다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c','공유 (약한 참조 2)'),B('df2','NumpyBlock','int64','(1, 3)','a',ONE),B('df2','NumpyBlock','int64','(1, 3)','b','공유 (약한 참조 2)')],
+     share:{'df2.a ↔ df':'분리됨 (방금 복사)','df2.b ↔ df':'여전히 공유'}}),
+  S('mgr','numpy','request','write','새 배열에 100을 쓴다. <code>df</code>의 배열은 건드리지 않았다.',{idx:{'df2 값':'a=[100,2,3] b=[4,5,6]','df 값':'a=[1,2,3] b=[4,5,6] c=[7,8,9]  (그대로)'}}),
+  S('user','indexing','request','["a"]','② <code>df["a"][mask] = 1</code>: 먼저 <code>df["a"]</code>가 임시 Series를 만든다. df의 블록을 공유하는 view다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c','공유'),B('df2','NumpyBlock','int64','(1, 3)','a',ONE),B('df2','NumpyBlock','int64','(1, 3)','b','공유'),B('임시 Series','NumpyBlock (1D)','int64','(3,)','a','공유')]}),
+  S('indexing','frame','request','setitem','임시 Series의 <code>__setitem__</code>이 <code>sys.getrefcount(self)</code>를 본다. 변수에 묶이지 않은 객체라 참조 수가 기준값 이하다.',{share:{'sys.getrefcount(임시 Series)':'≤ REF_COUNT (3, Python 3.14는 2) → 이름 없는 임시 객체'}}),
+  S('frame','user','error','경고','<code>warnings.warn(ChainedAssignmentError)</code>. 이름은 Error지만 Warning의 하위 클래스이고, "이 대입은 원본을 절대 바꾸지 못한다"고 알린다.',{share:{'경고':'ChainedAssignmentError (Warning 범주)'}}),
+  S('frame','numpy','event','버려짐','쓰기는 임시 Series 쪽 복사본에 일어나고, 그 객체는 문장이 끝나면 사라진다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c','공유 (약한 참조 2)'),B('df2','NumpyBlock','int64','(1, 3)','a',ONE),B('df2','NumpyBlock','int64','(1, 3)','b','공유 (약한 참조 2)')],
+     idx:{'df 값':'a=[1,2,3] b=[4,5,6] c=[7,8,9]  (② 뒤에도 그대로)'}}),
+  S('user','frame','request','to_numpy','③ <code>df.to_numpy()</code>.'),
+  S('frame','mgr','request','as_array','<code>mgr.as_array()</code>: 블록이 1개뿐이므로 복사 없이 그 배열을 내줄 수 있다.',{share:{'to_numpy()':'블록 1개 → 복사 없이 view'}}),
+  S('mgr','numpy','request','read-only','내주기 전에 <code>arr = arr.view(); arr.flags.writeable = False</code>. 추적할 수 없는 바깥 코드가 원본을 고치지 못하게 잠근다.',{share:{'arr.flags.writeable':'False'}}),
+  S('numpy','user','error','ValueError','<code>arr[0, 0] = 100</code> → <code>ValueError: assignment destination is read-only</code>.',{share:{'arr[0, 0] = 100':'ValueError: assignment destination is read-only'}})
+ ] : [
+  S('user','indexing','request','[cols]','① <code>df[["a", "b"]]</code> → <code>__getitem__</code>.'),
+  S('indexing','index','request','indexer','열 라벨 → 위치 <code>[0, 1]</code>.',{idx:{'열 라벨 → 위치':"['a', 'b'] → [0, 1]"}}),
+  S('indexing','mgr','request','take','<code>take(axis=1)</code>.'),
+  S('mgr','numpy','request','즉시 복사','2.x: 쓸지 말지와 상관없이 지금 새 배열로 복사한다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c','—'),B('df2','NumpyBlock','int64','(2, 3)','a, b','독립 배열')],share:{'df2 ↔ df':'공유 없음 (이미 복사함)'}}),
+  S('indexing','user','response','df2','<code>df2</code> 반환.'),
+  S('user','indexing','request','iloc=','<code>df2.iloc[0, 0] = 100</code>.'),
+  S('indexing','user','error','경고','<code>SettingWithCopyWarning</code>: "복사본에 쓰는 것 같다"는 경고. 의도한 쓰기인데도 뜬다.',{share:{'경고':'SettingWithCopyWarning (의도한 쓰기에도 발생)'}}),
+  S('indexing','numpy','request','write','df2의 배열에 100을 쓴다. df는 그대로다.',{idx:{'df2 값':'a=[100,2,3] b=[4,5,6]','df 값':'a=[1,2,3] b=[4,5,6] c=[7,8,9]'}}),
+  S('user','indexing','request','["a"]','② <code>df["a"][mask] = 1</code>: <code>df["a"]</code>는 df 블록의 view인 임시 Series다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c','—'),B('df2','NumpyBlock','int64','(2, 3)','a, b','독립 배열'),B('임시 Series','NumpyBlock (1D)','int64','(3,)','a','df의 view')]}),
+  S('indexing','numpy','error','df 변경','view를 통해 df의 배열에 직접 쓴다. <code>df.a</code>가 <code>[1, 1, 1]</code>이 된다. 체인 대입이 "우연히" 동작하는 경우다.',
+    {blocks:[B('df','NumpyBlock','int64','(3, 3)','a, b, c','—'),B('df2','NumpyBlock','int64','(2, 3)','a, b','독립 배열')],idx:{'df 값':'a=[1,1,1] b=[4,5,6] c=[7,8,9]  (원본이 바뀜)'}}),
+  S('indexing','user','event','FutureWarning','2.3은 <code>FutureWarning</code>으로 "pandas 3.0에서 동작이 바뀐다"고만 알린다.',{share:{'경고 ②':'FutureWarning: ChainedAssignmentError: behaviour will change in pandas 3.0!'}}),
+  S('user','frame','request','to_numpy','③ <code>df.to_numpy()</code>.'),
+  S('frame','mgr','request','as_array','블록이 1개이므로 복사 없이 그 배열을 내준다.',{share:{'to_numpy()':'블록 1개 → 복사 없이 view'}}),
+  S('mgr','numpy','request','writable','2.x: 쓰기 가능한 view를 그대로 내준다.',{share:{'arr.flags.writeable':'True'}}),
+  S('numpy','user','error','df 변경','<code>arr[0, 0] = 100</code>: 예외도 경고도 없이 <code>df.iloc[0, 0]</code>이 100이 된다.',{idx:{'df 값':'a=[100,1,1] b=[4,5,6] c=[7,8,9]  (조용히 바뀜)'},share:{'arr[0, 0] = 100':'성공 — df까지 변경'}})
+ ],
+ result:(v)=> v==='3x' ? '결과(3.x): df는 처음 그대로 a=[1,2,3]. ① 쓰는 순간 열 a만 복사, ② ChainedAssignmentError 경고 뒤 원본 불변, ③ ValueError(read-only).'
+                       : '결과(2.x): df가 a=[100,1,1]로 바뀌었다. ①은 불필요한 즉시 복사와 오탐 경고, ②와 ③은 원본을 건드렸다.'
+},
+/* 6 ---------------------------------------------------------------- */
+backend:{
+ principles:['flex'],
+ why:'같은 DataFrame 껍데기 아래에 NumPy 블록과 Arrow 확장 배열을 함께 둘 수 있고, 열 참조도 람다와 pd.col 둘 다 받는다(유연함). 다만 pd.col은 함수를 감싼 것이어서 넘겨받는 즉시 계산한다. 쿼리 계획을 최적화하는 Polars와 갈리는 지점이다.',
+ vnote:{'3x':'3.x: pd.col은 3.0에서 추가됐다. assign 결과는 원본 열과 메모리를 공유한다(지연 복사).', '2x':'2.x: pd.col이 없어서 람다를 넘긴다. assign은 원본 열을 바로 복사했다.'},
+ code:(v)=> v==='3x' ? `df = pd.DataFrame({"a": [1, 1, 2], "b": [4, 5, 6]})
+out = df.assign(c=pd.col("a") + pd.col("b"))      # 3.0의 표현식
+dfa = df.convert_dtypes(dtype_backend="pyarrow")  # Arrow 저장
+big = df.merge(df, on="a")`
+ : `df = pd.DataFrame({"a": [1, 1, 2], "b": [4, 5, 6]})
+out = df.assign(c=lambda d: d["a"] + d["b"])      # pd.col 없음
+dfa = df.convert_dtypes(dtype_backend="pyarrow")  # Arrow 저장
+big = df.merge(df, on="a")`,
+ init:()=>({blocks:[B('df','NumpyBlock','int64','(2, 3)','a, b',ONE)],idx:{'df.columns':"Index(['a', 'b'])"},share:{}}),
+ steps:(v)=>{
+  const x3 = v==='3x';
+  const head = x3 ? [
+   S('user','expr','request','col+col','<code>pd.col("a") + pd.col("b")</code>: Expression 객체가 만들어진다. 안에는 DataFrame을 받는 함수 하나와 표시용 문자열만 있다.',{share:{'expr':"col('a') + col('b') — 함수만 보관, 아직 계산 안 함"}}),
+   S('user','frame','request','assign','<code>df.assign(c=expr)</code>.'),
+   S('frame','expr','event','eval','<code>apply_if_callable</code>이 Expression을 알아보고 <code>expr._eval_expression(df)</code>를 호출한다. 계획을 세우거나 고쳐 쓰는 단계는 없다.',{share:{'expr 평가':'_eval_expression(df) — 받는 즉시 호출'}}),
+   S('expr','indexing','request','["a"],["b"]','감싸 둔 함수가 <code>df["a"]</code>, <code>df["b"]</code>를 꺼낸다. 평소의 인덱싱 경로 그대로다.')
+  ] : [
+   S('user','frame','request','assign','<code>df.assign(c=lambda d: ...)</code>. 2.x에는 <code>pd.col</code>이 없다.',{share:{'열 참조 방법':'람다 (pd.col은 3.0에서 추가)'}}),
+   S('frame','user','event','lambda(df)','<code>assign</code>이 사용자 람다를 호출한다.'),
+   S('user','indexing','request','["a"],["b"]','람다가 <code>d["a"]</code>, <code>d["b"]</code>를 꺼낸다.')
+  ];
+  return head.concat([
+   S('indexing','numpy','request','a + b','Series 덧셈이 바로 실행된다: <code>[1, 1, 2] + [4, 5, 6]</code>.',{share:{'계산 결과':'[5, 6, 8] (즉시 실행)'}}),
+   S('frame','mgr','request','insert c', x3 ? '새 열 c를 블록으로 끼워 넣는다. a, b 블록은 df와 공유하고(지연 복사), c는 같은 int64인데도 별도 블록이다. 블록 통합은 <code>copy()</code> 같은 연산이 <code>_consolidate_inplace</code>를 부를 때 일어난다.'
+                                       : '새 열 c를 블록으로 끼워 넣는다. 2.x의 assign은 a, b를 먼저 복사했다. c는 같은 int64인데도 별도 블록이고, 통합은 <code>copy()</code> 같은 연산에서 일어난다.',
+     {blocks:[B('df','NumpyBlock','int64','(2, 3)','a, b',x3?'공유 (약한 참조 2)':'—'),B('out','NumpyBlock','int64','(2, 3)','a, b',x3?'공유 (약한 참조 2)':'독립 배열'),B('out','NumpyBlock','int64','(1, 3)','c',x3?ONE:'독립 배열')],
+      share:{'out ↔ df': x3?'a, b는 같은 메모리 (지연 복사)':'공유 없음 (assign이 복사함)','블록 통합':'아직 안 함 — out에 int64 블록이 2개'}}),
+   S('frame','user','response','out','<code>out</code> 반환.'),
+   S('user','frame','request','convert','<code>df.convert_dtypes(dtype_backend="pyarrow")</code>: 같은 값을 Arrow 저장으로 바꾼다.'),
+   S('frame','arrow','request','to Arrow','열마다 <code>ArrowExtensionArray</code>(안에 <code>pyarrow.ChunkedArray</code>)를 만든다. dtype은 <code>int64[pyarrow]</code>.',{share:{'dfa의 저장소':'pyarrow.ChunkedArray (열마다 하나)'}}),
+   S('mgr','block','request','1D 블록','확장 배열은 2차원으로 쌓을 수 없으므로 열마다 ExtensionBlock 하나가 된다. NumPy 때는 (2, 3) 블록 하나였다.',
+     {blocks:[B('df','NumpyBlock','int64','(2, 3)','a, b','(생략)'),B('out','NumpyBlock','int64','(2, 3)','a, b','(생략)'),B('out','NumpyBlock','int64','(1, 3)','c','(생략)'),
+              B('dfa','ExtensionBlock','int64[pyarrow]','(3,)','a','(생략)'),B('dfa','ExtensionBlock','int64[pyarrow]','(3,)','b','(생략)')]}),
+   S('frame','user','response','dfa','<code>dfa</code> 반환. 껍데기와 API는 그대로이고 저장소만 바뀌었다. 이 dtype에서는 결측이 <code>&lt;NA&gt;</code>로 표시되고 정수 dtype이 유지된다.'),
+   S('user','cython','request','merge','<code>df.merge(df, on="a")</code>: 양쪽 키를 factorize 해서 정수 코드로 바꾸고, <code>libjoin.inner_join</code>이 행 위치 쌍을 만든 뒤 양쪽을 take 한다(한 단계로 줄임 — 단순화).',{share:{'merge 결과':'big.shape = (5, 3), 열 a, b_x, b_y'}}),
+   S('cython','user','response','big','<code>big</code> 반환.')
+  ]);
+ },
+ result:(v)=> v==='3x' ? "결과: out(c = [5, 6, 8], 블록 2개), dfa(int64[pyarrow] 블록 2개), big(5행 3열). pd.col 표현식은 넘겨받은 즉시 계산됐다."
+                       : '결과(2.x): out, dfa, big은 같지만 pd.col이 없어 람다를 썼고, assign이 원본 열을 바로 복사했다.'
+}
+};
+
+/* ---------- 상태 ---------- */
+let scenarioId = 'create', version = '3x', speed = 'normal';
+let steps = [], idx = 0, timer = null, playing = false, selected = null;
+let cur = {blocks:[],idx:{},share:{}}, prevCells = {};
+let raf = 0;
+
+const nodeEl = {}; $$('.node[data-node]').forEach(n => nodeEl[n.dataset.node] = n);
+const diagram = $('#diagram'), wires = $('#wires'), token = $('#token');
+const btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset'), chkFail = $('#chk-fail');
+const logEl = $('#log'), detail = $('#detail'), stateEl = $('#state');
+
+function scn(){ return SCENARIOS[scenarioId]; }
+function failOn(){ return !!scn().failLabel && chkFail.checked; }
+
+/* ---------- 다이어그램 그리기 ---------- */
+function rc(id){
+  const n = nodeEl[id].getBoundingClientRect(), d = diagram.getBoundingClientRect();
+  return {l:n.left-d.left, t:n.top-d.top, r:n.right-d.left, b:n.bottom-d.top, cx:(n.left+n.right)/2-d.left, cy:(n.top+n.bottom)/2-d.top};
+}
+let geo = null;
+function measure(){
+  const rowT=[],rowB=[],colL=[],colR=[];
+  for(const id in POS){ const [r,c]=POS[id], q=rc(id);
+    rowT[r]=Math.min(rowT[r]??1e9,q.t); rowB[r]=Math.max(rowB[r]??-1e9,q.b);
+    colL[c]=Math.min(colL[c]??1e9,q.l); colR[c]=Math.max(colR[c]??-1e9,q.r); }
+  geo={rowT,rowB,colL,colR};
+}
+const gapBelow = r => geo.rowB[r]+13;
+const gapAbove = r => gapBelow(r-1);
+const gutter = c => (geo.colR[c]+geo.colL[c+1])/2;
+function route(a,b){
+  const [ra,ca]=POS[a],[rb,cb]=POS[b],A=rc(a),Q=rc(b);
+  if(ra===rb){
+    if(Math.abs(ca-cb)===1) return ca<cb ? [[A.r,A.cy],[Q.l,Q.cy]] : [[A.l,A.cy],[Q.r,Q.cy]];
+    const top = ra!==0, g = top?gapAbove(ra):gapBelow(0);
+    return [[A.cx,top?A.t:A.b],[A.cx,g],[Q.cx,g],[Q.cx,top?Q.t:Q.b]];
+  }
+  const down = rb>ra;
+  if(ca===cb && Math.abs(ra-rb)===1) return down ? [[A.cx,A.b],[Q.cx,Q.t]] : [[A.cx,A.t],[Q.cx,Q.b]];
+  const pA=[A.cx,down?A.b:A.t], pB=[Q.cx,down?Q.t:Q.b];
+  const g1 = down?gapBelow(ra):gapAbove(ra), g2 = down?gapAbove(rb):gapBelow(rb);
+  if(Math.abs(ra-rb)===1) return [pA,[A.cx,g1],[Q.cx,g1],pB];
+  const gx = cb>ca ? gutter(cb-1) : cb<ca ? gutter(cb) : (ca<2?gutter(ca):gutter(ca-1));
+  return [pA,[A.cx,g1],[gx,g1],[gx,g2],[Q.cx,g2],pB];
+}
+const pstr = pts => pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
+function svg(tag, attrs){ const e=document.createElementNS('http://www.w3.org/2000/svg',tag); for(const k in attrs) e.setAttribute(k,attrs[k]); return e; }
+const COLOR = {request:'var(--request)',response:'var(--response)',event:'var(--event)',error:'var(--error)'};
+
+function drawStatic(){
+  measure();
+  const w = diagram.clientWidth, h = diagram.clientHeight;
+  wires.setAttribute('width',w); wires.setAttribute('height',h);
+  wires.innerHTML='';
+  diagram.querySelectorAll('.group,.group-label').forEach(e=>e.remove());
+  GROUPS.forEach(g=>{
+    const top = geo.rowT[g.rows[0]]-31, bot = geo.rowB[g.rows[g.rows.length-1]]+7;
+    const d=document.createElement('div'); d.className='group'+(g.edge?' edge':'');
+    d.style.cssText=`left:6px;right:6px;top:${top}px;height:${bot-top}px`;
+    const l=document.createElement('div'); l.className='group-label'; l.textContent=g.label;
+    l.style.cssText=`left:11px;top:${top+5}px`;
+    diagram.insertBefore(d,wires); diagram.insertBefore(l,wires);
+  });
+  const seen=new Set();
+  steps.forEach(s=>{ const k=[s.from,s.to].sort().join('|'); if(seen.has(k)||s.from===s.to) return; seen.add(k);
+    wires.appendChild(svg('path',{class:'edge',d:pstr(route(s.from,s.to))})); });
+  const g=svg('g',{id:'act'}); wires.appendChild(g);
+}
+function drawActive(s){
+  const g=wires.querySelector('#act'); if(!g) return null; g.innerHTML='';
+  if(!s) return null;
+  const pts=route(s.from,s.to), col=COLOR[s.kind];
+  g.appendChild(svg('path',{class:'act',d:pstr(pts),stroke:col}));
+  const p2=pts[pts.length-1], p1=pts[pts.length-2], ang=Math.atan2(p2[1]-p1[1],p2[0]-p1[0]);
+  const ax=p2[0],ay=p2[1],L=9,W=5;
+  const q=(dx,dy)=>[(ax+dx*Math.cos(ang)-dy*Math.sin(ang)).toFixed(1),(ay+dx*Math.sin(ang)+dy*Math.cos(ang)).toFixed(1)].join(',');
+  g.appendChild(svg('polygon',{points:[q(0,0),q(-L,-W),q(-L,W)].join(' '),fill:col}));
+  return pts;
+}
+function moveToken(pts,s,dur){
+  cancelAnimationFrame(raf);
+  if(reduceMotion||!pts){ token.style.display='none'; return; }
+  token.className=s.kind; token.textContent=s.tok||''; token.style.display='block';
+  const segs=[]; let total=0;
+  for(let i=1;i<pts.length;i++){ const d=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]); segs.push(d); total+=d; }
+  const at=t=>{ let d=t*total; for(let i=0;i<segs.length;i++){ if(d<=segs[i]||i===segs.length-1){ const f=segs[i]?Math.min(1,d/segs[i]):1;
+      return [pts[i][0]+(pts[i+1][0]-pts[i][0])*f, pts[i][1]+(pts[i+1][1]-pts[i][1])*f]; } d-=segs[i]; } return pts[pts.length-1]; };
+  const t0=performance.now();
+  const put=p=>{ token.style.left=p[0]+'px'; token.style.top=p[1]+'px'; };
+  put(at(0));
+  const tick=now=>{ const t=Math.min(1,(now-t0)/dur); put(at(t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2)); if(t<1) raf=requestAnimationFrame(tick); };
+  raf=requestAnimationFrame(tick);
+}
+
+/* ---------- 내부 상태 패널 ---------- */
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function renderState(highlight){
+  const cells={}; let h='';
+  h+='<p class="st-sub">블록 구성 (BlockManager 안)</p>';
+  if(!cur.blocks.length) h+='<div class="st-empty">아직 블록이 없다. 실행하면 채워진다.</div>';
+  else{
+    h+='<table><thead><tr><th>객체</th><th>블록 종류</th><th>dtype</th><th>shape</th><th>열</th><th>참조 공유</th></tr></thead><tbody>';
+    const cnt={};
+    cur.blocks.forEach(b=>{ const base=b[0]+'/'+b[4]; cnt[base]=(cnt[base]||0)+1; const rk='b:'+base+'#'+cnt[base];
+      h+='<tr>'+b.map((c,i)=>{ const k=rk+':'+i; cells[k]=c; const chg=highlight&&prevCells[k]!==c; return `<td class="${i===0?'own ':''}${chg?'chg':''}">${esc(c)}</td>`; }).join('')+'</tr>'; });
+    h+='</tbody></table>';
+  }
+  const kv=(title,obj,pre,empty)=>{ let s=`<div><p class="st-sub">${title}</p>`; const keys=Object.keys(obj);
+    if(!keys.length) s+=`<div class="st-empty">${empty}</div>`;
+    else{ s+='<dl class="kv">'; keys.forEach(k=>{ const ck=pre+k; cells[ck]=obj[k]; const chg=highlight&&prevCells[ck]!==obj[k];
+      s+=`<div class="${chg?'chg':''}"><dt>${esc(k)}</dt><dd>${esc(obj[k])}</dd></div>`; }); s+='</dl>'; }
+    return s+'</div>'; };
+  h+='<div class="st-two">'+kv('인덱스 · 라벨 → 위치',cur.idx,'i:','—')+kv('참조 공유 · 복사 · 결과',cur.share,'s:','아직 공유나 복사가 없다.')+'</div>';
+  stateEl.innerHTML=h; prevCells=cells;
+}
+function applyState(st){
+  if(!st) return;
+  if(st.blocks) cur.blocks=st.blocks;
+  if(st.idx) cur.idx=Object.assign({},cur.idx,st.idx);
+  if(st.share) cur.share=Object.assign({},cur.share,st.share);
+}
+
+/* ---------- 재생 ---------- */
+function clearActive(){ $$('.node.active').forEach(n=>{n.classList.remove('active'); n.removeAttribute('data-kind');}); }
+function addLog(s,i){
+  const e=logEl.querySelector('.empty'); if(e) e.remove();
+  const d=document.createElement('div'); d.className='log-line '+s.kind;
+  d.innerHTML=`<span class="no">${i+1}</span><span class="hop">${esc(NODES[s.from].name)} → ${esc(NODES[s.to].name)}</span><span class="tx">${s.text}</span>`;
+  logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight;
+}
+function addSummary(){
+  const f=failOn(), txt=scn().result(version,f);
+  const d=document.createElement('div'); d.className='log-line sum'+(f?' bad':''); d.textContent=txt;
+  logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight;
+}
+function doStep(){
+  const s=steps[idx]; if(!s) return;
+  clearActive();
+  const pts=drawActive(s);
+  moveToken(pts,s,Math.min(SPEEDS[speed]*0.7,650));
+  const n=nodeEl[s.to]; n.classList.add('active'); n.dataset.kind=s.kind;
+  addLog(s,idx);
+  applyState(s.state); renderState(true);
+  idx++;
+  if(idx>=steps.length) finish();
+}
+function finish(){
+  clearTimeout(timer); timer=null; playing=false;
+  addSummary();
+  btnOrder.disabled=false;
+}
+function tick(){
+  doStep();
+  if(playing && idx<steps.length) timer=setTimeout(tick,SPEEDS[speed]);
+}
+function reset(){
+  clearTimeout(timer); timer=null; playing=false; cancelAnimationFrame(raf);
+  idx=0; clearActive(); token.style.display='none';
+  logEl.innerHTML='<div class="empty">실행을 누르면 단계가 여기에 쌓인다.</div>';
+  const init=scn().init(version);
+  cur={blocks:init.blocks.slice(),idx:Object.assign({},init.idx),share:Object.assign({},init.share)};
+  prevCells={}; renderState(false);
+  drawActive(null);
+  btnOrder.disabled=false;
+}
+function build(){
+  const sc=scn(), f=failOn();
+  steps=sc.steps(version,f);
+  $('#scenario-code pre code').textContent=sc.code(version,f);
+  $('#scenario-principle').innerHTML=sc.principles.map(p=>`<span class="badge">${PR[p]}</span>`).join('')+`<p>${sc.why}</p><p class="vnote">${sc.vnote[version]}</p>`;
+  const hasFail=!!sc.failLabel;
+  chkFail.disabled=!hasFail; if(!hasFail) chkFail.checked=false;
+  $('#fail-text').textContent=hasFail?sc.failLabel:'실패 변형 없음 (이 시나리오)';
+  $('#fail-label').classList.toggle('off',!hasFail);
+  const used=new Set(); steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  for(const id in nodeEl) nodeEl[id].classList.toggle('dim',!used.has(id));
+  $('#expr-sub').textContent = version==='3x' ? '지연된 열 참조 (3.0)' : '2.x에는 없음 (3.0에서 추가)';
+  $('#refs-sub').textContent = version==='3x' ? '메모리를 나눠 쓰는 블록 목록' : '2.x 기본 동작: 쓰기 전 복사 안 함';
+  reset(); drawStatic();
+}
+
+btnOrder.addEventListener('click',()=>{ reset(); playing=true; btnOrder.disabled=true; tick(); });
+btnStep.addEventListener('click',()=>{
+  if(playing){ clearTimeout(timer); timer=null; playing=false; btnOrder.disabled=false; }
+  if(idx>=steps.length) reset();
+  doStep();
+});
+btnReset.addEventListener('click',reset);
+chkFail.addEventListener('change',build);
+$('#scenario').addEventListener('click',e=>{ const b=e.target.closest('[data-scenario]'); if(!b) return;
+  scenarioId=b.dataset.scenario; $$('#scenario [data-scenario]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  chkFail.checked=false; build(); });
+$('#speed').addEventListener('click',e=>{ const b=e.target.closest('[data-speed]'); if(!b) return;
+  speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); });
+$$('[data-toggle="version"]').forEach(b=>b.addEventListener('click',()=>{
+  version=b.dataset.value; $$('[data-toggle="version"]').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); build(); }));
+
+/* ---------- 상세 패널 ---------- */
+function hl(code){ return esc(code).split('\n').map(l=>{ const i=l.search(/(^|\s)#/); if(i<0) return l; const j=l[i]==='#'?i:i+1; return l.slice(0,j)+'<span class="tk-c">'+l.slice(j)+'</span>'; }).join('\n'); }
+function showDetail(id){
+  selected=id; $$('.node.selected').forEach(n=>n.classList.remove('selected'));
+  if(!id){
+    detail.innerHTML=`<p class="label">상세</p><h2>박스를 클릭해 보세요</h2><p class="kind-tag">각 요소의 역할, 핵심 코드, 아는 것과 모르는 것이 여기에 나온다.</p>
+    <h3>핵심 규칙</h3><ul>
+    <li><b>라벨은 Index가, 데이터는 Block이 안다.</b> 사용자 요청은 언제나 Index에서 정수 위치로 바뀐 뒤에 BlockManager로 내려간다.</li>
+    <li><b>읽을 때는 공유하고, 쓸 때 확인한다.</b> 조각은 가능한 한 view이고, 쓰기 직전에 BlockValuesRefs에 공유자가 있는지 물어 있으면 그때 복사한다(3.x).</li>
+    <li><b>행 단위 반복은 아래층에서만 돈다.</b> Python 계층은 무엇을 할지 정하고, 반복은 NumPy, Arrow, Cython 커널이 맡는다. apply에 넘긴 함수만 예외다.</li></ul>`;
+    return;
+  }
+  const n=NODES[id]; nodeEl[id].classList.add('selected');
+  let extra='';
+  if(version==='2x' && id==='expr') extra='<p><b>2.x 동작 기준:</b> <code>pd.col</code>은 3.0에서 추가됐다. 2.x에서는 같은 자리에 람다를 넘겼다.</p>';
+  if(version==='2x' && id==='refs') extra='<p><b>2.x 동작 기준:</b> 기본 모드에서는 쓰기 전에 이 장부를 보고 복사하는 일이 없어서, view를 고치면 원본이 바뀌었다.</p>';
+  detail.innerHTML=`<p class="label">상세</p><h2>${esc(n.name)}</h2><p class="kind-tag">${esc(n.kind)}</p>
+  <h3>역할 (책임)</h3><p>${n.role}</p>${extra}
+  <h3>핵심 코드</h3><pre><code>${hl(n.code)}</code></pre>
+  <dl class="kn"><dt>아는 것</dt><dd>${n.knows}</dd><dt>모르는 것</dt><dd>${n.unknown}</dd></dl>`;
+}
+$('#grid').addEventListener('click',e=>{ const b=e.target.closest('.node'); if(b) showDetail(b.dataset.node); });
+
+/* ---------- 시작 ---------- */
+let rz=0;
+window.addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(()=>{ drawStatic(); if(idx>0&&idx<=steps.length) drawActive(steps[idx-1]); },80); });
+showDetail(null);
+build();
+window.addEventListener('load',()=>drawStatic());
+})();
+</script>
+</body>
+</html>

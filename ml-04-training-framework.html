@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>학습 코드 구조 — Trainer · Module · Callback (제어의 역전)</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg); color:var(--text); font-family:var(--font); font-size:15px; line-height:1.6; padding:20px; overflow-x:hidden}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.35}
+.lead{margin:0 0 4px; color:var(--muted)}
+.ver{margin:0 0 14px; color:var(--muted); font-size:12px}
+.label{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.04em; margin:0 0 8px}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+code{font-family:var(--mono); font-size:.92em}
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 16px; margin-bottom:14px}
+.badge{display:inline-block; font-size:12px; background:var(--surface-2); border-radius:6px; padding:2px 8px; margin-right:4px; white-space:nowrap}
+.badge.strong{font-weight:700}
+
+#context .row{display:flex; flex-wrap:wrap; gap:6px 12px; align-items:baseline}
+#context p{margin:6px 0 0; font-size:14px}
+
+.controls{display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px}
+.controls .grp{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+.controls .cap{font-size:13px; color:var(--muted); font-weight:600}
+.btn{font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer; background:var(--surface); color:var(--text); border:1px solid var(--border)}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.seg{display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden}
+.seg button{font:inherit; font-size:13.5px; padding:5px 11px; border:0; background:var(--surface); color:var(--text); cursor:pointer; white-space:nowrap}
+.seg button + button{border-left:1px solid var(--border)}
+.seg button[aria-pressed="true"]{background:#f7e7df; color:var(--accent); font-weight:600; box-shadow:inset 0 0 0 1.5px var(--accent)}
+.chk{display:inline-flex; align-items:center; gap:5px; font-size:13.5px; border:1px solid var(--border); border-radius:8px; padding:4px 10px; cursor:pointer; background:var(--surface); white-space:nowrap}
+.chk input{margin:0; accent-color:var(--accent)}
+.chk.on{border-color:var(--accent); background:#f7e7df}
+.chk.fail.on{border-color:var(--error); background:#fbe9e6}
+.hint{font-size:12.5px; color:var(--muted); margin:8px 0 0}
+
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:14px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:1fr} }
+
+#diagram{position:relative; padding:12px}
+#edges{position:absolute; inset:0; width:100%; height:100%; z-index:1; pointer-events:none}
+.dg{display:grid; grid-template-columns:118px minmax(0,1fr) minmax(0,.82fr); gap:30px; align-items:stretch}
+.col{display:flex; flex-direction:column; gap:12px; min-width:0}
+.group{border:1px dashed var(--border); border-radius:var(--radius); padding:8px 8px 10px; background:#faf8f3; display:flex; flex-direction:column; gap:10px; min-width:0}
+.group.fw{background:#eef3f9; border-color:#b9cbe0; flex:1; justify-content:space-between}
+.group.user{background:#fbf2e9; border-color:#d6a98e}
+.group.plug{background:#f3eef9; border-color:#c9b8e0}
+.gname{font-size:11.5px; font-weight:700; color:var(--muted); line-height:1.35}
+.gname small{display:block; font-weight:400}
+.fwrow{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+.node{position:relative; z-index:2; font:inherit; text-align:left; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:8px 10px; cursor:pointer; color:var(--text); min-width:0; width:100%; line-height:1.35}
+.node b{display:block; font-size:13px; overflow-wrap:anywhere}
+.node span{display:block; font-size:11.5px; color:var(--muted); overflow-wrap:anywhere}
+.node:hover{border-color:var(--muted)}
+.node.dim{background:var(--surface-2); border-style:dashed}
+.node.dim b,.node.dim span{color:#a39d90}
+.node.sel{border:2px solid var(--accent); padding:7px 9px}
+.node.act{border-width:2px; padding:7px 9px}
+.node.act.k-request{border-color:var(--request); background:#e8f0f9}
+.node.act.k-response{border-color:var(--response); background:#e7f3ec}
+.node.act.k-event{border-color:var(--event); background:#f0eaf8}
+.node.act.k-error{border-color:var(--error); background:#fbe9e6}
+.token{position:absolute; z-index:3; width:14px; height:14px; border-radius:50%; margin:-7px 0 0 -7px; left:0; top:0; pointer-events:none; border:2px solid #fff}
+.legend{font-size:11.5px; color:var(--muted); display:flex; flex-direction:column; gap:3px; margin-top:auto}
+.legend i{display:inline-block; width:18px; height:0; border-top:3px solid; vertical-align:middle; margin-right:5px}
+
+#detail h2{font-size:16px; margin:0 0 2px}
+#detail .sub{color:var(--muted); font-size:13px; margin:0 0 8px}
+#detail p{margin:0 0 8px; font-size:14px}
+#detail .know{font-size:13px; margin:4px 0 0}
+#detail .know b{display:inline-block; min-width:64px}
+#detail .note{font-size:12.5px; color:var(--muted); border-left:3px solid var(--border); padding-left:8px}
+pre{background:var(--code-bg); color:var(--code-text); font-family:var(--mono); font-size:12px; line-height:1.55; padding:10px 12px; border-radius:8px; overflow:auto; margin:0 0 8px; max-width:100%; tab-size:4}
+pre .c{color:#9aa58f}
+pre .hl{background:#3a3327; display:inline-block; width:100%}
+
+.stategrid{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px}
+@media (max-width:819px){ .stategrid{grid-template-columns:1fr} }
+.kv{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px}
+.kv .sec{grid-column:1/-1; font-size:12px; font-weight:700; color:var(--muted); margin-top:4px}
+.kv .cell{border:1px solid var(--border); border-radius:8px; padding:5px 8px; min-width:0; background:var(--surface)}
+.kv .cell.wide{grid-column:span 3}
+.kv .cell.w2{grid-column:span 2}
+.kv .k{font-size:11.5px; color:var(--muted); display:block}
+.kv .v{font-family:var(--mono); font-size:12.5px; overflow-wrap:anywhere; display:block}
+.kv .cell.chg{border-color:var(--accent); background:#f7e7df}
+.kv .cell.bad .v{color:var(--error); font-weight:700}
+.kv .cell.off .v{color:#a39d90}
+
+#log{max-height:240px; overflow:auto; font-size:13.5px}
+.log-line{display:grid; grid-template-columns:28px minmax(0,190px) minmax(0,1fr); gap:8px; padding:4px 8px; border-left:3px solid var(--border); margin-bottom:3px; background:var(--surface)}
+.log-line .n{color:var(--muted); font-family:var(--mono); font-size:12px}
+.log-line .ft{font-family:var(--mono); font-size:12px; overflow-wrap:anywhere}
+.log-line.k-request{border-left-color:var(--request)}
+.log-line.k-response{border-left-color:var(--response)}
+.log-line.k-event{border-left-color:var(--event)}
+.log-line.k-error{border-left-color:var(--error); background:#fdf3f1}
+.log-line.sum{font-weight:600; background:var(--surface-2); border-left-color:var(--text)}
+.log-line.sum.bad{border-left-color:var(--error); color:var(--error)}
+.empty{color:var(--muted); font-size:13.5px; margin:0}
+
+.two{display:grid; grid-template-columns:1fr 1fr; gap:14px}
+@media (max-width:819px){ .two{grid-template-columns:1fr} }
+.two .card{margin-bottom:0}
+.card h3{font-size:15px; margin:0 0 4px}
+.card p{margin:0 0 6px; font-size:14px}
+.tag{font-size:12px; font-weight:700; color:var(--muted)}
+ul.src{margin:0; padding-left:18px; font-size:13px}
+ul.src a{color:var(--request); overflow-wrap:anywhere}
+.cmp{display:grid; grid-template-columns:1fr 1fr; gap:12px}
+@media (max-width:819px){ .cmp{grid-template-columns:1fr} }
+.cmp h4{font-size:13px; margin:0 0 4px}
+@media (prefers-reduced-motion:reduce){ .token{display:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>학습 코드 구조 — Trainer · Module · Callback</h1>
+  <p class="lead">루프의 뼈대는 프레임워크(Trainer)가 갖고, 사용자는 정해진 훅에 "무엇을 계산하는가"만 끼운다 — 제어의 역전(Inversion of Control).</p>
+  <p class="ver">PyTorch Lightning 2.6 문서(stable 2.6.6)와 저장소 master 소스 기준 · 훅 순서는 공식 의사코드를 단순화</p>
+</header>
+
+<section class="card" id="context">
+  <div class="label">적용된 패턴</div>
+  <div class="row">
+    <span><span class="badge strong">Template Method</span><span class="badge strong">Plugin (Callback)</span><span class="badge">제어의 역전</span></span>
+    <span style="font-size:14px">학습 절차의 순서(템플릿)는 <code>Trainer.fit()</code> 에 고정되어 있고, 바뀌는 부분만 훅 메서드로 뚫려 있다. 사용자 코드가 Trainer를 부르는 것이 아니라 Trainer가 사용자 코드를 부른다.</span>
+  </div>
+  <p>기초 8종에는 없는 패턴이지만, 그중에서는 <span class="badge">Hexagonal</span>의 "포트에 어댑터를 끼운다"와 가장 가깝다 — Trainer가 정한 훅 목록이 포트, Module·DataModule·Callback·Logger가 거기에 끼우는 어댑터다.</p>
+</section>
+
+<section class="card">
+  <div class="controls">
+    <div class="grp">
+      <button class="btn primary" id="btn-order">fit() 호출</button>
+      <button class="btn" id="btn-step">다음 단계</button>
+      <button class="btn" id="btn-reset">리셋</button>
+    </div>
+    <div class="grp"><span class="cap">속도</span>
+      <div class="seg" id="speed">
+        <button data-speed="slow" aria-pressed="false">느리게</button>
+        <button data-speed="normal" aria-pressed="true">보통</button>
+        <button data-speed="fast" aria-pressed="false">빠르게</button>
+      </div>
+    </div>
+    <div class="grp"><span class="cap">루프의 주인</span>
+      <div class="seg" id="loopseg">
+        <button data-toggle="loop" data-value="trainer" aria-pressed="true">Trainer</button>
+        <button data-toggle="loop" data-value="manual" aria-pressed="false">직접 쓴 루프</button>
+      </div>
+    </div>
+    <div class="grp"><span class="cap">끼우기</span>
+      <label class="chk on"><input type="checkbox" data-toggle="earlystopping" checked> EarlyStopping</label>
+      <label class="chk on"><input type="checkbox" data-toggle="checkpoint" checked> ModelCheckpoint</label>
+      <label class="chk"><input type="checkbox" data-toggle="anomaly"> detect_anomaly</label>
+    </div>
+    <div class="grp">
+      <label class="chk fail"><input type="checkbox" id="chk-fail"> NaN loss 발생 (epoch 1)</label>
+    </div>
+  </div>
+  <p class="hint" id="hint"></p>
+</section>
+
+<div class="main">
+  <section class="card" id="diagram" aria-label="구조 다이어그램">
+    <svg id="edges" aria-hidden="true">
+      <defs>
+        <marker id="ah-request" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563a8"/></marker>
+        <marker id="ah-response" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d4f"/></marker>
+        <marker id="ah-event" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a4fb0"/></marker>
+        <marker id="ah-error" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+      </defs>
+      <g id="edges-static"></g>
+      <g id="edges-active"></g>
+    </svg>
+    <div class="dg">
+      <div class="col">
+        <div class="group">
+          <div class="gname">사용자 스크립트</div>
+          <button class="node" data-node="script"><b>train.py</b><span id="script-sub">fit() 한 줄</span></button>
+        </div>
+        <div class="legend" aria-label="범례">
+          <span><i style="border-color:var(--request)"></i>호출(요청)</span>
+          <span><i style="border-color:var(--response)"></i>반환(응답)</span>
+          <span><i style="border-color:var(--event)"></i>훅 알림·기록</span>
+          <span><i style="border-color:var(--error)"></i>실패</span>
+          <span><i style="border-color:var(--border)"></i>쓰이는 연결(일부)</span>
+        </div>
+      </div>
+      <div class="col">
+        <div class="group fw">
+          <div class="gname">프레임워크 — 루프의 뼈대 <small>엔지니어링 코드 (사용자가 쓰지 않음)</small></div>
+          <div class="fwrow">
+            <button class="node" data-node="trainer"><b>Trainer</b><span>fit() · 설정 · 종료 판단</span></button>
+            <button class="node" data-node="strategy"><b>Strategy · Accelerator</b><span>device · 분산 · 정밀도</span></button>
+          </div>
+          <button class="node" data-node="fitloop"><b>Fit Loop</b><span>에폭 → 배치 반복, 자동 최적화(zero_grad → backward → step), 훅 호출 순서를 소유</span></button>
+          <button class="node" data-node="valloop"><b>Validation Loop</b><span>eval 모드 전환 · grad 끔 · 검증 배치 반복</span></button>
+        </div>
+      </div>
+      <div class="col">
+        <div class="group user">
+          <div class="gname">사용자가 끼우는 연구 코드</div>
+          <button class="node" data-node="datamodule"><b>LightningDataModule</b><span id="dm-sub">데이터 준비 · DataLoader</span></button>
+          <button class="node" data-node="module"><b>LightningModule</b><span id="mod-sub">training_step · validation_step</span></button>
+        </div>
+        <div class="group plug">
+          <div class="gname">플러그인 — 곁다리 동작</div>
+          <button class="node" data-node="logger"><b>Logger</b><span>지표 기록</span></button>
+          <button class="node" data-node="early"><b>EarlyStopping</b><span>Callback · 중단 판단</span></button>
+          <button class="node" data-node="ckpt"><b>ModelCheckpoint</b><span>Callback · 저장 판단</span></button>
+        </div>
+        <div class="group">
+          <div class="gname">파일 시스템</div>
+          <button class="node" data-node="disk"><b>체크포인트 파일</b><span>.ckpt</span></button>
+        </div>
+      </div>
+    </div>
+    <div class="token" id="token" hidden></div>
+  </section>
+
+  <aside class="card" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="card" id="state">
+  <div class="label">내부 상태 — 지금 어느 훅이 불리고, 콜백은 무엇을 기억하고 있나</div>
+  <div class="stategrid">
+    <div class="kv" id="kv"></div>
+    <div>
+      <div class="tag" id="script-cap" style="margin-bottom:4px"></div>
+      <pre id="script-code"></pre>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="label">단계별 로그</div>
+  <div id="log" tabindex="0"><p class="empty" id="log-empty">아직 실행 전입니다. "fit() 호출"을 누르거나 "다음 단계"로 한 단계씩 보세요.</p></div>
+</section>
+
+<div class="two" style="margin-bottom:14px">
+  <section class="card">
+    <div class="tag">장점</div>
+    <h3>기능을 더해도 루프 코드가 변하지 않는다</h3>
+    <p>조기 종료·체크포인트·로깅·분산·혼합 정밀도를 더할 때 고치는 곳은 <code>Trainer(...)</code> 인자 한 줄이다. Module에는 "무엇을 계산하는가"만 남아 있어서, 같은 Module을 노트북의 CPU와 다중 GPU에서 그대로 돌릴 수 있고 실험끼리 코드를 비교하기 쉽다.</p>
+  </section>
+  <section class="card">
+    <div class="tag">이럴 땐 오버엔지니어링</div>
+    <h3>30줄짜리 실험, 훅 순서를 벗어나는 학습 절차</h3>
+    <p>한 번 돌리고 버릴 30줄 스크립트라면 훅 이름과 호출 순서를 익히는 비용이 더 크고, 오류가 나면 내 코드가 아니라 프레임워크의 호출 스택을 읽어야 한다. GAN처럼 optimizer 여러 개를 번갈아 쓰는 절차는 고정된 "zero_grad → backward → step" 순서에 맞지 않아 <code>automatic_optimization = False</code> 로 그 부분의 제어권을 되가져와야 한다(Lightning 문서도 GAN·강화학습 등에 수동 최적화를 안내한다).</p>
+  </section>
+</div>
+
+<section class="card">
+  <div class="label">대비 — 같은 일을 하는 두 구조</div>
+  <div class="cmp">
+    <div>
+      <h4>직접 쓴 루프: 내 코드가 라이브러리를 부른다</h4>
+      <p style="font-size:13.5px;margin:0">순서가 전부 눈에 보이고 무엇이든 바꿀 수 있다. 대신 device 이동, eval/train 전환, 조기 종료, 저장 같은 엔지니어링 코드가 연구 코드와 같은 함수 안에 섞이고, 기능을 더할 때마다 루프 본문을 고친다.</p>
+    </div>
+    <div>
+      <h4>Trainer: 프레임워크가 내 코드를 부른다</h4>
+      <p style="font-size:13.5px;margin:0">순서는 프레임워크에 고정되고 나는 훅만 채운다. 기능 추가는 콜백을 끼우는 것으로 끝난다. 대신 순서를 바꾸고 싶으면 프레임워크가 열어 둔 훅·옵션 안에서만 가능하다. 위의 "루프의 주인" 토글로 두 흐름을 비교해 보라.</p>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="label">실제 도구</div>
+  <p style="margin:0;font-size:14px"><b>PyTorch Lightning</b> — 뼈대 <code>Trainer</code>, 연구 코드 <code>LightningModule</code>, 데이터 <code>LightningDataModule</code>, 플러그인 <code>Callback</code>(<code>EarlyStopping</code>, <code>ModelCheckpoint</code>)·<code>Logger</code>. &nbsp;<b>Keras</b> — 뼈대 <code>model.fit()</code>, 플러그인 <code>callbacks=[EarlyStopping, ModelCheckpoint, TerminateOnNaN, …]</code>. &nbsp;<b>Hugging Face Trainer</b> — 뼈대 <code>Trainer.train()</code>, 플러그인 <code>TrainerCallback</code>(<code>on_step_end</code>, <code>on_evaluate</code> …). HF의 콜백은 "읽기 전용"이라 <code>TrainerControl.should_training_stop</code> 같은 스위치로만 루프에 영향을 주고, 루프 자체를 바꾸려면 Trainer를 상속해 메서드를 덮어쓴다.</p>
+</section>
+
+<section class="card">
+  <div class="label">참고 출처</div>
+  <ul class="src">
+    <li><a href="https://lightning.ai/docs/pytorch/stable/common/lightning_module.html" target="_blank" rel="noopener">Lightning 문서 — LightningModule (Hooks 호출 순서 의사코드, 수동 최적화)</a></li>
+    <li><a href="https://lightning.ai/docs/pytorch/stable/common/trainer.html" target="_blank" rel="noopener">Lightning 문서 — Trainer (detect_anomaly, should_stop, callbacks, enable_checkpointing)</a></li>
+    <li><a href="https://lightning.ai/docs/pytorch/stable/api/lightning.pytorch.callbacks.EarlyStopping.html" target="_blank" rel="noopener">Lightning API — EarlyStopping (patience, check_finite)</a></li>
+    <li><a href="https://lightning.ai/docs/pytorch/stable/api/lightning.pytorch.callbacks.ModelCheckpoint.html" target="_blank" rel="noopener">Lightning API — ModelCheckpoint (monitor, save_top_k, best_model_path)</a></li>
+    <li><a href="https://github.com/Lightning-AI/pytorch-lightning/blob/master/src/lightning/pytorch/callbacks/early_stopping.py" target="_blank" rel="noopener">소스 — callbacks/early_stopping.py (_evaluate_stopping_criteria)</a></li>
+    <li><a href="https://github.com/Lightning-AI/pytorch-lightning/blob/master/src/lightning/pytorch/loops/fit_loop.py" target="_blank" rel="noopener">소스 — loops/fit_loop.py (on_train_epoch_end 호출 순서, 종료 판단)</a> · <a href="https://github.com/Lightning-AI/pytorch-lightning/blob/master/src/lightning/pytorch/trainer/call.py" target="_blank" rel="noopener">trainer/call.py (예외 처리, 콜백 호출)</a></li>
+    <li><a href="https://docs.pytorch.org/docs/stable/autograd.html" target="_blank" rel="noopener">PyTorch 문서 — autograd anomaly detection (check_nan)</a></li>
+    <li><a href="https://keras.io/api/callbacks/" target="_blank" rel="noopener">Keras — Callbacks API</a> · <a href="https://huggingface.co/docs/transformers/main_classes/callback" target="_blank" rel="noopener">Hugging Face Transformers — Callbacks</a></li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const hlCode=src=>src.split('\n').map(l=>{
+  let mark=false; if(l.startsWith('+')){mark=true; l=' '+l.slice(1);} else if(l.startsWith('·')){ l=' '+l.slice(1); }
+  let h=esc(l).replace(/(#.*)$/,'<span class="c">$1</span>');
+  return mark?'<span class="hl">'+h+'</span>':h;
+}).join('\n');
+
+const opt={loop:'trainer', es:true, ck:true, anomaly:false};
+const SPEED={slow:1400, normal:800, fast:400};
+let speed='normal', steps=[], idx=0, playing=false, timer=null, selected=null, cur={}, finished=false;
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const chkFail=$('#chk-fail');
+
+const NAMES={script:'train.py', trainer:'Trainer', strategy:'Strategy', fitloop:'Fit Loop', valloop:'Val Loop', datamodule:'DataModule', module:'Module', logger:'Logger', early:'EarlyStopping', ckpt:'ModelCheckpoint', disk:'파일'};
+const CK0='epoch=0-step=100.ckpt', CK2='epoch=2-step=300.ckpt';
+
+/* ---------- train.py 코드 (토글에 따라 바뀜) ---------- */
+function scriptCode(mark){
+  const m=mark?'+':'', L=[];
+  if(opt.loop==='trainer'){
+    L.push('model = LitClassifier()');
+    L.push('dm = MNISTDataModule()');
+    const cbs=[];
+    if(opt.es) cbs.push('EarlyStopping(monitor="val_loss", patience=3)');
+    if(opt.ck) cbs.push('ModelCheckpoint(monitor="val_loss", save_top_k=1)');
+    if(!cbs.length) L.push('cbs = []                       # 끼운 콜백 없음');
+    else if(cbs.length===1) L.push(m+'cbs = ['+cbs[0]+']');
+    else { L.push(m+'cbs = ['+cbs[0]+','); L.push(m+'       '+cbs[1]+']'); }
+    const kw=[]; if(!opt.ck) kw.push('enable_checkpointing=False'); if(opt.anomaly) kw.push('detect_anomaly=True');
+    if(kw.length){ L.push('trainer = L.Trainer(max_epochs=3, callbacks=cbs,'); L.push(m+'                    '+kw.join(', ')+')'); }
+    else L.push('trainer = L.Trainer(max_epochs=3, callbacks=cbs)');
+    L.push('# 루프는 쓰지 않는다 — 아래 한 줄이 전부');
+    L.push('trainer.fit(model, datamodule=dm)');
+  } else {
+    L.push((opt.anomaly?'torch.autograd.set_detect_anomaly(True); ':'')+'model.to(device)   # 엔지니어링 코드가 섞임');
+    L.push('for epoch in range(3):');
+    L.push('    for x, y in train_loader:');
+    L.push('        loss = loss_fn(model(x.to(device)), y.to(device))');
+    L.push('        opt.zero_grad(); loss.backward(); opt.step()');
+    L.push('    val_loss = evaluate(model, val_loader, device)');
+    if(opt.es&&opt.ck){
+      L.push(m+'    if val_loss < best:               # 루프 본문을 고쳐서 추가');
+      L.push(m+'        best, wait = val_loss, 0');
+      L.push(m+'        torch.save(model.state_dict(), "best.pt")');
+      L.push(m+'    elif (wait := wait + 1) >= 3: break');
+    } else if(opt.es){
+      L.push(m+'    if val_loss < best: best, wait = val_loss, 0   # 본문을 고쳐서 추가');
+      L.push(m+'    elif (wait := wait + 1) >= 3: break');
+    } else if(opt.ck){
+      L.push(m+'    if val_loss < best:               # 루프 본문을 고쳐서 추가');
+      L.push(m+'        best = val_loss; torch.save(model.state_dict(), "best.pt")');
+    }
+  }
+  return L.join('\n');
+}
+
+/* ---------- 박스 상세 ---------- */
+function details(){
+  const T=opt.loop==='trainer';
+  const manualNote='<p class="note">지금은 "직접 쓴 루프" 모드라 이 박스는 쓰이지 않는다. 이 역할을 train.py 가 직접 한다.</p>';
+  return {
+  script:{ name:'train.py', sub:'사용자 스크립트',
+    role:T?'객체를 만들어 조립하고 <code>trainer.fit()</code> 을 한 번 부른다. 그 뒤로는 제어권이 Trainer에 있고, 스크립트에는 for 문이 없다. 콜백을 끼우거나 빼는 일은 <code>cbs</code> 목록만 바꾸면 된다.':'루프를 직접 소유한다. 배치 반복, device 이동, backward, 검증, 조기 종료, 저장이 모두 한 함수 안에 순서대로 적혀 있다. 기능을 더하려면 루프 본문을 고쳐야 한다.',
+    code:scriptCode(false),
+    knows:T?'어떤 Module·DataModule·Callback을 끼울지':'학습 절차의 모든 순서와 엔지니어링 세부',
+    not:T?'훅이 어떤 순서로 불리는지, 배치가 어느 device에 있는지':'(모르는 것이 없다 — 그래서 전부 직접 책임진다)' },
+  trainer:{ name:'Trainer', sub:'프레임워크 · 템플릿의 주인',
+    role:'<code>fit()</code> 이 학습 절차의 템플릿이다. 준비 훅을 순서대로 부르고, sanity check를 돌린 뒤 Fit Loop를 실행하고, 끝나면 정리한다. 예외가 나면 콜백의 <code>on_exception</code> 을 부르고 Logger를 "failed"로 마감한 뒤 예외를 다시 던진다. <code>trainer.should_stop</code> 은 콜백이 루프를 멈추라고 알릴 때 쓰는 대표적인 스위치다(예외를 던져 중단하는 길도 있다).',
+    code:'# Trainer.fit 의 뼈대 (공식 의사코드·소스를 단순화)\ndef fit(self, model, datamodule):\n    datamodule.prepare_data(); datamodule.setup("fit")\n    model.setup("fit")\n    self.strategy.model_to_device()      # 사용자 코드가 아님\n    self.optimizers = model.configure_optimizers()   # device 이동 뒤\n    self.run_sanity_check()\n    with torch.autograd.set_detect_anomaly(self._detect_anomaly):\n        self.fit_loop.run()              # 훅 호출 순서는 여기에 고정\n    model.teardown("fit")',
+    knows:'훅의 이름과 호출 순서, 끼워진 콜백 목록, 종료 조건',
+    not:'training_step 안에서 무슨 모델로 무슨 loss를 계산하는지' },
+  strategy:{ name:'Strategy · Accelerator', sub:'프레임워크 · 하드웨어 담당',
+    role:'모델과 배치를 올바른 device로 옮기고, 분산 학습 방식과 수치 정밀도를 적용한다. 전부 <code>Trainer(...)</code> 인자로 고르기 때문에 Module 코드에는 <code>.to(device)</code> 가 없다. 조기 종료 결정도 여기를 거쳐 모든 분산 프로세스에 합쳐진다(한 프로세스라도 멈추자고 하면 전부 멈춤).',
+    code:'trainer = L.Trainer(\n    accelerator="auto",     # 하드웨어를 감지해서 고름\n    devices="auto",\n    strategy="ddp",         # 분산 방식\n    precision="16-mixed",   # 혼합 정밀도\n)\n# Module 안에는 .to(device) 도 autocast 도 없다',
+    knows:'device, 프로세스 수, 정밀도',
+    not:'모델 구조와 loss' },
+  fitloop:{ name:'Fit Loop', sub:'프레임워크 · 에폭/배치 반복',
+    role:'에폭과 배치를 돌며 정해진 순서로 훅을 부른다. 자동 최적화(기본값)에서는 <code>training_step</code> 이 돌려준 loss로 zero_grad → backward → optimizer step까지 대신 한다. 에폭 끝에는 일반 콜백 → Module → 모니터링 콜백(EarlyStopping, Checkpoint) 순으로 <code>on_train_epoch_end</code> 를 부른다. 실제 구현은 training_step과 backward를 optimizer에 넘기는 closure 안에서 실행한다.',
+    code:'# fit_loop (공식 의사코드를 단순화)\nfor batch_idx, batch in enumerate(train_dataloader):\n    on_train_batch_start()\n    batch = transfer_batch_to_device(batch)\n    out = training_step(batch, batch_idx)   # 사용자 코드\n    # zero_grad → backward → optimizer_step (각각 덮어쓸 수 있는 훅)\n    automatic_optimization(out)\n    on_train_batch_end(out, batch, batch_idx)\n    if should_check_val: val_loop()\non_train_epoch_end()   # 여기서 콜백들이 지표를 본다',
+    knows:'지금 몇 번째 에폭·배치인지, 다음에 부를 훅',
+    not:'loss가 정상인 값인지 (NaN이어도 검사하지 않는다)' },
+  valloop:{ name:'Validation Loop', sub:'프레임워크 · 검증 반복',
+    role:'모델을 eval 모드로 바꾸고 gradient 계산을 끈 뒤 검증 배치마다 <code>validation_step</code> 을 부른다. 끝나면 train 모드로 되돌린다. 직접 쓴 루프에서 빠뜨리기 쉬운 <code>model.eval()</code> / <code>no_grad</code> / <code>model.train()</code> 이 뼈대에 들어 있다. 학습 시작 전 sanity check도 이 루프를 2배치만 돌리는 것이다.',
+    code:'# val_loop (공식 의사코드를 단순화)\non_validation_model_eval()          # model.eval()\ntorch.set_grad_enabled(False)\non_validation_start(); on_validation_epoch_start()\nfor batch_idx, batch in enumerate(val_dataloader):\n    validation_step(batch, batch_idx)   # 사용자 코드\non_validation_epoch_end(); on_validation_end()\non_validation_model_train()         # model.train()\ntorch.set_grad_enabled(True)',
+    knows:'eval/train 전환, 검증 배치 순서',
+    not:'어떤 지표를 계산하는지' },
+  module:{ name:'LightningModule', sub:T?'사용자 코드 · 무엇을 계산하는가':'(이 모드에서는) 평범한 nn.Module',
+    role:'모델과 "한 배치로 loss를 어떻게 계산하는가"만 담는다. 메서드들은 직접 부르려고 쓰는 것이 아니라 Trainer가 부르도록 채워 두는 훅이다. <code>backward</code>, <code>optimizer_step</code> 같은 훅은 기본 구현이 있어서 덮어쓰지 않으면 Trainer의 기본 동작이 쓰인다 — Template Method의 "바꿀 수 있는 단계"다.',
+    code:'class LitClassifier(L.LightningModule):\n    def training_step(self, batch, batch_idx):\n        x, y = batch                      # 이미 올바른 device 에 있음\n        loss = F.cross_entropy(self.net(x), y)\n        self.log("train_loss", loss)\n        return loss                       # backward·step 은 Trainer 가\n    def validation_step(self, batch, batch_idx):\n        self.log("val_loss", F.cross_entropy(self.net(batch[0]), batch[1]))\n    def configure_optimizers(self):\n        return torch.optim.Adam(self.parameters(), lr=1e-3)',
+    knows:'모델 구조, loss 계산, 어떤 optimizer를 쓸지',
+    not:'자기가 몇 번째 GPU에 있는지, 언제 저장되고 언제 멈추는지',
+    extra:T?'':'<p class="note">직접 쓴 루프에서는 훅이 없다. 스크립트가 <code>model(x)</code> 를 직접 부른다.</p>' },
+  datamodule:{ name:'LightningDataModule', sub:T?'사용자 코드 · 데이터':'(이 모드에서는) 평범한 DataLoader',
+    role:'데이터 내려받기, 분할, DataLoader 생성을 한 클래스에 모은다. 이것도 Trainer가 정해진 시점에 부르는 훅이다: <code>prepare_data</code> 는 한 프로세스에서만, <code>setup</code> 은 프로세스마다 불린다. 같은 Module에 다른 DataModule을 끼우면 데이터셋만 바뀐다.',
+    code:'class MNISTDataModule(L.LightningDataModule):\n    def prepare_data(self):            # 내려받기 — 한 프로세스에서만\n        MNIST("data", download=True)\n    def setup(self, stage):            # 분할 — 프로세스마다\n        full = MNIST("data", transform=ToTensor())\n        self.train, self.val = random_split(full, [55000, 5000])\n    def train_dataloader(self):\n        return DataLoader(self.train, batch_size=64, shuffle=True)\n    def val_dataloader(self):\n        return DataLoader(self.val, batch_size=64)',
+    knows:'데이터가 어디 있고 어떻게 나누는지',
+    not:'어떤 모델이 이 데이터를 쓰는지' },
+  logger:{ name:'Logger', sub:'플러그인 · 지표 기록',
+    role:'Module이 <code>self.log()</code> 로 남긴 값을 실제 저장소(TensorBoard, CSV 등)에 쓴다. Module은 값을 Trainer에 맡길 뿐이고, Trainer가 <code>log_every_n_steps</code>(기본 50) 간격으로 Logger에 넘긴다. 같은 값이 <code>trainer.callback_metrics</code> 에도 들어가 콜백이 읽는다.',
+    code:'from lightning.pytorch.loggers import TensorBoardLogger, CSVLogger\n\n# Module 은 self.log() 만 부른다 — 어디에 쓰이는지는 모른다\ntrainer = L.Trainer(logger=TensorBoardLogger("lightning_logs"))\n# 기록 위치를 바꿔도 Module 코드는 그대로\ntrainer = L.Trainer(logger=CSVLogger("logs"))\n# logger=False 면 기록을 끈다',
+    knows:'기록 형식과 저장 위치',
+    not:'값이 어떤 계산에서 나왔는지',
+    extra:T?'':'<p class="note">직접 쓴 루프에서는 스크립트가 <code>writer.add_scalar(...)</code> 를 직접 부른다.</p>' },
+  early:{ name:'EarlyStopping', sub:'플러그인 · Callback',
+    role:'지켜볼 지표(<code>monitor</code>)가 <code>patience</code> 번 연속 나아지지 않으면 <code>trainer.should_stop = True</code> 로 알린다. 직접 루프를 끊지 않고 스위치만 켠다 — 실제로 멈추는 것은 Fit Loop다. <code>check_finite=True</code>(기본)면 지표가 NaN/inf가 되는 즉시 멈춤 신호를 낸다. 검증을 에폭마다 한 번 하는 기본 설정에서는 <code>on_train_epoch_end</code> 에서, 그 밖에는 <code>on_validation_end</code> 에서 검사한다.',
+    code:'# EarlyStopping 내부 (소스를 단순화)\ndef _evaluate_stopping_criteria(self, current):\n    if self.check_finite and not torch.isfinite(current):\n        return True                       # NaN/inf → 즉시 중단 신호\n    if self.monitor_op(current - self.min_delta, self.best_score):\n        self.best_score, self.wait_count = current, 0\n        return False\n    self.wait_count += 1\n    return self.wait_count >= self.patience\n# 호출한 쪽: trainer.should_stop = trainer.should_stop or should_stop',
+    knows:'지표 이름, best_score, wait_count',
+    not:'모델과 loss 계산, 루프가 어떻게 생겼는지',
+    extra:T?'':manualNote },
+  ckpt:{ name:'ModelCheckpoint', sub:'플러그인 · Callback',
+    role:'지표가 상위 <code>save_top_k</code> 안에 들면 체크포인트를 저장하고 밀려난 파일은 지운다. 콜백 목록의 어디에 넣어도 Trainer가 맨 뒤로 옮겨 다른 콜백 다음에 실행한다. 지표가 NaN이면 가장 나쁜 값(<code>mode="min"</code> 이면 +inf)으로 바꿔 비교하므로 최고 기록을 덮어쓰지 않는다. <code>enable_checkpointing=True</code>(기본)면 직접 넣지 않아도 기본 ModelCheckpoint가 하나 추가된다.',
+    code:'ckpt = ModelCheckpoint(\n    monitor="val_loss",   # None 이면 마지막 에폭만 저장\n    mode="min",\n    save_top_k=1,         # 가장 좋은 1개만 남김\n)\ntrainer = L.Trainer(callbacks=[ckpt])\ntrainer.fit(model, datamodule=dm)\nprint(ckpt.best_model_path, ckpt.best_model_score)',
+    knows:'지표 이름, 지금까지의 최고 점수와 파일 경로',
+    not:'무엇을 학습 중인지, 조기 종료 여부',
+    extra:T?'':manualNote },
+  disk:{ name:'체크포인트 파일', sub:'파일 시스템',
+    role:T?'가중치뿐 아니라 optimizer 상태, 루프의 진행 위치, 콜백의 상태까지 한 파일에 담긴다. 그래서 <code>ckpt_path</code> 를 주면 EarlyStopping의 wait_count까지 복원된 채로 이어서 학습할 수 있다.':'직접 쓴 루프는 보통 <code>state_dict</code> 만 저장한다. optimizer 상태와 진행 위치까지 이어서 학습하려면 저장·복원 코드를 더 써야 한다.',
+    code:'ckpt = torch.load("epoch=0-step=100.ckpt", weights_only=False)\nckpt.keys()   # 주요 키만 (단순화)\n# "state_dict"            가중치\n# "optimizer_states"      optimizer 상태\n# "epoch", "global_step", "loops"   루프 진행 위치\n# "callbacks"             콜백 상태 (wait_count, best_score ...)\n# 이어서 학습: trainer.fit(model, datamodule=dm, ckpt_path="...ckpt")',
+    knows:'저장된 바이트',
+    not:'누가 언제 왜 저장했는지' }
+  };
+}
+
+function showDetail(id){
+  const d=details()[id]; if(!d) return;
+  selected=id; $$('.node').forEach(n=>n.classList.toggle('sel',n.dataset.node===id));
+  $('#detail').innerHTML='<div class="label">상세</div><h2>'+esc(d.name)+'</h2><p class="sub">'+esc(d.sub)+'</p>'+
+    '<div class="tag">역할(책임)</div><p>'+d.role+'</p>'+(d.extra||'')+
+    '<div class="tag">핵심 코드</div><pre><code>'+hlCode(d.code)+'</code></pre>'+
+    '<p class="know"><b>아는 것</b> '+esc(d.knows)+'</p><p class="know"><b>모르는 것</b> '+esc(d.not)+'</p>';
+}
+function showIntro(){
+  selected=null; $$('.node').forEach(n=>n.classList.remove('sel'));
+  $('#detail').innerHTML='<div class="label">상세</div><h2>박스를 클릭해 보세요</h2>'+
+    '<p>각 구성 요소의 역할과 코드 예시가 여기에 나옵니다.</p>'+
+    '<div class="tag">핵심 규칙</div>'+
+    '<p>1. 호출 방향이 뒤집혀 있다. 사용자 코드(Module·DataModule·Callback)는 Trainer를 부르지 않고, Trainer가 정해진 순서로 사용자 코드의 훅을 부른다.</p>'+
+    '<p>2. 콜백은 루프를 직접 끊거나 고치지 않는다. <code>trainer.should_stop</code> 같은 스위치를 켜거나 파일을 쓸 뿐이고, 그래서 끼우고 빼도 Trainer와 Module 코드는 한 글자도 바뀌지 않는다.</p>';
+}
+
+/* ---------- 단계 만들기 ---------- */
+function S(from,to,kind,text,state){ return {from,to,kind,text,state:state||{}}; }
+function initState(){
+  const T=opt.loop==='trainer';
+  return { hook:'—', epoch:'—', step:'0', train_loss:'—', val_loss:'—', weights:'초기값', should_stop:T?'False':'(변수 없음)',
+    es_wait:opt.es?'0 / 3':'—', es_best:opt.es?'inf':'—', es_reason:'—',
+    ck_score:opt.ck?'없음':'—', ck_path:opt.ck?'없음':'—', disk:'(없음)' };
+}
+
+function trainerSteps(fail){
+  const {es,ck,anomaly}=opt, a=[];
+  a.push(S('script','trainer','request','trainer.fit(model, datamodule=dm) — 여기서부터 루프의 주인은 Trainer다',{hook:'fit()'}));
+  a.push(S('trainer','datamodule','request','prepare_data() → setup("fit") : 데이터 내려받기와 분할',{hook:'prepare_data · setup("fit")'}));
+  a.push(S('trainer','module','request','setup("fit") → configure_model() : Module의 준비 훅. optimizer는 아직 만들지 않는다',{hook:'setup("fit")'}));
+  a.push(S('trainer','strategy','request','strategy.setup(): 먼저 모델을 device로 옮기고 정밀도·분산 설정 적용 — Module에는 .to(device)가 없다',{hook:'(엔지니어링) model → device'}));
+  a.push(S('trainer','module','request','configure_optimizers() : 모델이 device로 옮겨진 뒤에 불린다. Module이 돌려준 optimizer를 Trainer가 보관',{hook:'configure_optimizers'}));
+  a.push(S('trainer','valloop','request','on_fit_start 뒤 sanity check: 학습 전에 검증 2배치(num_sanity_val_steps=2)를 미리 돌려 검증 코드의 버그를 일찍 찾는다. 이때 콜백의 판단은 건너뛴다',{hook:'sanity check'}));
+  a.push(S('trainer','fitloop','request','on_train_start → epoch 0 시작: on_train_epoch_start',{hook:'on_train_epoch_start',epoch:'0'}));
+
+  const epochEndCallbacks=(ep,val,improved,ckname,oldname)=>{
+    a.push(S('fitloop','module','event','on_train_epoch_end — 일반 콜백 → Module → 모니터링 콜백(EarlyStopping, Checkpoint) 순으로 호출',{hook:'on_train_epoch_end'}));
+    if(es) a.push(S('fitloop','early','event',improved?'EarlyStopping.on_train_epoch_end: val_loss '+val+' 가 best보다 좋음 → best_score='+val+', wait_count=0':'EarlyStopping.on_train_epoch_end: val_loss '+val+' 는 best 0.412보다 나아지지 않음 → wait_count 1 / 3 (아직 patience 안)',
+      improved?{es_best:val,es_wait:'0 / 3',hook:'EarlyStopping.on_train_epoch_end'}:{es_wait:'1 / 3',hook:'EarlyStopping.on_train_epoch_end'}));
+    if(ck){
+      if(improved){
+        a.push(S('fitloop','ckpt','event','ModelCheckpoint.on_train_epoch_end: val_loss '+val+' 가 top-1 → 저장하기로 결정 (Checkpoint는 항상 콜백 중 맨 뒤에 실행)',{hook:'ModelCheckpoint.on_train_epoch_end'}));
+        a.push(S('ckpt','disk','request','trainer.save_checkpoint("'+ckname+'") — 가중치·optimizer·루프 위치·콜백 상태 저장'+(oldname?', 밀려난 '+oldname+' 삭제':''),{ck_score:val,ck_path:ckname,disk:ckname}));
+      } else a.push(S('fitloop','ckpt','event','ModelCheckpoint.on_train_epoch_end: '+val+' 는 top-1 아님 → 저장하지 않음. best_model_path 그대로',{hook:'ModelCheckpoint.on_train_epoch_end'}));
+    }
+  };
+
+  if(!fail){
+    a.push(S('fitloop','datamodule','request','train_dataloader 에서 다음 batch를 꺼냄 (batch_idx=0)',{hook:'(batch 가져오기)'}));
+    a.push(S('fitloop','strategy','request','batch를 device로 이동(transfer_batch_to_device) · on_train_batch_start 훅',{hook:'on_train_batch_start'}));
+    a.push(S('fitloop','module','request','training_step(batch, 0) 호출 — 사용자가 쓴 "무엇을 계산하는가"',{hook:'training_step'}));
+    a.push(S('module','logger','event','self.log("train_loss", loss) — Module은 값을 맡길 뿐, Trainer가 log_every_n_steps(기본 50)마다 Logger로 넘긴다 (단순화)',{train_loss:'2.310'}));
+    a.push(S('module','fitloop','response','loss=2.310 반환. backward도 optimizer.step()도 Module은 부르지 않았다',{hook:'training_step → loss'}));
+    a.push(S('fitloop','module','request','on_before_zero_grad → optimizer_zero_grad → on_before_backward → backward(loss) → on_after_backward (덮어쓰지 않으면 기본 구현)',{hook:'backward'}));
+    a.push(S('fitloop','module','request','on_before_optimizer_step → configure_gradient_clipping → optimizer_step : 가중치 갱신',{hook:'optimizer_step',step:'1',weights:'갱신됨 (정상)'}));
+    a.push(S('fitloop','module','event','on_train_batch_end (콜백 먼저, 그다음 Module). batch 1~99도 같은 순서로 반복 — 생략',{hook:'on_train_batch_end',step:'100',train_loss:'0.482'}));
+    a.push(S('fitloop','valloop','request','에폭의 마지막 batch 뒤, 검증할 차례 → val_loop 실행',{hook:'val_loop'}));
+    a.push(S('valloop','module','request','on_validation_model_eval (model.eval()) · grad 끔 → on_validation_start → on_validation_epoch_start',{hook:'on_validation_start'}));
+    a.push(S('valloop','datamodule','request','val_dataloader 에서 검증 batch들을 꺼냄',{hook:'(val batch 가져오기)'}));
+    a.push(S('valloop','module','request','validation_step(batch, i) 를 batch마다 호출 → self.log("val_loss")',{hook:'validation_step'}));
+    a.push(S('module','logger','event','val_loss 에폭 평균 0.412 기록. 같은 값이 trainer.callback_metrics["val_loss"] 에 들어가 콜백이 읽는다',{val_loss:'0.412'}));
+    a.push(S('valloop','fitloop','response','on_validation_epoch_end → on_validation_end → on_validation_model_train (model.train()) · grad 다시 켬',{hook:'on_validation_end'}));
+    epochEndCallbacks(0,'0.412',true,CK0,null);
+    a.push(S('fitloop','trainer','response','종료 조건 검사: should_stop=False, epoch 1/3 완료 → 계속',{hook:'(종료 조건 검사)'}));
+    a.push(S('trainer','fitloop','request','epoch 1 — 같은 뼈대가 그대로 반복(batch 100개 → 검증). val_loss=0.430',{epoch:'1',step:'200',train_loss:'0.391',val_loss:'0.430',hook:'epoch 1 (반복)'}));
+    if(es||ck){ const n=a.length; epochEndCallbacks(1,'0.430',false); a.splice(n,1); }
+    a.push(S('trainer','fitloop','request','epoch 2 — 다시 같은 뼈대. val_loss=0.398',{epoch:'2',step:'300',train_loss:'0.352',val_loss:'0.398',hook:'epoch 2 (반복)'}));
+    if(es||ck){ const n=a.length; epochEndCallbacks(2,'0.398',true,CK2,CK0); a.splice(n,1); }
+    a.push(S('fitloop','trainer','response','max_epochs=3 도달 → on_train_end → on_fit_end → teardown("fit")',{hook:'teardown("fit")'}));
+    a.push(S('trainer','script','response','fit() 반환 — 스크립트는 그동안 한 줄도 실행하지 않았다',{hook:'fit() 반환'}));
+    a.summary={bad:false,text:'완료: 3 에폭 · 300 스텝 학습. '+(ck?'최고 체크포인트 '+CK2+' (val_loss 0.398). ':'저장된 체크포인트 없음. ')+(es?'EarlyStopping은 발동하지 않음(wait_count 0 / 3). ':'')+'끼운 콜백 '+((es?1:0)+(ck?1:0))+'개 — Trainer·Module 코드는 그대로.'};
+    return a;
+  }
+
+  /* ---- 실패: epoch 1 에서 NaN loss ---- */
+  a.push(S('fitloop','fitloop','request','epoch 0: batch 100개 + 검증까지 정상 완료 (자세한 순서는 실패 체크를 끄고 보세요). val_loss=0.412',{hook:'epoch 0 (정상)',step:'100',train_loss:'0.482',val_loss:'0.412',weights:'갱신됨 (정상)'}));
+  if(es) a.push(S('fitloop','early','event','EarlyStopping: 0.412 로 개선 → best_score=0.412, wait_count=0',{es_best:'0.412',es_wait:'0 / 3'}));
+  if(ck){ a.push(S('fitloop','ckpt','event','ModelCheckpoint: 0.412 가 top-1 → 저장 결정',{})); a.push(S('ckpt','disk','request','trainer.save_checkpoint("'+CK0+'")',{ck_score:'0.412',ck_path:CK0,disk:CK0})); }
+  a.push(S('fitloop','datamodule','request','epoch 1 시작, 다음 batch를 꺼냄',{epoch:'1',hook:'(batch 가져오기)'}));
+  a.push(S('fitloop','module','request','training_step(batch, 0) 호출',{hook:'training_step'}));
+  a.push(S('module','fitloop','error','loss = nan 반환 (예: 학습률이 너무 커서 발산). Fit Loop는 loss가 유한한 값인지 검사하지 않는다',{train_loss:'nan',hook:'training_step → nan'}));
+  if(anomaly){
+    a.push(S('fitloop','module','error','backward(loss): detect_anomaly=True 라서 autograd가 NaN을 내는 backward 연산을 발견하고 오류(RuntimeError)를 던진다. optimizer_step 전이라 가중치는 오염되지 않았다',{hook:'backward → 예외'}));
+    a.push(S('fitloop','trainer','error','예외가 루프 밖으로 전파 → Trainer가 가로채 정리 시작',{hook:'on_exception'}));
+    if(ck) a.push(S('trainer','ckpt','event','콜백의 on_exception 훅 호출 — ModelCheckpoint는 save_on_exception=False(기본)라 새로 저장하지 않음',{hook:'ModelCheckpoint.on_exception'}));
+    a.push(S('trainer','logger','event','logger.finalize("failed") — 기록을 실패 상태로 마감',{hook:'logger.finalize("failed")'}));
+    a.push(S('trainer','script','error','정리 후 예외를 다시 던짐 → fit() 이 예외로 끝나고 스크립트 중단',{hook:'예외 재발생'}));
+    a.summary={bad:true,text:'실패(즉시 중단): detect_anomaly가 backward에서 NaN을 잡아 global_step 100에서 예외로 종료. 가중치는 NaN 전 상태'+(ck?', 체크포인트 '+CK0+' 보존':', 저장된 체크포인트는 없음')+'. 대가: 이 설정은 계산을 크게 늦추므로 디버깅용이다.'};
+    return a;
+  }
+  a.push(S('fitloop','module','request','backward(nan) → optimizer_step : gradient가 NaN이라 가중치 전체가 NaN이 된다. 아무도 막지 않았다',{hook:'optimizer_step',step:'101',weights:'NaN'}));
+  a.push(S('fitloop','valloop','request','남은 batch도 전부 NaN인 채로 진행 → 에폭 끝 검증',{hook:'val_loop',step:'200'}));
+  a.push(S('valloop','module','request','validation_step → self.log("val_loss") : NaN 가중치라 val_loss도 nan',{hook:'validation_step',val_loss:'nan'}));
+  a.push(S('valloop','fitloop','response','검증 종료. trainer.callback_metrics["val_loss"] = nan',{hook:'on_validation_end'}));
+  a.push(S('fitloop','module','event','on_train_epoch_end — 이제 모니터링 콜백 차례',{hook:'on_train_epoch_end'}));
+  if(es) a.push(S('fitloop','early','error','EarlyStopping: check_finite=True(기본) → torch.isfinite(nan)=False → trainer.should_stop=True, stopping_reason=NON_FINITE_METRIC',{should_stop:'True',es_reason:'NON_FINITE_METRIC',hook:'EarlyStopping.on_train_epoch_end'}));
+  if(ck) a.push(S('fitloop','ckpt','event','ModelCheckpoint: NaN은 +inf(mode="min")로 바꿔 비교 → top-1 아님 → 저장 안 함. '+CK0+' 는 그대로 남는다',{hook:'ModelCheckpoint.on_train_epoch_end'}));
+  if(es){
+    a.push(S('fitloop','trainer','response','종료 조건 검사: should_stop=True → epoch 2는 돌지 않고 루프 종료 → on_train_end → teardown("fit")',{hook:'teardown("fit")'}));
+    a.push(S('trainer','script','response','fit() 은 예외 없이 정상 반환한다. 중단 사유는 early_stopping.stopping_reason 에 남는다',{hook:'fit() 반환'}));
+    a.summary={bad:true,text:'실패(에폭 끝에 중단): EarlyStopping의 check_finite가 NaN val_loss를 감지해 epoch 1에서 멈춤. 메모리의 가중치는 NaN'+(ck?', 그러나 '+CK0+' (val_loss 0.412)로 복구 가능.':', 체크포인트도 없어 복구할 것이 없음.')+' 감지 시점은 NaN 발생 100 스텝 뒤다.'};
+  } else {
+    a.push(S('fitloop','trainer','error','종료 조건 검사: should_stop=False — NaN을 보는 콜백이 없다 → epoch 2도 NaN인 채로 끝까지 진행',{epoch:'2',step:'300',hook:'epoch 2 (NaN인 채 반복)'}));
+    a.push(S('trainer','script','error','max_epochs=3 도달 → fit() 이 "정상" 반환. 오류 메시지는 어디에도 없다',{hook:'fit() 반환'}));
+    a.summary={bad:true,text:'실패(감지 못 함): Trainer 자체는 loss를 검사하지 않으므로 3 에폭을 다 돌고 NaN 가중치로 정상 종료'+(ck?'. 다만 '+CK0+' (val_loss 0.412)는 남아 있음':', 체크포인트도 없음')+'. 감지는 뼈대가 아니라 끼우는 쪽(EarlyStopping, detect_anomaly)의 일이다.'};
+  }
+  return a;
+}
+
+function manualSteps(fail){
+  const {es,ck,anomaly}=opt, a=[];
+  const endEpoch=(val,improved,isNan)=>{
+    if(es) a.push(S('script','script',isNan?'error':'request', isNan?'조기 종료 코드: nan < best 는 False → "개선 없음"으로만 세어 wait += 1. NaN인지는 따로 검사하지 않았다':(improved?'조기 종료 코드(루프 본문 안): '+val+' < best → best='+val+', wait=0':'조기 종료 코드: '+val+' 는 개선 아님 → wait 1 / 3'),
+      isNan?{es_wait:'1 / 3',hook:'if val_loss < best'}:(improved?{es_best:val,es_wait:'0 / 3',hook:'if val_loss < best'}:{es_wait:'1 / 3',hook:'if val_loss < best'})));
+    if(ck){
+      if(improved) a.push(S('script','disk','request','저장 코드(루프 본문 안): torch.save(model.state_dict(), "best.pt") — 가중치만 저장',{ck_score:val,ck_path:'best.pt',disk:'best.pt'}));
+      else a.push(S('script','script','request',isNan?'저장 코드: nan < best 가 False라 저장하지 않음 (비교식 덕에 우연히 안전)':'저장 코드: 개선 아님 → 저장하지 않음',{}));
+    }
+  };
+  a.push(S('script','script','request','device 결정, model.to(device), optimizer 생성 — 엔지니어링 코드도 스크립트가 직접 쓴다',{hook:'(스크립트) 준비',epoch:'0'}));
+  if(!fail){
+    a.push(S('script','datamodule','request','for x, y in train_loader — 스크립트의 for 문이 batch를 꺼낸다',{hook:'for x, y in train_loader'}));
+    a.push(S('script','script','request','x.to(device), y.to(device) — device 이동도 루프 본문에',{hook:'x.to(device)'}));
+    a.push(S('script','module','request','loss = loss_fn(model(x), y) — 스크립트가 모델을 직접 부른다',{hook:'model(x)'}));
+    a.push(S('module','script','response','loss=2.310',{train_loss:'2.310'}));
+    a.push(S('script','script','request','opt.zero_grad(); loss.backward(); opt.step() — 순서를 스크립트가 정한다',{hook:'loss.backward()',step:'1',weights:'갱신됨 (정상)'}));
+    a.push(S('script','logger','event','writer.add_scalar("train_loss", ...) 를 직접 호출. batch 1~99 반복 — 생략',{step:'100',train_loss:'0.482',hook:'writer.add_scalar'}));
+    a.push(S('script','module','request','검증: model.eval(), torch.no_grad() 를 직접 쓰고(빠뜨리기 쉬움) val_loader를 돈다',{hook:'model.eval()'}));
+    a.push(S('script','datamodule','request','for x, y in val_loader',{hook:'for x, y in val_loader'}));
+    a.push(S('module','script','response','val_loss=0.412. model.train() 으로 되돌리는 것도 스크립트 몫',{val_loss:'0.412',hook:'model.train()'}));
+    endEpoch('0.412',true,false);
+    a.push(S('script','script','request','epoch 1 — for 문이 다시 돈다. val_loss=0.430',{epoch:'1',step:'200',train_loss:'0.391',val_loss:'0.430',hook:'for epoch in range(3)'}));
+    endEpoch('0.430',false,false);
+    a.push(S('script','script','request','epoch 2 — val_loss=0.398',{epoch:'2',step:'300',train_loss:'0.352',val_loss:'0.398',hook:'for epoch in range(3)'}));
+    endEpoch('0.398',true,false);
+    a.push(S('script','script','response','for 문 종료 → 스크립트 끝',{hook:'(스크립트 끝)'}));
+    a.summary={bad:false,text:'완료: 결과는 Trainer와 같다(3 에폭, '+(ck?'best.pt 저장':'저장 없음')+'). 차이는 코드가 사는 곳 — 조기 종료·저장을 더할 때마다 루프 본문을 고쳤고, device·eval 전환도 같은 함수에 섞여 있다.'};
+    return a;
+  }
+  a.push(S('script','script','request','epoch 0: batch 100개 + 검증 정상 완료. val_loss=0.412',{hook:'epoch 0 (정상)',step:'100',train_loss:'0.482',val_loss:'0.412',weights:'갱신됨 (정상)'}));
+  endEpoch('0.412',true,false);
+  a.push(S('script','module','request','epoch 1: loss = loss_fn(model(x), y)',{epoch:'1',hook:'model(x)'}));
+  a.push(S('module','script','error','loss = nan (발산). 스크립트에 NaN 검사 코드를 쓰지 않았다면 그대로 진행한다',{train_loss:'nan'}));
+  if(anomaly){
+    a.push(S('script','script','error','loss.backward(): 직접 켠 torch.autograd.set_detect_anomaly(True) 가 NaN을 내는 backward 연산을 발견 → 오류(RuntimeError)로 스크립트 즉시 종료. 로그 마감·정리는 try/except를 직접 써야 한다',{hook:'loss.backward() → 예외'}));
+    a.summary={bad:true,text:'실패(즉시 중단): anomaly detection이 backward에서 NaN을 잡아 스크립트가 예외로 종료'+(ck?'. best.pt (0.412) 보존':'')+'. 정리 코드는 직접 써야 한다.'};
+    return a;
+  }
+  a.push(S('script','script','request','opt.step() — NaN gradient로 가중치 전체가 NaN. 남은 batch도 그대로 진행',{weights:'NaN',step:'200',hook:'opt.step()'}));
+  a.push(S('script','module','request','검증: NaN 가중치로 val_loss 계산',{hook:'model.eval()'}));
+  a.push(S('module','script','error','val_loss = nan',{val_loss:'nan'}));
+  endEpoch('nan',false,true);
+  a.push(S('script','script','error','epoch 2도 NaN인 채로 진행'+(es?' (wait 2 / 3 — patience에 못 미쳐 멈추지 않음)':''),es?{epoch:'2',step:'300',es_wait:'2 / 3',hook:'for epoch in range(3)'}:{epoch:'2',step:'300',hook:'for epoch in range(3)'}));
+  a.push(S('script','script','error','for 문 종료 → 스크립트가 오류 없이 끝난다',{hook:'(스크립트 끝)'}));
+  a.summary={bad:true,text:'실패(감지 못 함): NaN 검사를 직접 쓰지 않았으므로 3 에폭을 다 돌고 NaN 가중치로 종료'+(es?'. 직접 쓴 patience 코드는 NaN을 "개선 없음"으로만 셌다':'')+(ck?'. best.pt (0.412)는 남음':'')+'. Trainer 쪽에서는 EarlyStopping을 끼우는 것만으로 check_finite가 따라온다.'};
+  return a;
+}
+function buildSteps(){ return opt.loop==='trainer'?trainerSteps(chkFail.checked):manualSteps(chkFail.checked); }
+
+/* ---------- 상태 패널 ---------- */
+function renderState(changed){
+  const T=opt.loop==='trainer', ch=changed||{};
+  const rows=[
+    ['sec',T?'루프 (Trainer가 소유)':'루프 (스크립트가 소유)'],
+    ['hook',T?'지금 호출 중인 훅':'지금 실행 중인 줄','wide'],
+    ['epoch',T?'current_epoch':'epoch'],['step',T?'global_step':'step'],['weights','가중치'],
+    ['train_loss','train_loss'],['val_loss','val_loss'],['should_stop','trainer.should_stop'],
+    ['sec',T?'EarlyStopping 콜백 (patience=3)'+(opt.es?'':' — 끼우지 않음'):'직접 쓴 조기 종료 변수'+(opt.es?'':' — 쓰지 않음')],
+    ['es_wait',T?'wait_count / patience':'wait / 3'],['es_best',T?'best_score':'best'],['es_reason',T?'stopping_reason':'(중단 사유 기록)'],
+    ['sec',T?'ModelCheckpoint 콜백 (save_top_k=1)'+(opt.ck?'':' — 끼우지 않음'):'직접 쓴 저장 코드'+(opt.ck?'':' — 쓰지 않음')],
+    ['ck_score',T?'best_model_score':'저장 당시 val_loss'],['ck_path',T?'best_model_path':'저장 경로','w2'],
+    ['disk','디스크에 있는 파일','wide']
+  ];
+  $('#kv').innerHTML=rows.map(r=>{
+    if(r[0]==='sec') return '<div class="sec">'+esc(r[1])+'</div>';
+    const v=cur[r[0]], bad=/nan|NaN|NON_FINITE/.test(v)||(r[0]==='should_stop'&&v==='True');
+    const off=v==='—'||v==='(없음)'||v==='없음';
+    return '<div class="cell '+(r[2]||'')+(ch[r[0]]?' chg':'')+(bad?' bad':'')+(off?' off':'')+'"><span class="k">'+esc(r[1])+'</span><span class="v">'+esc(v)+'</span></div>';
+  }).join('');
+}
+function renderScript(){
+  const T=opt.loop==='trainer';
+  $('#script-cap').textContent=T?'train.py — 콜백을 끼우면 바뀌는 줄(강조)은 여기뿐. Trainer·Module 코드는 그대로':'train.py — 기능을 더하면 루프 본문(강조)이 늘어난다';
+  $('#script-code').innerHTML=hlCode(scriptCode(true).split('\n').map(l=>l.startsWith('+')?l:'·'+l).join('\n'));
+  $('#script-sub').textContent=T?'fit() 한 줄':'for 문을 직접 소유';
+  $('#dm-sub').textContent=T?'데이터 준비 · DataLoader':'DataLoader (훅 없음)';
+  $('#mod-sub').textContent=T?'training_step · validation_step':'nn.Module (훅 없음)';
+}
+function renderHint(){
+  const T=opt.loop==='trainer', f=chkFail.checked;
+  let h=T?'콜백 체크박스를 켜고 끄면 흐름의 단계 수가 달라지지만 Trainer와 Module 박스의 코드는 변하지 않습니다.':'직접 쓴 루프에서는 프레임워크 박스가 쓰이지 않고, 모든 단계가 train.py 에서 출발합니다.';
+  if(f) h+=' NaN 실패: '+(opt.anomaly?'detect_anomaly가 backward에서 즉시 잡습니다.':(T?(opt.es?'EarlyStopping의 check_finite가 에폭 끝에 잡습니다.':'잡아 줄 플러그인이 없습니다 — EarlyStopping이나 detect_anomaly를 켜서 비교해 보세요.'):'직접 쓴 코드에는 NaN 검사가 없습니다.'));
+  $('#hint').textContent=h;
+}
+
+/* ---------- 다이어그램 ---------- */
+const dia=$('#diagram'), token=$('#token');
+function rectOf(id){ const n=dia.querySelector('.node[data-node="'+id+'"]'); const r=n.getBoundingClientRect(), d=dia.getBoundingClientRect(); return {l:r.left-d.left,t:r.top-d.top,r:r.right-d.left,b:r.bottom-d.top,cx:(r.left+r.right)/2-d.left,cy:(r.top+r.bottom)/2-d.top}; }
+function geom(f,t){
+  const a=rectOf(f), b=rectOf(t);
+  if(a.r<b.l-4){ const m=(a.r+b.l)/2; return {p1:[a.r,a.cy],p2:[b.l,b.cy],d:'M'+a.r+','+a.cy+' C'+m+','+a.cy+' '+m+','+b.cy+' '+b.l+','+b.cy}; }
+  if(b.r<a.l-4){ const m=(b.r+a.l)/2; return {p1:[a.l,a.cy],p2:[b.r,b.cy],d:'M'+a.l+','+a.cy+' C'+m+','+a.cy+' '+m+','+b.cy+' '+b.r+','+b.cy}; }
+  const lo=Math.max(a.l,b.l), hi=Math.min(a.r,b.r); const x1=hi>lo?(lo+hi)/2:a.cx, x2=hi>lo?x1:b.cx;
+  if(a.b<=b.t) return {p1:[x1,a.b],p2:[x2,b.t],d:'M'+x1+','+a.b+' L'+x2+','+b.t};
+  return {p1:[x1,a.t],p2:[x2,b.b],d:'M'+x1+','+a.t+' L'+x2+','+b.b};
+}
+function usedNodes(){ const u=new Set(); steps.forEach(s=>{u.add(s.from);u.add(s.to);}); return u; }
+function drawStatic(){
+  const seen=new Set(); let h='';
+  const used=usedNodes(); const ids=$$('.node').map(n=>n.dataset.node), rc={}; ids.forEach(i=>rc[i]=rectOf(i));
+  const probe=document.createElementNS('http://www.w3.org/2000/svg','path'); $('#edges-static').innerHTML=''; $('#edges-static').appendChild(probe);
+  steps.forEach(s=>{ if(s.from===s.to) return; const k=[s.from,s.to].sort().join('|'); if(seen.has(k)) return; seen.add(k);
+    const d=geom(s.from,s.to).d; probe.setAttribute('d',d); const len=probe.getTotalLength(); let blocked=false;
+    for(let i=1;i<30&&!blocked;i++){ const p=probe.getPointAtLength(len*i/30); blocked=ids.some(o=>used.has(o)&&o!==s.from&&o!==s.to&&p.x>rc[o].l+2&&p.x<rc[o].r-2&&p.y>rc[o].t+2&&p.y<rc[o].b-2); }
+    if(!blocked) h+='<path d="'+d+'" fill="none" stroke="#d9d4c7" stroke-width="1.5"/>'; });
+  $('#edges-static').innerHTML=h;
+  const u=usedNodes(); $$('.node').forEach(n=>n.classList.toggle('dim',!u.has(n.dataset.node)));
+}
+function drawActive(s){
+  const g=$('#edges-active'); if(!s||s.from===s.to){ g.innerHTML=''; return; }
+  const col={request:'#2563a8',response:'#2e7d4f',event:'#7a4fb0',error:'#c0392b'}[s.kind];
+  g.innerHTML='<path d="'+geom(s.from,s.to).d+'" fill="none" stroke="'+col+'" stroke-width="2.5" '+(s.kind==='event'?'stroke-dasharray="6 4" ':'')+'marker-end="url(#ah-'+s.kind+')"/>';
+}
+function clearActive(){ $$('.node').forEach(n=>{ n.classList.remove('act','k-request','k-response','k-event','k-error'); }); }
+function moveToken(s){
+  if(reduce||s.from===s.to){ token.hidden=true; return; }
+  const g=geom(s.from,s.to), dur=Math.round(SPEED[speed]*0.55);
+  token.hidden=false; token.style.background='var(--'+s.kind+')'; token.style.transition='none';
+  token.style.transform='translate('+g.p1[0]+'px,'+g.p1[1]+'px)';
+  token.getBoundingClientRect();
+  token.style.transition='transform '+dur+'ms ease-in-out';
+  token.style.transform='translate('+g.p2[0]+'px,'+g.p2[1]+'px)';
+}
+
+/* ---------- 재생 ---------- */
+const btnOrder=$('#btn-order'), logEl=$('#log');
+function addLog(cls,n,ft,text){
+  const e=$('#log-empty'); if(e) e.remove();
+  const d=document.createElement('div'); d.className='log-line '+cls;
+  d.innerHTML='<span class="n">'+n+'</span><span class="ft">'+esc(ft)+'</span><span>'+esc(text)+'</span>';
+  logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight;
+}
+function applyStep(){
+  if(idx>=steps.length) return false;
+  const s=steps[idx]; idx++;
+  clearActive();
+  const tn=dia.querySelector('.node[data-node="'+s.to+'"]'); tn.classList.add('act','k-'+s.kind);
+  drawActive(s); moveToken(s);
+  const ch={}; Object.keys(s.state).forEach(k=>{ if(cur[k]!==s.state[k]){ ch[k]=true; cur[k]=s.state[k]; } });
+  renderState(ch);
+  addLog('k-'+s.kind,idx,NAMES[s.from]+' → '+NAMES[s.to],s.text);
+  if(idx>=steps.length){ finish(); return false; }
+  return true;
+}
+function finish(){
+  finished=true; playing=false; clearTimeout(timer); btnOrder.disabled=false;
+  addLog('sum'+(steps.summary.bad?' bad':''),'■','결과',steps.summary.text);
+  setTimeout(()=>{ token.hidden=true; },SPEED[speed]*0.6);
+}
+function tick(){ if(!playing) return; if(applyStep()) timer=setTimeout(tick,SPEED[speed]); }
+function reset(){
+  clearTimeout(timer); playing=false; finished=false; idx=0; btnOrder.disabled=false;
+  steps=buildSteps(); cur=initState();
+  clearActive(); token.hidden=true; $('#edges-active').innerHTML='';
+  logEl.innerHTML='<p class="empty" id="log-empty">아직 실행 전입니다. "'+btnOrder.textContent+'"을 누르거나 "다음 단계"로 한 단계씩 보세요.</p>';
+  renderState(); renderScript(); renderHint(); drawStatic();
+  if(selected) showDetail(selected);
+}
+btnOrder.addEventListener('click',()=>{ reset(); playing=true; btnOrder.disabled=true; tick(); });
+$('#btn-step').addEventListener('click',()=>{
+  if(playing){ playing=false; clearTimeout(timer); btnOrder.disabled=false; }
+  if(finished) return;
+  applyStep();
+});
+$('#btn-reset').addEventListener('click',reset);
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{ speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); }));
+chkFail.addEventListener('change',()=>{ chkFail.parentElement.classList.toggle('on',chkFail.checked); reset(); });
+$$('[data-toggle="loop"]').forEach(b=>b.addEventListener('click',()=>{
+  opt.loop=b.dataset.value; $$('[data-toggle="loop"]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  btnOrder.textContent=opt.loop==='trainer'?'fit() 호출':'스크립트 실행'; reset();
+}));
+[['earlystopping','es'],['checkpoint','ck'],['anomaly','anomaly']].forEach(([t,k])=>{
+  const c=$('[data-toggle="'+t+'"]');
+  c.addEventListener('change',()=>{ opt[k]=c.checked; c.parentElement.classList.toggle('on',c.checked); reset(); });
+});
+$$('.node').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+let rz=null; const redraw=()=>{ clearTimeout(rz); rz=setTimeout(()=>{ drawStatic(); if(idx>0&&!finished) drawActive(steps[idx-1]); else if(finished) drawActive(steps[steps.length-1]); },60); };
+window.addEventListener('resize',redraw);
+if(window.ResizeObserver) new ResizeObserver(redraw).observe(dia);
+
+showIntro(); reset();
+})();
+</script>
+</body>
+</html>

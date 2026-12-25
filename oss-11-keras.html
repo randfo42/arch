@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keras 3 내부 구조 — progressive disclosure 와 백엔드 중립</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+h1 .en{color:var(--muted);font-weight:600}
+.lead{margin:0 0 4px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12.5px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.88em;background:var(--surface-2);padding:0 4px;border-radius:4px;overflow-wrap:anywhere}
+a{color:var(--request)}
+.badge{display:inline-block;font-size:12px;line-height:1.5;background:var(--surface-2);border-radius:6px;padding:1px 7px;white-space:nowrap}
+.tag{display:inline-block;font-size:11px;line-height:1.4;border:1px solid var(--border);border-radius:5px;padding:0 5px;color:var(--muted);vertical-align:1px;margin-left:4px;white-space:nowrap}
+.tag.off{border-color:var(--response);color:var(--response)}
+.tag.itp{border-color:var(--event);color:var(--event)}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:1150px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media (max-width:640px){ .principles{grid-template-columns:minmax(0,1fr)} }
+.principle{border-left:3px solid var(--border);padding:2px 0 2px 10px;font-size:13.5px;line-height:1.55}
+.principle.on{border-left-color:var(--accent)}
+.principle b{display:inline;font-size:14px}
+.principle p{margin:3px 0 0}
+.principle .src{color:var(--muted);font-size:12px;margin-top:3px}
+
+/* 컨트롤 바 */
+.controls{display:grid;gap:10px;margin-bottom:14px}
+.crow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.clabel{font-size:13px;color:var(--muted)}
+.seg{display:inline-flex;flex-wrap:wrap}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;border-radius:0;position:relative}
+.seg button:first-child{margin-left:0;border-radius:8px 0 0 8px}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#f8ece6;color:var(--accent);font-weight:600;z-index:1}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn:focus-visible,.seg button:focus-visible,.check input:focus-visible,.node:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{color:var(--muted);cursor:default}
+.scn{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+#scenario-code pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:9px 12px;font-family:var(--mono);font-size:12.5px;line-height:1.6;overflow-x:auto;white-space:pre}
+#scenario-principle{font-size:13.5px;line-height:1.55}
+#scenario-principle .badge{margin:0 4px 4px 0;background:#f8ece6;color:var(--accent);font-weight:600}
+#scenario-principle p{margin:2px 0 0;color:var(--text)}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative}
+.band{position:relative;background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:26px 12px 12px;margin-bottom:22px}
+.band:last-of-type{margin-bottom:10px}
+.band[data-band="user"]{background:#f7f5ef;border-style:dashed}
+.band[data-band="fw"]{background:#ece8f1;border-color:#cfc6dc}
+.band[data-band="adapter"]{background:#e8eef2;border-color:#c5d0d8}
+.band-label{position:absolute;left:10px;top:5px;z-index:3;font-size:11.5px;font-weight:600;color:var(--muted);line-height:1.5;background:inherit;padding:0 4px;border-radius:4px;max-width:calc(100% - 20px)}
+.band-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:18px;row-gap:22px}
+.node{position:relative;z-index:2;font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;cursor:pointer;min-height:62px;word-break:keep-all;display:flex;flex-direction:column;justify-content:center;min-width:0}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13px;line-height:1.3;overflow-wrap:anywhere}
+.node .sb{font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:2px;overflow-wrap:anywhere}
+.node.dim{opacity:.38}
+@media (max-width:1040px){ .band{padding:26px 8px 10px} .band-grid{column-gap:10px} .node{padding:8px 8px} .node.selected,.node.active{padding:7px 7px} .node .nm{font-size:12px} .node .sb{font-size:11px} }
+.node.selected{border:2px solid var(--accent);padding:9px 11px}
+.node.active{border-width:2px;border-style:solid;padding:9px 11px;opacity:1}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ebf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+#wires{position:absolute;left:0;top:0;z-index:1;pointer-events:none;overflow:visible}
+.edge line{stroke:#b9b2a2;stroke-width:1.2}
+.edge polygon{fill:#b9b2a2}
+.edge.done line{stroke:#8d8676}
+.edge.done polygon{fill:#8d8676}
+.edge.active line{stroke-width:2.6}
+.edge.active.request line{stroke:var(--request)} .edge.active.request polygon{fill:var(--request)}
+.edge.active.response line{stroke:var(--response)} .edge.active.response polygon{fill:var(--response)}
+.edge.active.event line{stroke:var(--event);stroke-dasharray:5 3} .edge.active.event polygon{fill:var(--event)}
+.edge.active.error line{stroke:var(--error)} .edge.active.error polygon{fill:var(--error)}
+#token{position:absolute;left:0;top:0;z-index:4;transform:translate(-50%,-50%);padding:2px 9px;border-radius:8px;color:#fff;font-family:var(--mono);font-size:11.5px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted);line-height:1.4}
+.legend div{display:flex;align-items:center;gap:6px}
+.sw{flex:none;width:22px;height:4px;border-radius:2px}
+.diag-note{font-size:12.5px;color:var(--muted);margin:0 0 10px}
+
+/* 내부 상태 */
+.state-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:1000px){ .state-body{grid-template-columns:minmax(0,1fr)} }
+.st-title{font-size:12.5px;color:var(--muted);margin-bottom:6px}
+table.st{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+table.st th,table.st td{border-bottom:1px solid var(--surface-2);padding:4px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+table.st th{font-weight:600;color:var(--muted);width:38%;font-size:12.5px}
+table.st td{font-family:var(--mono);font-size:12px}
+table.st tr.chg td{background:#fbf1d9;outline:1px solid #e2c46c;outline-offset:-1px}
+table.fig th{width:auto}
+table.fig thead th{font-size:12px}
+table.fig td{font-family:var(--font);font-size:12.5px}
+table.fig .who-k{color:var(--request);font-weight:600}
+table.fig .who-u{color:var(--accent);font-weight:600}
+table.fig .who-n{color:var(--muted)}
+table.fig tr.now td, table.fig tr.now th{background:#f8ece6}
+table.fig td.now, table.fig th.now{background:#f8ece6}
+table.fig td code{font-size:11.5px}
+
+/* 상세 패널 */
+#detail{min-height:300px;min-width:0}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px}
+#detail ul{margin:0;padding-left:18px}
+#detail li{margin-bottom:6px}
+pre.code{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6}
+pre.code code{font-family:inherit;font-size:inherit;white-space:pre;background:none;padding:0;overflow-wrap:normal}
+.tk-c{color:#8b93a5}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:14px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+.note{margin-top:12px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--surface-2);border-radius:0 8px 8px 0;font-size:13.5px}
+
+/* 로그 */
+.block{margin-top:16px}
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:26px 200px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px}
+.log-line .path{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.log-line.request .path{color:var(--request)} .log-line.response .path{color:var(--response)}
+.log-line.event .path{color:var(--event)} .log-line.error .path{color:var(--error)}
+.log-line.error .tx{color:var(--error)}
+.log-line.summary{background:var(--surface-2);border-radius:6px;padding:6px 8px;font-weight:600;grid-template-columns:26px minmax(0,1fr)}
+@media (max-width:700px){ .log-line{grid-template-columns:26px minmax(0,1fr)} .log-line .path{grid-column:2} .log-line .tx{grid-column:2} }
+
+/* 요약·대비 */
+.cards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h2{font-size:16px;margin:0 0 6px;line-height:1.4}
+.cards p{margin:0}
+.label.pro{color:var(--response)} .label.con{color:var(--error)}
+.contrast{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media (max-width:900px){ .contrast{grid-template-columns:minmax(0,1fr)} }
+.contrast h3{font-size:14.5px;margin:0 0 4px}
+.contrast p{margin:0;font-size:14px}
+.sources{margin:0;padding-left:18px;font-size:13.5px}
+.sources li{margin-bottom:3px;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Keras 3 <span class="en">— 쉬운 길에서 시작해 필요한 만큼만 내려가는 구조</span></h1>
+  <p class="lead">Keras 는 <code>model.fit()</code> 한 줄에서 시작해 한 스텝, 그다음 루프 전체까지 단계적으로 직접 쓸 수 있게 열어 두고, 그 아래의 실제 계산은 JAX·PyTorch·TensorFlow 중 고른 백엔드에 맡기는 딥러닝 API 입니다.</p>
+  <p class="ver">Keras 3.16.0 (PyPI 2026-12-03 배포, Python 3.11 이상) 소스 기준 · JAX 0.12.2 / PyTorch 2.16.0 / TensorFlow 2.22.1 (CPU) 위에서 실행해 확인</p>
+</header>
+
+<section id="context" class="panel" aria-label="설계 철학">
+  <p class="label">설계 철학</p>
+  <div class="principles">
+    <div class="principle" data-p="pd">
+      <b>Progressive disclosure of complexity</b><span class="tag off">공식</span>
+      <p>높은 수준에서 낮은 수준으로 <b>단계적으로</b> 내려갈 수 있어야 하고, 내려갈 때 절벽에서 떨어지면 안 된다. 통제권을 얻는 만큼만 편의를 내준다.</p>
+      <div class="src">출처: keras.io 가이드 "Customizing what happens in fit()" 도입부, "Keras 3" 소개 · 보이는 곳: fit → train_step → 직접 루프</div>
+    </div>
+    <div class="principle" data-p="neutral">
+      <b>백엔드 중립 — 코드 한 벌</b><span class="tag off">공식</span>
+      <p><code>keras.ops</code> 만 쓰면 같은 레이어·모델 코드가 JAX·PyTorch·TensorFlow 에서 그대로 돈다. 백엔드는 import 전에 한 번 고른다.</p>
+      <div class="src">출처: keras.io "Keras 3" 소개, "Getting started" · 보이는 곳: 백엔드 토글, "백엔드 중립 레이어"</div>
+    </div>
+    <div class="principle" data-p="state">
+      <b>상태는 객체에, 필요하면 함수형으로</b><span class="tag itp">해석</span>
+      <p>가중치는 <code>Variable</code> 객체가 들고 있고, 순수 함수가 필요한 JAX 에서는 <code>stateless_call</code> 이 그 상태를 인자·반환값으로 바꿔 준다.</p>
+      <div class="src">근거: <code>Variable</code> docstring 의 "functionalization", <code>StatelessScope</code>, JAX trainer 소스 · 보이는 곳: JAX 백엔드의 학습 시나리오</div>
+    </div>
+    <div class="principle" data-p="graph">
+      <b>모델은 층의 그래프(자료구조)</b><span class="tag off">공식</span>
+      <p>Functional 모델은 "코드가 아니라 자료구조"다. 그래서 정의하는 순간 shape 을 검증하고, 그려 보고, 코드 없이 복원할 수 있다.</p>
+      <div class="src">출처: keras.io "The Functional API" · 보이는 곳: "모델 정의 3가지"</div>
+    </div>
+  </div>
+</section>
+
+<section class="panel controls" aria-label="컨트롤">
+  <div class="crow">
+    <span class="clabel">시나리오</span>
+    <div id="scenario" class="seg" role="group" aria-label="시나리오 선택">
+      <button type="button" data-scenario="fit" aria-pressed="true">① fit() 그대로</button>
+      <button type="button" data-scenario="step" aria-pressed="false">② train_step 오버라이드</button>
+      <button type="button" data-scenario="loop" aria-pressed="false">③ 직접 쓴 루프</button>
+      <button type="button" data-scenario="ops" aria-pressed="false">백엔드 중립 레이어</button>
+      <button type="button" data-scenario="models" aria-pressed="false">모델 정의 3가지</button>
+    </div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"><pre></pre></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="crow">
+    <button type="button" class="btn primary" id="btn-order">실행</button>
+    <button type="button" class="btn" id="btn-step">다음 단계</button>
+    <button type="button" class="btn" id="btn-reset">리셋</button>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="clabel">속도</span>
+    <div id="speed" class="seg" role="group" aria-label="속도">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="clabel">백엔드 (KERAS_BACKEND)</span>
+    <div class="seg" role="group" aria-label="백엔드 전환">
+      <button type="button" data-toggle="backend" data-value="jax" aria-pressed="true">JAX</button>
+      <button type="button" data-toggle="backend" data-value="torch" aria-pressed="false">PyTorch</button>
+      <button type="button" data-toggle="backend" data-value="tensorflow" aria-pressed="false">TensorFlow</button>
+    </div>
+    <label class="check" id="fail-wrap"><input type="checkbox" id="chk-fail"> <span id="fail-label">실패 변형</span></label>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" class="panel" aria-label="구조와 흐름">
+      <p class="label">구조와 흐름</p>
+      <p class="diag-note" id="diag-note"></p>
+      <svg id="wires" aria-hidden="true"></svg>
+
+      <div class="band" data-band="user">
+        <div class="band-label">사용자 코드 — 아래로 갈수록 더 많이 직접 쓴다</div>
+        <div class="band-grid">
+          <button type="button" class="node" data-node="user"><span class="nm">학습 스크립트</span><span class="sb">compile · fit 호출</span></button>
+          <button type="button" class="node" data-node="ulayer"><span class="nm">내 Layer · Model</span><span class="sb">call() 에서 keras.ops</span></button>
+          <button type="button" class="node" data-node="ustep"><span class="nm">내 train_step</span><span class="sb">한 스텝만 오버라이드</span></button>
+          <button type="button" class="node" data-node="uloop"><span class="nm">내 학습 루프</span><span class="sb">fit 없이 전부 직접</span></button>
+        </div>
+      </div>
+
+      <div class="band" data-band="common">
+        <div class="band-label">Keras 공통 계층 (keras/src) — 프레임워크를 import 하지 않는다</div>
+        <div class="band-grid">
+          <button type="button" class="node" data-node="model"><span class="nm">Model</span><span class="sb">= Trainer + Layer</span></button>
+          <button type="button" class="node" data-node="layer"><span class="nm">Layer · Operation</span><span class="sb">__call__ · stateless_&#8203;call</span></button>
+          <button type="button" class="node" data-node="opt"><span class="nm">Optimizer · Loss · Metric</span><span class="sb">apply / stateless_&#8203;apply</span></button>
+          <button type="button" class="node" data-node="iter"><span class="nm">EpochIterator · Callbacks</span><span class="sb">배치 순회 · 콜백 호출</span></button>
+          <button type="button" class="node" data-node="func"><span class="nm">Functional</span><span class="sb">KerasTensor · Node 그래프</span></button>
+          <button type="button" class="node" data-node="ops"><span class="nm">keras.ops</span><span class="sb">NumPy 식 연산 이름</span></button>
+          <button type="button" class="node" data-node="var"><span class="nm">Variable</span><span class="sb">상태가 사는 곳 · Stateless&#8203;Scope</span></button>
+        </div>
+      </div>
+
+      <div class="band" data-band="adapter">
+        <div class="band-label" id="adapter-label">Keras 백엔드 어댑터 (keras/src/backend/jax/)</div>
+        <div class="band-grid">
+          <button type="button" class="node" data-node="config"><span class="nm">backend 선택</span><span class="sb">import 시 1회 결정</span></button>
+          <button type="button" class="node" data-node="bops"><span class="nm">backend.ops</span><span class="sb" id="sb-bops">jax/ops/numpy.py</span></button>
+          <button type="button" class="node" data-node="btrainer" style="grid-column:4"><span class="nm">backend Trainer</span><span class="sb" id="sb-btrainer">jax/trainer.py — fit 루프</span></button>
+        </div>
+      </div>
+
+      <div class="band" data-band="fw">
+        <div class="band-label" id="fw-label">프레임워크 (Keras 밖) — JAX</div>
+        <div class="band-grid">
+          <button type="button" class="node" data-node="fw" style="grid-column:2"><span class="nm" id="nm-fw">JAX 텐서 연산</span><span class="sb" id="sb-fw">jnp.matmul …</span></button>
+          <button type="button" class="node" data-node="ad" style="grid-column:3"><span class="nm" id="nm-ad">자동 미분 · 컴파일</span><span class="sb" id="sb-ad">value_and_grad · jax.jit</span></button>
+        </div>
+      </div>
+
+      <div class="legend" aria-label="범례">
+        <div><span class="sw" style="background:var(--request)"></span>요청(호출)</div>
+        <div><span class="sw" style="background:var(--response)"></span>응답(반환)</div>
+        <div><span class="sw" style="background:var(--event)"></span>이벤트(콜백 · import 시 바인딩)</div>
+        <div><span class="sw" style="background:var(--error)"></span>실패</div>
+        <div>흐린 박스 = 이 시나리오에서 쓰이지 않음</div>
+      </div>
+      <div id="token" aria-hidden="true"></div>
+    </section>
+
+    <section id="state" class="panel" aria-label="내부 상태">
+      <p class="label">내부 상태</p>
+      <div class="state-body">
+        <div><div class="st-title" id="fig-title"></div><div id="fig"></div></div>
+        <div><div class="st-title" id="st-title">단계마다 바뀌는 값 (방금 바뀐 줄은 노란색)</div><table class="st" id="st-table"><tbody></tbody></table></div>
+      </div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-live="polite"></aside>
+</div>
+
+<section class="panel block" aria-label="단계별 로그">
+  <p class="label">단계별 로그</p>
+  <div id="log"><div class="empty">아직 로그가 없습니다. 실행을 누르면 자동으로, 다음 단계를 누르면 한 단계씩 진행합니다.</div></div>
+</section>
+
+<div class="cards">
+  <section class="panel">
+    <p class="label pro">장점</p>
+    <h2>내려간 층만 직접 쓰고, 그 아래·위는 그대로 재사용한다</h2>
+    <p><code>train_step</code> 만 바꿔도 배치 순회·콜백·진행바·컴파일은 <code>fit()</code> 이 계속 해 주고, 루프를 통째로 써도 모델·옵티마이저·loss 객체는 그대로 쓴다. 시나리오 ①②③에서 "누가 무엇을 맡는가" 표가 한 칸씩만 사용자 쪽으로 넘어가는 것이 이 원칙이다. 레이어 코드를 <code>keras.ops</code> 로만 쓰면 백엔드를 바꿔도 그 코드는 고칠 것이 없다.</p>
+  </section>
+  <section class="panel">
+    <p class="label con">이 철학의 대가</p>
+    <h2>한 층 내려가는 순간 백엔드 중립이 깨지고, Keras 는 같은 루프를 세 벌 유지한다</h2>
+    <p><code>fit()</code> 까지는 백엔드와 무관하지만 <code>train_step</code> 부터는 백엔드마다 시그니처와 내용이 다르다(JAX 는 <code>train_step(self, state, data)</code>, 나머지는 <code>train_step(self, data)</code>) — 그래서 공식 가이드도 백엔드별로 따로 있다. Keras 쪽에서는 <code>backend/*/trainer.py</code> 가 백엔드마다 따로 있고(3.16.0 기준 jax 1258줄 · tensorflow 1006줄 · torch 750줄), 호출 스택이 공통 계층 → 어댑터 → 프레임워크 세 겹이라 오류를 따라가기가 길다. <code>keras.ops</code> 밖의 프레임워크 함수를 한 번 쓰면 그 레이어는 그 백엔드 전용이 된다.</p>
+  </section>
+</div>
+
+<section class="panel block" aria-label="철학이 다른 라이브러리">
+  <p class="label">철학이 다른 라이브러리</p>
+  <div class="contrast">
+    <div>
+      <h3>PyTorch <a href="oss-06-pytorch-nn-module.html" target="_blank">시뮬레이터 열기</a></h3>
+      <p>학습 루프를 사용자가 쓰는 것이 기본이고 <code>nn.Module</code> 에는 <code>fit()</code> 이 없다. Keras 는 반대로 <code>fit()</code> 이 기본이고 루프는 내려가야 나온다. Keras 의 PyTorch 백엔드에서 "직접 쓴 루프"는 사실상 그 PyTorch 루프와 같은 모양이 된다.</p>
+    </div>
+    <div>
+      <h3>scikit-learn <a href="oss-09-scikit-learn.html" target="_blank">시뮬레이터 열기</a></h3>
+      <p><code>fit</code>/<code>predict</code> 규약 하나를 모든 추정기에 똑같이 적용하는 일관성이 우선이다. Keras 의 <code>fit()</code> 은 겉모습은 닮았지만, 그 안쪽(<code>train_step</code>, 루프)을 단계적으로 여는 통로를 공식 경로로 둔다는 점이 다르다.</p>
+    </div>
+    <div>
+      <h3>JAX <a href="oss-08-jax.html" target="_blank">시뮬레이터 열기</a></h3>
+      <p>순수 함수와 명시적 상태가 기본값이다. Keras 는 객체가 상태를 드는 쪽을 기본으로 두고, JAX 위에서만 <code>stateless_call</code> 과 state 튜플로 그 차이를 메운다 — 백엔드를 JAX 로 두고 시나리오 ①을 돌리면 그 번역 과정이 보인다.</p>
+    </div>
+  </div>
+</section>
+
+<section class="panel block" aria-label="참고 출처">
+  <p class="label">참고 출처 (실제로 확인한 것)</p>
+  <ul class="sources">
+    <li><a href="https://keras.io/keras_3/" target="_blank" rel="noopener">keras.io — Keras 3 소개</a> (progressive disclosure, keras.ops, 지원 백엔드)</li>
+    <li><a href="https://keras.io/getting_started/" target="_blank" rel="noopener">keras.io — Getting started</a> (KERAS_BACKEND, import 뒤에는 변경 불가)</li>
+    <li><a href="https://keras.io/guides/custom_train_step_in_jax/" target="_blank" rel="noopener">Customizing what happens in fit() with JAX</a> · <a href="https://keras.io/guides/custom_train_step_in_torch/" target="_blank" rel="noopener">PyTorch</a> · <a href="https://keras.io/guides/custom_train_step_in_tensorflow/" target="_blank" rel="noopener">TensorFlow</a></li>
+    <li><a href="https://keras.io/guides/writing_a_custom_training_loop_in_jax/" target="_blank" rel="noopener">Writing a training loop from scratch in JAX</a> · <a href="https://keras.io/guides/writing_a_custom_training_loop_in_torch/" target="_blank" rel="noopener">PyTorch</a> · <a href="https://keras.io/guides/writing_a_custom_training_loop_in_tensorflow/" target="_blank" rel="noopener">TensorFlow</a></li>
+    <li><a href="https://keras.io/guides/functional_api/" target="_blank" rel="noopener">keras.io — The Functional API</a></li>
+    <li><a href="https://pypi.org/project/keras/3.16.0/" target="_blank" rel="noopener">PyPI keras 3.16.0</a> — wheel 을 풀어 읽은 소스: <code>keras/src/backend/config.py</code>, <code>backend/__init__.py</code>, <code>backend/{jax,torch,tensorflow}/trainer.py</code>, <code>trainers/trainer.py</code>, <code>models/model.py</code>, <code>models/sequential.py</code>, <code>ops/operation.py</code>, <code>ops/numpy.py</code>, <code>layers/layer.py</code>, <code>backend/common/variables.py</code>, <code>callbacks/callback.py</code></li>
+    <li><a href="https://github.com/keras-team/keras" target="_blank" rel="noopener">github.com/keras-team/keras</a> — 소스 저장소</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+var $=function(s){return document.querySelector(s)}, $$=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function fmt(s){return esc(s).replace(/`([^`]+)`/g,'<code>$1</code>')}
+function hl(code){return code.split('\n').map(function(l){return esc(l).replace(/(#.*)$/,'<span class="tk-c">$1</span>')}).join('\n')}
+
+/* ---------- 백엔드별 사실 ---------- */
+var BK={
+  jax:{id:'jax',label:'JAX',dir:'jax',mat:'jnp.matmul',tensor:'jax Array',varv:'jax Array (불변 배열)',layerParent:'JaxLayer (기본은 object)',
+       adSub:'value_and_grad · jax.jit',fwSub:'jnp.matmul … 순수 함수',foreign:'torch.matmul',
+       foreignErr:"TypeError: matmul(): argument 'input' (position 1) must be Tensor, not ArrayImpl",
+       sigErr:'TypeError: train_step() takes 2 positional arguments but 3 were given',sigFrom:'TF·PyTorch 가이드의 `train_step(self, data)`'},
+  torch:{id:'torch',label:'PyTorch',dir:'torch',mat:'torch.matmul',tensor:'torch.Tensor',varv:'torch.nn.Parameter',layerParent:'TorchLayer (torch.nn.Module)',
+       adSub:'backward() · torch.compile',fwSub:'torch.matmul … autograd 기록',foreign:'jnp.matmul',
+       foreignErr:'TypeError: Error interpreting argument to matmul as an abstract array',
+       sigErr:"TypeError: train_step() missing 1 required positional argument: 'data'",sigFrom:'JAX 가이드의 `train_step(self, state, data)`'},
+  tensorflow:{id:'tensorflow',label:'TensorFlow',dir:'tensorflow',mat:'tf.matmul',tensor:'tf.Tensor (EagerTensor)',varv:'tf.Variable',layerParent:'TFLayer (KerasAutoTrackable)',
+       adSub:'tf.GradientTape · tf.function',fwSub:'tf.matmul … 테이프·그래프',foreign:'jnp.matmul',
+       foreignErr:'TypeError: Error interpreting argument to matmul as an abstract array',
+       sigErr:"TypeError: train_step() missing 1 required positional argument: 'data'",sigFrom:'JAX 가이드의 `train_step(self, state, data)`'}
+};
+
+/* ---------- 박스 상세 ---------- */
+var NODES={
+user:{name:'학습 스크립트',kind:'사용자 코드',
+  role:'모델을 만들고 `compile()`·`fit()` 을 부르는 가장 바깥 코드입니다. 백엔드는 `import keras` 전에 환경변수로 한 번 고르고, 그 뒤에는 바꿀 수 없습니다. 이 층에만 머무르면 코드에 프레임워크 이름이 한 번도 나오지 않습니다.',
+  code:function(b){return 'import os\nos.environ["KERAS_BACKEND"] = "'+b.id+'"   # import 전에만 유효\nimport keras\n\nmodel = keras.Sequential([keras.Input((8,)), keras.layers.Dense(1)])\nmodel.compile(optimizer="sgd", loss="mse")\nmodel.fit(x, y, batch_size=16, epochs=1)   # 가장 쉬운 길'},
+  knows:'Keras 공개 API(Model, layers, compile, fit)',unknown:'fit 안에서 어떤 프레임워크 함수가 불리는지'},
+ulayer:{name:'내 Layer · Model',kind:'사용자 코드',
+  role:'직접 만든 레이어나 서브클래스 모델입니다. `call()` 안의 계산을 `keras.ops` 로만 쓰면 이 클래스는 어떤 백엔드에서도 그대로 동작합니다. 가중치는 `build()` 에서 `add_weight()` 로 만들며, 첫 호출 때 입력 shape 을 보고 한 번 실행됩니다.',
+  code:function(){return 'from keras import ops\n\nclass MyDense(keras.Layer):\n    def __init__(self, units):\n        super().__init__(); self.units = units\n    def build(self, input_shape):      # 첫 호출 때 한 번\n        self.w = self.add_weight(shape=(input_shape[-1], self.units))\n    def call(self, x):                 # keras.ops 만 사용\n        return ops.matmul(x, self.w)'},
+  knows:'keras.ops 의 연산 이름, 자기 가중치',unknown:'지금 백엔드가 무엇인지, 텐서의 실제 타입'},
+ustep:{name:'내 train_step',kind:'사용자 코드 · 백엔드별로 모양이 다름',
+  role:'`fit()` 이 배치마다 부르는 메서드를 덮어쓴 것입니다. 한 스텝의 forward·gradient·갱신만 내 코드가 되고, 배치 순회·콜백·컴파일은 계속 `fit()` 이 합니다. 이 층부터는 백엔드의 미분 방식이 코드에 드러나므로 백엔드마다 다르게 써야 합니다.',
+  code:function(b){
+    if(b.id==='jax') return 'class CustomModel(keras.Model):\n    def train_step(self, state, data):          # JAX: state 가 인자\n        tv, ntv, ov, mv = state\n        x, y, sw = keras.utils.unpack_x_y_sample_weight(data)\n        # compute_loss_and_updates 는 가이드처럼 이 클래스에 직접 정의\n        grad_fn = jax.value_and_grad(self.compute_loss_and_updates, has_aux=True)\n        (loss, (y_pred, ntv, mv)), grads = grad_fn(tv, ntv, mv, x, y, sw, training=True)\n        tv, ov = self.optimizer.stateless_apply(ov, grads, tv)\n        # 단순화: 메트릭 갱신 생략 — 이대로면 fit 로그의 loss 가 0.0. 가이드는 metric.stateless_update_state 로 mv 를 갱신\n        return {"loss": loss}, (tv, ntv, ov, mv)   # 상태를 돌려준다';
+    if(b.id==='torch') return 'class CustomModel(keras.Model):\n    def train_step(self, data):                 # torch: data 만 받는다\n        x, y = data\n        self.zero_grad(); y_pred = self(x, training=True)\n        loss = self.compute_loss(y=y, y_pred=y_pred)\n        loss.backward()                         # gradient 는 Parameter.grad 에\n        grads = [v.value.grad for v in self.trainable_weights]\n        with torch.no_grad(): self.optimizer.apply(grads, self.trainable_weights)\n        for m in self.metrics: m.update_state(loss) if m.name == "loss" else m.update_state(y, y_pred)\n        return {m.name: m.result() for m in self.metrics}   # 갱신을 빼면 로그의 loss 가 0.0';
+    return 'class CustomModel(keras.Model):\n    def train_step(self, data):                 # TF: data 만 받는다\n        x, y = data\n        with tf.GradientTape() as tape:\n            y_pred = self(x, training=True)\n            loss = self.compute_loss(y=y, y_pred=y_pred)\n        grads = tape.gradient(loss, self.trainable_variables)\n        self.optimizer.apply(grads, self.trainable_variables)\n        for m in self.metrics: m.update_state(loss) if m.name == "loss" else m.update_state(y, y_pred)\n        return {m.name: m.result() for m in self.metrics}   # 갱신을 빼면 로그의 loss 가 0.0';
+  },
+  knows:'한 배치의 data, 자기 모델·옵티마이저, 백엔드의 미분 방식',unknown:'epoch·배치 순회, 콜백, 컴파일 여부(fit 이 처리)'},
+uloop:{name:'내 학습 루프',kind:'사용자 코드 · 백엔드별로 모양이 다름',
+  role:'`fit()` 을 쓰지 않고 epoch·배치 순회까지 직접 쓴 코드입니다. 모델·옵티마이저·loss 객체는 Keras 것을 그대로 쓰지만 backend Trainer 와 콜백은 전혀 거치지 않습니다. 컴파일(`jax.jit`, `tf.function`)도 원하면 직접 겁니다.',
+  code:function(b){
+    if(b.id==='jax') return '@jax.jit\ndef train_step(state, data):   # 상태가 인자로 들어와 반환값으로 나간다\n    tv, ntv, ov = state\n    (loss, ntv), grads = grad_fn(tv, ntv, *data)\n    tv, ov = optimizer.stateless_apply(ov, grads, tv)\n    return loss, (tv, ntv, ov)\n\nfor data in dataset:\n    loss, state = train_step(state, data)\n# 끝난 뒤 variable.assign(value) 로 모델에 되돌려 쓴다';
+    if(b.id==='torch') return 'for inputs, targets in train_dataloader:\n    logits = model(inputs)                  # Keras 모델 = torch Module\n    loss = loss_fn(targets, logits)         # Keras loss: y_true 가 먼저\n    model.zero_grad()\n    loss.backward()\n    grads = [v.value.grad for v in model.trainable_weights]\n    with torch.no_grad():\n        optimizer.apply(grads, model.trainable_weights)';
+    return 'for x, y in train_dataset:\n    with tf.GradientTape() as tape:         # forward 를 테이프에 기록\n        logits = model(x, training=True)\n        loss_value = loss_fn(y, logits)\n    grads = tape.gradient(loss_value, model.trainable_weights)\n    optimizer.apply(grads, model.trainable_weights)\n# 콜백·진행바·메트릭은 필요하면 직접 만든다';
+  },
+  knows:'전부 — 데이터 순회, 미분, 갱신 시점',unknown:'없음. 대신 fit 이 주던 콜백·진행바·History 가 없다'},
+model:{name:'Model',kind:'Keras 공통 계층 · keras/src/models/model.py',
+  role:'`Layer` 에 학습 기능(`Trainer`)을 얹은 클래스입니다. 클래스 본문은 공통 코드지만 부모 `Trainer` 는 import 시점에 백엔드별 구현 중 하나로 정해집니다. `keras.Model(inputs, outputs)` 처럼 부르면 `__new__` 가 `Functional` 인스턴스를 돌려주고, `Sequential` 도 `Model` 의 서브클래스입니다.',
+  code:function(){return '# keras/src/models/model.py (단순화)\nif config.backend() == "tensorflow":\n    from keras.src.backend.tensorflow.trainer import Trainer\nelif config.backend() == "jax":\n    from keras.src.backend.jax.trainer import Trainer\nelif config.backend() == "torch":\n    from keras.src.backend.torch.trainer import Trainer\n\nclass Model(Trainer, Layer):   # fit 은 Trainer 에서, __call__ 은 Layer 에서\n    ...'},
+  knows:'자기 레이어 목록, compile 로 받은 optimizer·loss',unknown:'fit 루프의 내용(부모 Trainer 가 백엔드별로 따로 가진다)'},
+layer:{name:'Layer · Operation',kind:'Keras 공통 계층 · layers/layer.py, ops/operation.py',
+  role:'`__call__` 이 지연 `build`, 심볼릭/즉시 실행 분기, `call()` 위임을 맡습니다. `stateless_call` 은 같은 `call()` 을 `StatelessScope` 안에서 돌려, 변수 값을 인자로 받고 바뀐 값을 반환값으로 내보냅니다. 부모 `BackendLayer` 는 백엔드별로 다르며 PyTorch 에서는 `torch.nn.Module` 입니다.',
+  code:function(){return 'class Operation:                                  # 단순화\n    def __call__(self, *args, **kwargs):\n        if any_symbolic_tensors(args, kwargs):\n            return self.symbolic_call(*args, **kwargs)   # 그래프만 기록\n        return self._dispatch_call(*args, **kwargs)      # 실제 call()\n\nclass Layer(BackendLayer, Operation):\n    def stateless_call(self, trainable_variables, non_trainable_variables, *args):\n        with StatelessScope(state_mapping=mapping) as scope:\n            outputs = self._dispatch_call(*args)'},
+  knows:'자기 Variable 들, 입력이 심볼릭인지 여부',unknown:'누가 자기를 부르는지(fit 인지 사용자 루프인지)'},
+opt:{name:'Optimizer · Loss · Metric',kind:'Keras 공통 계층',
+  role:'갱신 규칙과 손실·지표 계산을 담는 공통 객체들입니다. 옵티마이저와 메트릭은 같은 로직에 얼굴이 둘입니다: 변수를 제자리에서 고치는 `apply` / `update_state` 와, 새 값을 돌려주는 `stateless_apply` / `stateless_update_state`. TF·PyTorch 경로는 앞의 것을, JAX 경로는 뒤의 것을 씁니다.',
+  code:function(){return '# 상태를 가진 호출: 변수를 제자리에서 갱신 (TF·PyTorch 경로)\noptimizer.apply(grads, model.trainable_weights)\n\n# 상태 없는 호출: 새 값을 돌려준다 (JAX 경로)\ntrainable_variables, optimizer_variables = optimizer.stateless_apply(\n    optimizer_variables, grads, trainable_variables\n)\n# 메트릭도 같은 쌍: update_state / stateless_update_state'},
+  knows:'gradient 와 변수 목록, 자기 내부 변수(모멘텀 등)',unknown:'gradient 가 어떤 방식으로 계산됐는지'},
+iter:{name:'EpochIterator · Callbacks',kind:'Keras 공통 계층 · trainers/, callbacks/',
+  role:'`EpochIterator` 는 NumPy 배열, `tf.data.Dataset`, PyTorch `DataLoader` 등을 받아 배치 단위로 내놓고, `CallbackList` 는 배치·epoch 경계에서 콜백을 부릅니다. `fit()` 이 주는 편의의 대부분이 여기 있고, 직접 쓴 루프에서는 통째로 빠집니다.',
+  code:function(){return '# 백엔드 Trainer.fit 의 뼈대 (단순화)\ncallbacks.on_train_begin()\nfor epoch in range(initial_epoch, epochs):\n    callbacks.on_epoch_begin(epoch)\n    for begin_step, end_step, data in epoch_iterator:\n        callbacks.on_train_batch_begin(begin_step)\n        logs = self.train_function(data)      # 여기만 train_step\n        callbacks.on_train_batch_end(end_step, logs)\n    callbacks.on_epoch_end(epoch, epoch_logs)'},
+  knows:'데이터 소스의 종류, 배치 크기, 등록된 콜백',unknown:'한 스텝 안에서 무슨 계산을 하는지'},
+func:{name:'Functional',kind:'Keras 공통 계층 · models/functional.py, ops/function.py',
+  role:'`KerasTensor`(값 없이 shape·dtype 만 가진 자리표)에 레이어를 호출할 때마다 `Node` 가 기록되어 층의 그래프가 됩니다. 실행할 때는 `_run_through_graph` 가 깊이 순서로 각 레이어를 호출합니다. `Sequential` 도 내부에 이 `Functional` 을 만들어 `_functional` 에 넣어 두고 위임합니다.',
+  code:function(){return 'inputs = keras.Input(shape=(8,))          # KerasTensor: 값 없이 shape·dtype 만\nx = keras.layers.Dense(4)(inputs)         # 계산 대신 Node 가 기록된다\noutputs = keras.layers.Dense(1)(x)\nmodel = keras.Model(inputs, outputs)      # 실제 타입은 Functional\n\n# 실행: Functional.call → _run_through_graph (단순화)\nfor node in nodes_sorted_by_depth:\n    tensor_dict[id(node.outputs)] = node.operation(*args)'},
+  knows:'어떤 레이어가 어떤 순서로 이어지는지, 각 지점의 shape',unknown:'실제 텐서 값, 백엔드'},
+ops:{name:'keras.ops',kind:'Keras 공통 계층 · keras/src/ops/',
+  role:'NumPy 식 이름을 가진 연산 모음이자 백엔드 중립의 관문입니다. 각 함수는 입력이 심볼릭이면 그래프용 `Operation` 을 기록하고, 아니면 현재 백엔드의 같은 이름 함수로 넘깁니다. 레이어 코드가 아는 가장 낮은 층이 여기입니다.',
+  code:function(){return '# keras/src/ops/numpy.py\n@keras_export(["keras.ops.matmul", "keras.ops.numpy.matmul"])\ndef matmul(x1, x2):\n    if any_symbolic_tensors((x1, x2)):\n        return Matmul().symbolic_call(x1, x2)   # Functional 그래프용\n    return backend.ops.numpy.matmul(x1, x2)     # 현재 백엔드 구현으로\n\nclass Matmul(Operation):\n    def call(self, x1, x2):\n        return backend.ops.numpy.matmul(x1, x2)'},
+  knows:'연산의 이름과 출력 shape·dtype 규칙',unknown:'`backend` 가 어느 프레임워크인지(import 때 이미 정해져 있다)'},
+'var':{name:'Variable',kind:'Keras 공통 계층 · backend/common/',
+  role:'가중치·옵티마이저 상태·메트릭 누적값이 사는 곳입니다. 값의 실체는 백엔드 텐서(jax Array / `torch.nn.Parameter` / `tf.Variable`)입니다. `StatelessScope` 안에서는 `value` 가 바꿔치기된 값을 돌려주고 `assign` 은 기록만 하므로, 같은 레이어 코드가 순수 함수처럼 동작합니다.',
+  code:function(){return 'class Variable:                               # 단순화\n    @property\n    def value(self):\n        if in_stateless_scope():              # 바꿔치기된 값이 있으면 그것\n            value = get_stateless_scope().get_current_value(self)\n            if value is not None:\n                return value\n        return self._value\n    def assign(self, value):                  # 스코프 안이면 기록만 한다\n        ...'},
+  knows:'자기 값, shape, dtype, trainable 여부',unknown:'누가 값을 읽고 쓰는지'},
+config:{name:'backend 선택',kind:'Keras 백엔드 어댑터 · backend/config.py, backend/__init__.py',
+  role:'`import keras` 때 한 번 실행됩니다. `~/.keras/keras.json` 을 읽고 `KERAS_BACKEND` 환경변수가 있으면 그것으로 덮어씁니다(둘 다 없으면 `"tensorflow"`). 그 이름으로 어댑터 패키지를 import 해 `keras.src.backend` 의 이름들을 채웁니다. 내장 백엔드는 jax·numpy·tensorflow·torch 이고, mlx·openvino·paddle 은 별도 패키지(플러그인)입니다.',
+  code:function(){return '# keras/src/backend/config.py (단순화)\n_BACKEND = "tensorflow"                     # 기본값\n_backend = _config.get("backend", _BACKEND) # ~/.keras/keras.json\nif "KERAS_BACKEND" in os.environ:           # 환경변수가 최우선\n    _BACKEND = os.environ["KERAS_BACKEND"]\n\n# keras/src/backend/__init__.py\nif backend() == "jax":\n    from keras.src.backend.jax import *     # 내장: jax, numpy, tensorflow, torch'},
+  knows:'환경변수와 설정 파일',unknown:'이후 어떤 모델이 만들어질지. import 뒤에는 다시 실행되지 않는다'},
+btrainer:{name:'backend Trainer',kind:'Keras 백엔드 어댑터 · backend/<name>/trainer.py',
+  role:'`fit()`·`evaluate()`·`predict()` 루프와 기본 `train_step` 이 실제로 구현된 곳입니다. 공통 `BaseTrainer` 를 상속하지만 루프 자체는 백엔드마다 따로 쓰여 있습니다. `Model` 이 이 클래스를 상속하므로 `model.fit` 은 곧 이 코드입니다.',
+  code:function(b){
+    if(b.id==='jax') return '# keras/src/backend/jax/trainer.py (단순화)\ndef train_step(self, state, data):\n    tv, ntv, ov, mv = state\n    grad_fn = jax.value_and_grad(self.compute_loss_and_updates, has_aux=True)\n    (loss, aux), grads = grad_fn(tv, ntv, mv, x, y, sw, training=True,\n                                 optimizer_variables=ov)\n    tv, ov = self.optimizer.stateless_apply(ov, grads, tv)\n    logs, mv = self._update_metrics_variables(mv, ...)\n    return logs, (tv, ntv, ov, mv)          # 상태가 반환값으로 나간다';
+    if(b.id==='torch') return '# keras/src/backend/torch/trainer.py (단순화)\ndef train_step(self, data):\n    y_pred = self(x, training=True)\n    self.zero_grad()\n    loss = self._compute_loss(x=x, y=y, y_pred=y_pred, training=True)\n    loss.backward()                  # jit_compile 이면 torch.autograd.grad\n    gradients = [v.value.grad for v in trainable_weights]\n    with torch.no_grad():\n        self.optimizer.apply(gradients, trainable_weights)\n    return self.compute_metrics(x, y, y_pred)';
+    return '# keras/src/backend/tensorflow/trainer.py (단순화)\ndef train_step(self, data):\n    with tf.GradientTape() as tape:\n        y_pred = self(x, training=True)\n        loss = self._compute_loss(x=x, y=y, y_pred=y_pred, training=True)\n    gradients = tape.gradient(loss, self.trainable_weights)\n    self.optimizer.apply_gradients(zip(gradients, self.trainable_weights))\n    return self.compute_metrics(x, y, y_pred)   # 변수는 제자리에서 바뀌었다';
+  },
+  knows:'이 백엔드의 미분·컴파일 방식, 상태를 어떻게 들고 다닐지',unknown:'레이어 내부 계산(그건 Layer 와 keras.ops 가 한다)'},
+bops:{name:'backend.ops',kind:'Keras 백엔드 어댑터 · backend/<name>/ops/',
+  role:'`keras.ops` 와 같은 이름의 함수를 프레임워크 호출로 옮기는 얇은 번역층입니다. 단순 위임만 하는 것이 아니라 dtype 승격 같은 차이를 맞춰 백엔드 간 결과가 같아지게 합니다. `Variable` 의 백엔드별 구현도 이 패키지에 있습니다.',
+  code:function(b){
+    if(b.id==='jax') return '# keras/src/backend/jax/ops/numpy.py (단순화)\ndef matmul(x1, x2):\n    x1 = convert_to_tensor(x1)\n    x2 = convert_to_tensor(x2)\n    # int8 끼리면 int32 로 계산하는 등 백엔드 간 결과를 맞추는 처리\n    return jnp.matmul(x1, x2, preferred_element_type=preferred_element_type)';
+    if(b.id==='torch') return '# keras/src/backend/torch/ops/numpy.py (단순화)\ndef matmul(x1, x2):\n    x1 = convert_to_tensor(x1)\n    x2 = convert_to_tensor(x2)\n    # int8 전용 경로·dtype 승격 처리 생략(단순화)\n    return torch.matmul(x1, x2)';
+    return '# keras/src/backend/tensorflow/ops/numpy.py (단순화)\ndef matmul(x1, x2):\n    x1 = convert_to_tensor(x1)\n    x2 = convert_to_tensor(x2)\n    # 희소 텐서·int8·rank 별 분기 생략(단순화)\n    return tf.matmul(x1, x2, output_type=output_type)';
+  },
+  knows:'한 프레임워크의 함수 이름과 dtype 규칙',unknown:'자기를 부른 것이 어떤 레이어·모델인지'},
+ad:{name:'자동 미분 · 컴파일',kind:'프레임워크 (Keras 밖)',
+  role:'gradient 계산과 스텝 함수 컴파일은 프레임워크의 기능을 그대로 씁니다. Keras 가 이 차이를 감추는 곳은 backend Trainer 뿐이어서, `train_step` 을 직접 쓰는 순간 이 박스의 API 가 사용자 코드에 나타납니다.',
+  code:function(b){
+    if(b.id==='jax') return '# backend/jax/trainer.py 의 _make_function (단순화)\nstep_function = jax.jit(step_function, donate_argnums=0)\n# train_step 안에서\ngrad_fn = jax.value_and_grad(self.compute_loss_and_updates, has_aux=True)\n(loss, aux), grads = grad_fn(trainable_variables, ...)\n# 순수 함수만 미분·컴파일할 수 있으므로 상태를 인자로 넘긴다';
+    if(b.id==='torch') return '# backend/torch/trainer.py 의 make_train_function (단순화)\ntrain_step = self.train_step\nif self._use_torch_compile():     # jit_compile=True 일 때만. 기본은 eager\n    train_step = torch.compile(train_step)\n# train_step 안에서\nloss.backward()                   # 각 Parameter.grad 에 채워진다\ngradients = [v.value.grad for v in trainable_weights]';
+    return '# backend/tensorflow/trainer.py 의 _make_function (단순화)\nif not self.run_eagerly:\n    one_step_on_data = tf.function(\n        one_step_on_data, reduce_retracing=True, jit_compile=self.jit_compile)\n# train_step 안에서\nwith tf.GradientTape() as tape:\n    ...                           # forward 연산을 테이프가 기록\ngradients = tape.gradient(loss, trainable_weights)';
+  },
+  knows:'텐서 연산의 미분 규칙',unknown:'Keras 의 Layer·Variable 개념'},
+fw:{name:'텐서 연산',kind:'프레임워크 (Keras 밖)',
+  role:'실제 수치 계산이 일어나는 곳입니다. Keras 는 자체 텐서 타입을 만들지 않으므로 레이어의 출력은 이 프레임워크의 네이티브 텐서 그대로입니다. 그래서 Keras 모델의 출력을 그 프레임워크의 다른 코드에 바로 넘길 수 있습니다.',
+  code:function(b){
+    if(b.id==='jax') return 'import jax.numpy as jnp\ny = jnp.matmul(x, w)          # jax Array, 불변\n# 제자리 수정이 없으므로 "가중치 갱신" = 새 배열을 만들어 돌려주기\nnew_w = w - lr * g\n# Keras 는 이 값을 Variable 에 assign 해 다시 붙인다 (state_sync)';
+    if(b.id==='torch') return 'import torch\nw = torch.nn.Parameter(torch.zeros(8, 1))   # Keras Variable.value 의 실체\ny = torch.matmul(x, w)                      # 연산이 autograd 그래프에 기록\ny.sum().backward()\nw.grad                                      # gradient 가 텐서에 붙는다\n# Keras 모델은 torch.nn.Module 이라 model.parameters() 도 된다';
+    return 'import tensorflow as tf\nw = tf.Variable(tf.zeros((8, 1)))           # Keras Variable.value 의 실체\nwith tf.GradientTape() as tape:\n    y = tf.matmul(x, w)\ng = tape.gradient(y, w)\nw.assign_sub(0.1 * g)                       # 제자리 갱신';
+  },
+  knows:'배열과 디바이스',unknown:'Keras 가 위에 있다는 사실'}
+};
+
+/* ---------- 시나리오 ---------- */
+function S(from,to,kind,text,tok,st,duty){return {from:from,to:to,kind:kind,text:text,tok:tok||'',state:st||null,duty:duty}}
+function chain(b){return [
+  S('layer','ops','request','`Dense.call`: `ops.matmul(inputs, self.kernel)` — 레이어 코드는 `keras.ops` 까지만 안다.','ops.matmul',null,3),
+  S('ops','bops','request','입력이 심볼릭이 아니므로 `backend.ops.numpy.matmul` 로 넘긴다. 여기서 공통 계층을 떠난다.','backend.matmul',null,3),
+  S('bops','fw','request','`'+b.mat+'(x1, x2)` — Keras 바깥, '+b.label+' 의 연산이다.',b.mat,null,3)
+];}
+var DUTIES=['epoch·배치 순회','콜백·진행바·History','스텝 함수 컴파일','forward + loss','gradient 계산','가중치 갱신','메트릭 집계'];
+var TRAIN_ROWS=[['where','가중치 W 가 지금 있는 곳'],['grad','gradient 가 있는 곳'],['comp','스텝 함수 컴파일'],['sync','모델 객체와 동기화'],['loss','loss (예시 값)']];
+function trainInit(b){
+  if(b.id==='jax') return {where:'Variable._value (모델 객체 안)',grad:'—',comp:'아직 안 함',sync:'_jax_state_synced = True',loss:'—'};
+  return {where:b.varv+' (모델 객체 안)',grad:'—',comp:'아직 안 함',sync:'해당 없음 (항상 제자리 갱신)',loss:'—'};
+}
+function compileStep(b){
+  if(b.id==='jax') return S('user','model','request','`compile(optimizer, loss)`: 설정만 저장한다. `jit_compile="auto"` 는 JAX 백엔드에서 `True` 로 풀린다.','compile()',{comp:'jit_compile=True 로 결정 (아직 안 감쌈)'},2);
+  if(b.id==='torch') return S('user','model','request','`compile(optimizer, loss)`: 설정만 저장한다. `jit_compile="auto"` 는 PyTorch 백엔드에서 `False`(eager)로 풀린다.','compile()',{comp:'jit_compile=False 로 결정'},2);
+  return S('user','model','request','`compile(optimizer, loss)`: 설정만 저장한다. `jit_compile="auto"` 는 TensorFlow 백엔드에서 GPU 가 없으면 `False` 다(XLA 미사용).','compile()',{comp:'jit_compile=False (CPU 기준)'},2);
+}
+function wrapStep(b,mine){
+  var what=mine?'`self.train_step` — 이번에는 내가 쓴 메서드 —':'기본 `train_step`';
+  if(b.id==='jax') return S('btrainer','ad','request','`make_train_function()`: '+what+' 을 `jax.jit(..., donate_argnums=0)` 으로 감싼다.','jax.jit',{comp:'jax.jit(train_step) — 첫 호출 때 추적·컴파일'},2);
+  if(b.id==='torch') return S('btrainer','ad','request','`make_train_function()`: `jit_compile=False` 이므로 '+what+' 을 감싸지 않고 그대로 쓴다(`True` 였다면 `torch.compile`).','eager',{comp:'eager — torch.compile 안 씀'},2);
+  return S('btrainer','ad','request','`make_train_function()`: `run_eagerly` 가 아니므로 '+what+' 을 부르는 스텝을 `tf.function` 으로 감싼다.','tf.function',{comp:'tf.function(one_step_on_data) — 그래프 실행'},2);
+}
+function cbStep(b){
+  var t='`callbacks.on_train_batch_end(step, logs)` — 진행바·History·사용자 콜백이 여기서 돈다.';
+  if(b.id==='jax') t+=' 콜백이 `self.model` 에 접근하면 그 순간 `state_sync()` 가 강제된다.';
+  return S('btrainer','iter','event',t,'on_batch_end',null,1);
+}
+function histStep(){return S('btrainer','user','response','모든 epoch 이 끝나면 `History` 객체를 돌려준다. 사용자 코드는 `fit()` 한 줄뿐이었다.','History',null,1);}
+
+var SC={};
+
+SC.fit={
+  rows:TRAIN_ROWS, figTitle:'누가 무엇을 맡는가 — ① 전부 Keras',
+  who:['k','k','k','k','k','k','k'],
+  code:function(b){return '# KERAS_BACKEND='+b.id+' python train.py\nmodel.compile(optimizer="sgd", loss="mse")\nmodel.fit(x, y, batch_size=16, epochs=1)   # 코드에 '+b.label+' 가 안 보인다';},
+  principle:function(b){return {p:['pd','neutral'].concat(b.id==='jax'?['state']:[]),badges:['Progressive disclosure — 1층','백엔드 중립'].concat(b.id==='jax'?['상태는 객체에, 필요하면 함수형으로']:[]),
+    text:'사용자 코드는 한 글자도 안 바뀌는데, 백엔드 토글을 바꾸면 그 아래 경로(미분·컴파일·상태 전달)가 통째로 달라집니다.'};},
+  failLabel:null, init:trainInit,
+  note:function(b){return '`model.fit` 은 공통 코드가 아니라 `backend/'+b.dir+'/trainer.py` 의 `Trainer.fit` 입니다(Model 이 상속).';},
+  steps:function(b){
+    var s=[compileStep(b),
+      S('user','btrainer','request','`model.fit(x, y)` — `Model` 이 상속한 `backend/'+b.dir+'/trainer.py` 의 `Trainer.fit` 이 실행된다. 루프는 Keras 것이다.','fit()',null,0),
+      S('btrainer','iter','request','`EpochIterator` 가 NumPy 배열을 배치로 자른다(`tf.data.Dataset`·`DataLoader` 도 같은 자리로 들어온다). `CallbackList` 를 만든다.','batches',null,0),
+      wrapStep(b,false)];
+    if(b.id==='jax'){
+      s.push(S('btrainer','var','request','`_get_jax_state()`: 변수들의 값을 꺼내 state 튜플 4개(trainable, non_trainable, optimizer, metrics)로 만들고 `Variable._value` 는 `None` 으로 비운다.','state ←',{where:'state 튜플 (모델 밖) · Variable._value = None',sync:'_jax_state_synced = False'},0));
+      s.push(S('btrainer','ad','request','`train_step(state, data)` 안에서 `jax.value_and_grad(self.compute_loss_and_updates, has_aux=True)` 를 호출한다.','value_and_grad',null,4));
+      s.push(S('ad','layer','request','미분되는 함수 안에서 `self.stateless_call(trainable, non_trainable, x)`: `StatelessScope` 가 Variable 을 넘겨받은 값으로 바꿔치기한다.','stateless_call',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','ad','response','`y_pred` → `stateless_compute_loss` 로 loss. `value_and_grad` 가 `(loss, aux), grads` 를 만든다.','loss, grads',{grad:'grad_fn 의 반환값 (어디에도 저장 안 됨)',loss:'0.83'},4));
+      s.push(S('ad','btrainer','response','grads 와, forward 중 바뀐 non_trainable·metrics 값이 `train_step` 으로 돌아온다. 부수 효과는 없다.','grads',null,4));
+      s.push(S('btrainer','opt','request','`self.optimizer.stateless_apply(optimizer_variables, grads, trainable_variables)` — 제자리 수정 없이 새 값을 돌려받는다.','stateless_apply',null,5));
+      s.push(S('opt','btrainer','response','`return logs, state` — fit 은 다음 배치에 이 state 를 그대로 넣는다. 모델 객체의 Variable 은 아직 비어 있다.','logs, state',{where:'새 state 튜플 (모델 밖) · Variable._value = None'},6));
+      s.push(cbStep(b));
+      s.push(S('btrainer','var','request','epoch 끝: `state_sync()` — `ref_v.assign(v)` 로 state 를 Variable 에 다시 붙인다. 매 스텝 하지 않는 것은 성능 때문이다(소스 주석).','assign',{where:'Variable._value (모델 객체 안)',sync:'_jax_state_synced = True'},0));
+    }else if(b.id==='torch'){
+      s.push(S('btrainer','layer','request','기본 `train_step(data)`: `y_pred = self(x, training=True)`. Model 자체가 `torch.nn.Module` 이라 그냥 호출이다.','self(x)',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','btrainer','response','`y_pred` — autograd 그래프가 붙은 `torch.Tensor` 가 돌아온다.','y_pred',null,3));
+      s.push(S('btrainer','opt','request','`self.zero_grad()` 뒤 `self._compute_loss(x, y, y_pred)`: compile 때 받은 loss 로 스칼라를 만든다.','compute_loss',{loss:'0.83'},3));
+      s.push(S('btrainer','ad','request','`loss.backward()` — PyTorch autograd 가 그래프를 거슬러 올라간다.','backward()',null,4));
+      s.push(S('ad','var','response','gradient 는 반환되지 않고 각 Parameter 의 `.grad` 에 채워진다: `[v.value.grad for v in trainable_weights]`.','.grad',{grad:'각 Parameter.grad (변수 객체에 붙음)'},4));
+      s.push(S('btrainer','opt','request','`with torch.no_grad(): self.optimizer.apply(gradients, trainable_weights)`.','apply',null,5));
+      s.push(S('opt','var','request','옵티마이저가 Variable 을 제자리에서 갱신한다. 상태는 한 번도 모델 밖으로 나가지 않았다.','assign',{where:'torch.nn.Parameter (모델 객체 안, 제자리 갱신됨)'},5));
+      s.push(cbStep(b));
+    }else{
+      s.push(S('btrainer','ad','request','기본 `train_step(data)`: `with tf.GradientTape() as tape:` — 이후 연산을 테이프가 기록한다.','GradientTape',null,4));
+      s.push(S('btrainer','layer','request','테이프 안에서 `y_pred = self(x, training=True)`.','self(x)',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','btrainer','response','`y_pred` 가 돌아온다(`tf.function` 안이므로 그래프 텐서).','y_pred',null,3));
+      s.push(S('btrainer','opt','request','`self._compute_loss(x, y, y_pred)`: compile 때 받은 loss 로 스칼라를 만든다.','compute_loss',{loss:'0.83'},3));
+      s.push(S('btrainer','ad','request','`tape.gradient(loss, trainable_weights)`.','tape.gradient',null,4));
+      s.push(S('ad','btrainer','response','gradient 리스트가 반환값으로 돌아온다.','gradients',{grad:'tape.gradient 의 반환값 (리스트)'},4));
+      s.push(S('btrainer','opt','request','`self.optimizer.apply_gradients(zip(gradients, trainable_weights))`.','apply_gradients',null,5));
+      s.push(S('opt','var','request','옵티마이저가 `tf.Variable` 을 제자리에서 갱신한다. 상태는 한 번도 모델 밖으로 나가지 않았다.','assign',{where:'tf.Variable (모델 객체 안, 제자리 갱신됨)'},5));
+      s.push(cbStep(b));
+    }
+    s.push(histStep());
+    return s;
+  },
+  summary:function(b){return '결과: History 반환. 사용자 코드 3줄은 백엔드와 무관했고, '+(b.id==='jax'?'가중치는 epoch 동안 모델 밖 state 튜플로 돌다가 state_sync 로 되돌아왔다.':'가중치는 '+b.varv+' 안에서 제자리 갱신됐다.');}
+};
+
+SC.step={
+  rows:TRAIN_ROWS, figTitle:'누가 무엇을 맡는가 — ② 한 스텝만 사용자',
+  who:['k','k','k','u','u','u','u'],
+  code:function(b,fail){
+    var sig=b.id==='jax'?'self, state, data':'self, data';
+    if(fail) sig=b.id==='jax'?'self, data':'self, state, data';
+    return 'class CustomModel(keras.Model):\n    def train_step('+sig+'): ...   # 한 스텝만 내 코드'+(fail?' (다른 백엔드용!)':'')+'\nmodel = CustomModel(inputs, outputs)\nmodel.compile(optimizer="sgd", loss="mse")\nmodel.fit(x, y)                    # 루프·콜백·컴파일은 그대로 Keras';},
+  principle:function(b){return {p:['pd'].concat(b.id==='jax'?['state']:[]),badges:['Progressive disclosure — 2층'].concat(b.id==='jax'?['상태는 객체에, 필요하면 함수형으로']:[]),
+    text:'절벽이 아니라 계단: 한 스텝의 계산만 내 것이 되고 나머지 편의는 남습니다. 대신 이 층부터 백엔드의 미분 방식이 내 코드에 드러납니다(실패 변형 참고).'};},
+  failLabel:'다른 백엔드용 train_step 을 그대로 사용', init:trainInit,
+  note:function(b){return '`fit()` 은 그대로 부르지만, 배치마다 불리는 `train_step` 이 사용자 코드 쪽으로 올라왔습니다.';},
+  steps:function(b,fail){
+    var s=[
+      S('user','btrainer','request','`model.fit(x, y)` — 루프·콜백은 여전히 `backend/'+b.dir+'/trainer.py` 의 `Trainer.fit` 이 돌린다.','fit()',null,0),
+      S('btrainer','iter','request','`EpochIterator` 가 배치를 만들고 `CallbackList` 가 준비된다. 시나리오 ①과 같다.','batches',null,0),
+      wrapStep(b,true)];
+    if(b.id==='jax') s.push(S('btrainer','var','request','`_get_jax_state()`: 변수 값을 꺼내 state 튜플로 만든다. 내 train_step 은 이 튜플을 인자로 받게 된다.','state ←',{where:'state 튜플 (모델 밖) · Variable._value = None',sync:'_jax_state_synced = False'},0));
+    if(fail){
+      s.push(S('btrainer','ustep','error',(b.id==='jax'?'`train_function(state, iterator)` 가 내 메서드를 `(state, data)` 로 부르는데 '+b.sigFrom+' 을 그대로 가져왔다 → ':'`train_function(data)` 가 내 메서드를 `(data)` 로 부르는데 '+b.sigFrom+' 을 그대로 가져왔다 → ')+'`'+b.sigErr+'`','TypeError',null,3));
+      return s;
+    }
+    if(b.id==='jax'){
+      s.push(S('btrainer','ustep','request','`train_function(state, iterator)` → 내 `train_step(self, state, data)`. JAX 에서는 시그니처에 state 가 있다.','state, data',null,3));
+      s.push(S('ustep','ad','request','내 코드가 직접 `jax.value_and_grad(self.compute_loss_and_updates, has_aux=True)(...)` 를 부른다.','value_and_grad',null,4));
+      s.push(S('ad','layer','request','`self.stateless_call(trainable_variables, non_trainable_variables, x, training=True)`.','stateless_call',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','ustep','response','`(loss, (y_pred, non_trainable_variables, metrics_variables)), grads` 가 내 코드로 돌아온다.','loss, grads',{grad:'grad_fn 의 반환값 (내 지역 변수)',loss:'0.83'},4));
+      s.push(S('ustep','opt','request','`self.optimizer.stateless_apply(optimizer_variables, grads, trainable_variables)`, 이어서 `metric.stateless_update_state(...)`.','stateless_apply',{where:'새 state 튜플 (내 train_step 의 반환값)'},5));
+      s.push(S('ustep','btrainer','response','`return logs, state` — 약속된 모양으로 돌려주면 나머지는 fit 이 이어 간다.','logs, state',null,6));
+      s.push(cbStep(b));
+      s.push(S('btrainer','var','request','epoch 끝: `state_sync()` 가 state 를 Variable 에 다시 붙인다. 이 부분은 내가 쓰지 않았다.','assign',{where:'Variable._value (모델 객체 안)',sync:'_jax_state_synced = True'},0));
+    }else if(b.id==='torch'){
+      s.push(S('btrainer','ustep','request','`train_function(data)` → 내 `train_step(self, data)`.','data',null,3));
+      s.push(S('ustep','layer','request','`self.zero_grad()` 뒤 `y_pred = self(x, training=True)`.','self(x)',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','ustep','response','autograd 그래프가 붙은 `y_pred` 가 내 코드로 돌아온다.','y_pred',null,3));
+      s.push(S('ustep','opt','request','`loss = self.compute_loss(y=y, y_pred=y_pred)` — compile 때 준 loss 를 그대로 재사용한다.','compute_loss',{loss:'0.83'},3));
+      s.push(S('ustep','ad','request','내 코드가 직접 `loss.backward()` 를 부른다.','backward()',null,4));
+      s.push(S('ad','var','response','`gradients = [v.value.grad for v in trainable_weights]` — gradient 는 Parameter 에 붙어 있다.','.grad',{grad:'각 Parameter.grad (변수 객체에 붙음)'},4));
+      s.push(S('ustep','opt','request','`with torch.no_grad(): self.optimizer.apply(gradients, trainable_weights)`.','apply',null,5));
+      s.push(S('opt','var','request','Variable 이 제자리에서 갱신된다.','assign',{where:'torch.nn.Parameter (모델 객체 안, 제자리 갱신됨)'},5));
+      s.push(S('ustep','btrainer','response','`metric.update_state(...)` 뒤 `{m.name: m.result() for m in self.metrics}` 를 돌려준다.','logs',null,6));
+      s.push(cbStep(b));
+    }else{
+      s.push(S('btrainer','ustep','request','`train_function(iterator)` → `tf.function` 안에서 내 `train_step(self, data)`.','data',null,3));
+      s.push(S('ustep','ad','request','내 코드가 직접 `with tf.GradientTape() as tape:` 를 연다.','GradientTape',null,4));
+      s.push(S('ustep','layer','request','테이프 안에서 `y_pred = self(x, training=True)`.','self(x)',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','ustep','response','`y_pred` 가 내 코드로 돌아온다.','y_pred',null,3));
+      s.push(S('ustep','opt','request','`loss = self.compute_loss(y=y, y_pred=y_pred)` — compile 때 준 loss 를 그대로 재사용한다.','compute_loss',{loss:'0.83'},3));
+      s.push(S('ustep','ad','request','`gradients = tape.gradient(loss, self.trainable_variables)`.','tape.gradient',null,4));
+      s.push(S('ad','ustep','response','gradient 리스트가 반환값으로 돌아온다.','gradients',{grad:'tape.gradient 의 반환값 (내 지역 변수)'},4));
+      s.push(S('ustep','opt','request','`self.optimizer.apply(gradients, trainable_vars)`.','apply',null,5));
+      s.push(S('opt','var','request','`tf.Variable` 이 제자리에서 갱신된다.','assign',{where:'tf.Variable (모델 객체 안, 제자리 갱신됨)'},5));
+      s.push(S('ustep','btrainer','response','`metric.update_state(...)` 뒤 `{m.name: m.result() for m in self.metrics}` 를 돌려준다.','logs',null,6));
+      s.push(cbStep(b));
+    }
+    s.push(histStep());
+    return s;
+  },
+  summary:function(b,fail){return fail?'실패: 첫 배치에서 '+b.sigErr+'. train_step 부터는 백엔드마다 시그니처가 달라 코드가 그대로 옮겨지지 않는다. 가중치는 초기값 그대로.':'결과: History 반환. 내가 쓴 것은 한 스텝뿐이고 순회·콜백·컴파일'+(b.id==='jax'?'·state 동기화':'')+'는 fit 이 했다.';}
+};
+
+SC.loop={
+  rows:TRAIN_ROWS, figTitle:'누가 무엇을 맡는가 — ③ 전부 사용자',
+  who:['u','n','u','u','u','u','u'],
+  code:function(b,fail){
+    if(b.id==='jax') return 'state = ([v.value for v in model.trainable_variables], ..., [v.value for v in optimizer.variables])\nfor data in dataset:\n    loss, state = train_step(state, data)      # fit 없음: 루프도 내 것\n'+(fail?'# (variable.assign 을 빠뜨림)':'for v, val in zip(model.trainable_variables, state[0]): v.assign(val)');
+    if(b.id==='torch') return 'for inputs, targets in train_dataloader:     # fit 없음: 루프도 내 것\n    loss = loss_fn(targets, model(inputs))\n    model.zero_grad(); loss.backward()\n    with torch.no_grad(): optimizer.apply(grads, model.trainable_weights)';
+    return 'for x, y in train_dataset:                   # fit 없음: 루프도 내 것\n    with tf.GradientTape() as tape:\n        loss_value = loss_fn(y, model(x, training=True))\n    grads = tape.gradient(loss_value, model.trainable_weights)\n    optimizer.apply(grads, model.trainable_weights)';},
+  principle:function(b){return {p:['pd'].concat(b.id==='jax'?['state']:[]),badges:['Progressive disclosure — 3층'].concat(b.id==='jax'?['상태는 객체에, 필요하면 함수형으로']:[]),
+    text:'맨 아래 층: backend Trainer 와 콜백 박스가 흐려집니다. 그래도 모델·옵티마이저·loss 객체는 Keras 것을 그대로 씁니다.'+(b.id==='jax'?' JAX 에서는 상태를 들고 다니는 일까지 내 몫이 됩니다.':'')};},
+  failLabel:'state 를 모델에 되돌려 쓰지 않음', failOnly:'jax', init:function(b){var i=trainInit(b);i.comp=b.id==='torch'?'eager (직접 안 걸면 없음)':'아직 안 함';return i;},
+  note:function(b){return '`fit()` 을 부르지 않으므로 backend Trainer·EpochIterator·Callbacks 는 한 번도 호출되지 않습니다.';},
+  steps:function(b,fail){
+    var s=[];
+    if(b.id==='jax'){
+      s.push(S('uloop','opt','request','`optimizer.build(model.trainable_variables)` — fit 이 해 주던 옵티마이저 변수 생성을 직접 한다.','build',null,0));
+      s.push(S('uloop','var','request','변수들의 `.value` 를 꺼내 `state = (trainable, non_trainable, optimizer)` 튜플을 만든다. 이제 가중치의 최신 값은 내 지역 변수에 있다.','state ←',{where:'state 튜플 (내 루프의 지역 변수)',sync:'내가 직접 해야 함'},0));
+      s.push(S('uloop','ad','request','`@jax.jit` 를 내 `train_step(state, data)` 에 직접 붙인다. 컴파일도 내 결정이다.','jax.jit',{comp:'@jax.jit — 내가 붙임'},2));
+      s.push(S('uloop','ad','request','루프 안: `grad_fn = jax.value_and_grad(compute_loss_and_updates, has_aux=True)` 를 호출한다.','value_and_grad',null,4));
+      s.push(S('ad','layer','request','`model.stateless_call(trainable_variables, non_trainable_variables, x, training=True)` — 모델은 Keras 것 그대로다.','stateless_call',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','uloop','response','`(loss, non_trainable_variables), grads` 가 내 루프로 돌아온다.','loss, grads',{grad:'grad_fn 의 반환값 (내 지역 변수)',loss:'0.83'},4));
+      s.push(S('uloop','opt','request','`optimizer.stateless_apply(optimizer_variables, grads, trainable_variables)`.','stateless_apply',null,5));
+      s.push(S('opt','uloop','response','새 값들로 state 를 갈아 끼운다. 공식 가이드: 루프 동안 `model.weights` 는 전혀 갱신되지 않는다.','new state',{where:'새 state 튜플 (내 지역 변수) · model.weights 는 초기값'},5));
+      if(fail) s.push(S('uloop','var','error','루프가 끝났는데 `variable.assign(value)` 를 빠뜨렸다. 오류는 나지 않지만 모델 객체의 가중치는 학습 전 값 그대로다 — fit 이면 `state_sync()` 가 해 주던 일이다.','assign 누락',{sync:'안 됨 — model.weights 는 초기값'},5));
+      else s.push(S('uloop','var','request','루프가 끝난 뒤 `for variable, value in zip(model.trainable_variables, trainable_variables): variable.assign(value)` — 저장·추론 전에 직접 되돌려 쓴다.','assign',{where:'Variable._value (모델 객체 안)',sync:'내가 assign 으로 맞춤'},5));
+    }else if(b.id==='torch'){
+      s.push(S('uloop','layer','request','`for inputs, targets in train_dataloader:` 안에서 `logits = model(inputs)` — Keras 모델을 `torch.nn.Module` 처럼 그냥 부른다.','model(x)',null,0));
+      s=s.concat(chain(b));
+      s.push(S('fw','uloop','response','autograd 그래프가 붙은 `logits` 가 내 루프로 돌아온다.','logits',null,3));
+      s.push(S('uloop','opt','request','`loss = loss_fn(targets, logits)` — Keras loss 는 `(y_true, y_pred)` 순서다(PyTorch 와 반대).','loss_fn',{loss:'0.83'},3));
+      s.push(S('uloop','ad','request','`model.zero_grad()` 뒤 `loss.backward()`.','backward()',null,4));
+      s.push(S('ad','var','response','`gradients = [v.value.grad for v in trainable_weights]`.','.grad',{grad:'각 Parameter.grad (변수 객체에 붙음)'},4));
+      s.push(S('uloop','opt','request','`with torch.no_grad(): optimizer.apply(gradients, trainable_weights)` — Keras 옵티마이저를 그대로 쓴다(`torch.optim` 을 써도 된다).','apply',null,5));
+      s.push(S('opt','var','request','Variable 이 제자리에서 갱신된다. 되돌려 쓸 것이 없다.','assign',{where:'torch.nn.Parameter (모델 객체 안, 제자리 갱신됨)'},5));
+    }else{
+      s.push(S('uloop','ad','request','`for x, y in train_dataset:` 안에서 `with tf.GradientTape() as tape:` 를 연다.','GradientTape',null,0));
+      s.push(S('uloop','layer','request','`logits = model(x, training=True)`.','model(x)',null,3));
+      s=s.concat(chain(b));
+      s.push(S('fw','uloop','response','`logits` 가 내 루프로 돌아온다. `@tf.function` 을 직접 붙이지 않았다면 eager 실행이다.','logits',{comp:'eager — @tf.function 은 내가 붙여야 함'},3));
+      s.push(S('uloop','opt','request','`loss_value = loss_fn(y, logits)`.','loss_fn',{loss:'0.83'},3));
+      s.push(S('uloop','ad','request','`grads = tape.gradient(loss_value, model.trainable_weights)`.','tape.gradient',null,4));
+      s.push(S('ad','uloop','response','gradient 리스트가 반환값으로 돌아온다.','grads',{grad:'tape.gradient 의 반환값 (내 지역 변수)'},4));
+      s.push(S('uloop','opt','request','`optimizer.apply(grads, model.trainable_weights)`.','apply',null,5));
+      s.push(S('opt','var','request','`tf.Variable` 이 제자리에서 갱신된다. 되돌려 쓸 것이 없다.','assign',{where:'tf.Variable (모델 객체 안, 제자리 갱신됨)'},5));
+    }
+    return s;
+  },
+  summary:function(b,fail){return fail?'실패(조용한 실패): 예외는 없지만 model.weights 는 초기값 그대로. 학습된 값은 state 튜플에만 있다.':'결과: 한 배치 학습 완료. backend Trainer·콜백을 한 번도 거치지 않았고, 진행바·History·메트릭 집계는 필요하면 직접 만들어야 한다.';}
+};
+
+SC.ops={
+  rows:[['be','config.backend()'],['parent','Model 의 부모 Trainer'],['w','self.w.value 의 실체'],['mode','호출 종류'],['out','결과 타입']],
+  figTitle:'같은 소스 한 벌이 백엔드별로 무엇이 되나',
+  code:function(b,fail){return '# KERAS_BACKEND='+b.id+'\nclass MyDense(keras.Layer):\n    def call(self, x):\n        return '+(fail?b.foreign+'(x, self.w.value)   # 다른 프레임워크 함수를 직접 호출':'ops.matmul(x, self.w)   # 프레임워크 import 없음')+'\ny = MyDense(4)(x)';},
+  principle:function(){return {p:['neutral'],badges:['백엔드 중립 — 코드 한 벌'],text:'레이어 코드는 `keras.ops` 까지만 압니다. 백엔드 토글을 바꿔도 사용자·공통 계층의 단계 설명은 같고, 어댑터 아래만 바뀝니다.'};},
+  failLabel:'call() 에서 다른 프레임워크 함수를 직접 호출',
+  init:function(){return {be:'(아직 import 전)',parent:'(미정)',w:'(아직 없음)',mode:'—',out:'—'};},
+  note:function(){return '백엔드 결정은 `import keras` 때 한 번 일어나고, 그 뒤 공통 계층은 `backend.` 이름으로만 호출합니다.';},
+  steps:function(b,fail){
+    var s=[
+      S('user','config','request','`KERAS_BACKEND='+b.id+'` 로 시작해 `import keras`: `config.py` 가 `~/.keras/keras.json` 을 읽고, 환경변수가 있으면 그것으로 덮어쓴다(둘 다 없으면 `"tensorflow"`).','import keras',{be:'"'+b.id+'"'}),
+      S('config','bops','event','`backend/__init__.py`: `from keras.src.backend.'+b.dir+' import *` — 이후 `keras.src.backend.X` 는 전부 '+b.label+' 구현이다.','import *'),
+      S('config','btrainer','event','`models/model.py`: `from keras.src.backend.'+b.dir+'.trainer import Trainer` → `class Model(Trainer, Layer)`. import 가 끝나면 바꿀 수 없다.','Trainer',{parent:'keras.src.backend.'+b.dir+'.trainer.Trainer'}),
+      S('user','ulayer','request','`MyDense(4)(x)` — 내 레이어 파일에는 프레임워크 import 가 없다.','MyDense(4)(x)',{mode:'즉시 실행 (x 는 실제 배열)'}),
+      S('ulayer','layer','request','`Layer.__call__`: 첫 호출이므로 `build(input_shape)` → `add_weight()`.','build'),
+      S('layer','var','request','`Variable` 생성: 값의 실체는 백엔드 구현이 정한다 — 여기서는 '+b.varv+'.','add_weight',{w:b.varv}),
+      S('layer','ulayer','request','build 가 끝나 `Layer.__call__` 이 내 `call(x)` 를 실행한다.','call(x)')
+    ];
+    if(fail){
+      s.push(S('ulayer','fw','error','`call` 안에서 `keras.ops` 대신 `'+b.foreign+'(x, self.w.value)` 를 불렀다 — 지금 백엔드('+b.label+')의 텐서가 아닌 프레임워크 함수다 → `'+b.foreignErr+'` (3.16.0 에서 실행해 확인).','TypeError',{out:'실패'}));
+      return s;
+    }
+    s.push(S('ulayer','ops','request','`ops.matmul(x, self.w)` — 내 코드가 아는 가장 낮은 층.','ops.matmul'));
+    s.push(S('ops','bops','request','`any_symbolic_tensors((x1, x2))` 가 거짓이므로 `backend.ops.numpy.matmul(x1, x2)` 로 넘긴다.','backend.matmul'));
+    s.push(S('bops','fw','request','`convert_to_tensor` 로 입력을 맞춘 뒤 `'+b.mat+'` 호출.',b.mat));
+    s.push(S('fw','user','response','결과는 '+b.label+' 의 네이티브 텐서다. Keras 는 자체 텐서 타입으로 감싸지 않는다.',b.tensor,{out:b.tensor}));
+    return s;
+  },
+  summary:function(b,fail){return fail?'실패: keras.ops 를 벗어난 레이어는 한 백엔드 전용이 된다. 같은 백엔드의 함수('+b.mat+')를 썼다면 돌기는 하지만 다른 백엔드로는 옮겨지지 않는다.':'결과: '+b.tensor+' 반환. MyDense 소스는 백엔드를 바꿔도 한 글자도 고칠 필요가 없다.';}
+};
+
+SC.models={
+  rows:[['seq','Sequential'],['fn','Functional'],['sub','Subclass'],['exec','model(x) 실행 경로'],['out','결과 타입']],
+  figTitle:'세 가지 정의 방식 — 아래로 갈수록 자유롭고, Keras 가 아는 것은 줄어든다',
+  code:function(b,fail){
+    if(fail) return 'h = keras.layers.Dense(4)(keras.Input((8,)))      # (None, 4)\nother = keras.Input((8, 3))                       # (None, 8, 3)\nout = keras.layers.Concatenate()([h, other])      # 정의하는 줄에서 실패';
+    return 'm1 = keras.Sequential([keras.Input((8,)), Dense(4), Dense(1)])\nm2 = keras.Model(inputs, Dense(1)(Dense(4)(inputs)))   # Functional\nm3 = MyModel()                                         # call() 을 직접 씀\nfor m in (m1, m2, m3): m(x)';},
+  principle:function(){return {p:['graph','pd'],badges:['모델은 층의 그래프(자료구조)','Progressive disclosure — 모델 정의 쪽'],text:'Sequential 은 안에서 Functional 을 만들고, Functional 은 호출을 그래프로 기록하며, Subclass 만 그래프 없이 Python 코드로 남습니다. 학습 쪽(fit/train_step/루프)과 독립된 또 하나의 계단입니다.'};},
+  failLabel:'Functional 정의 중 shape 불일치',
+  init:function(){return {seq:'—',fn:'—',sub:'—',exec:'—',out:'—'};},
+  note:function(){return '세 방식 모두 결과는 `Model` 이라 `fit()`·`train_step`·직접 루프 어느 층과도 조합됩니다.';},
+  steps:function(b,fail){
+    var s=[
+      S('user','model','request','`keras.Sequential([Input((8,)), Dense(4), Dense(1)])` — 가장 쉬운 길. `Sequential` 은 `Model` 의 서브클래스다.','Sequential',null,0),
+      S('model','func','request','`Sequential._maybe_rebuild()`: 레이어를 차례로 심볼릭 호출해 내부에 `Functional(inputs, outputs)` 을 만들어 `self._functional` 에 둔다.','_functional',{seq:'내부에 Functional 보유 (_functional)'},0)
+    ];
+    if(fail){
+      s.push(S('user','layer','request','Functional API: `Concatenate()([h, other])` — `h` 는 `(None, 4)`, `other` 는 `(None, 8, 3)` 인 KerasTensor.','Concatenate',null,1));
+      s.push(S('layer','user','error','심볼릭 호출 중 shape 검사에서 멈춘다: `ValueError: A Concatenate layer requires inputs with matching shapes except for the concatenation axis.` 데이터는 아직 한 건도 들어오지 않았다.','ValueError',{fn:'정의 실패 — 그래프가 만들어지지 않음'},1));
+      return s;
+    }
+    s.push(S('user','layer','request','Functional API: `x = Dense(4)(inputs)` — `inputs` 는 값이 없는 `KerasTensor(shape=(None, 8))` 다.','Dense(4)(inputs)',null,1));
+    s.push(S('layer','func','request','`Operation.__call__`: 심볼릭 입력이므로 `symbolic_call()` — `compute_output_spec` 으로 shape·dtype 만 추론하고 `Node` 를 기록한다. 가중치 곱셈은 일어나지 않는다.','Node',{fn:'Node 기록 중 · 출력 (None, 4)'},1));
+    s.push(S('user','model','request','`keras.Model(inputs, outputs)`: `Model.__new__` 가 인자 모양을 보고 `Functional` 인스턴스를 돌려준다.','Model(i, o)',null,1));
+    s.push(S('model','func','request','`Function` 이 Node 들을 깊이별로 정리한다(`_nodes_by_depth`). 이제 모델은 순회·검사할 수 있는 자료구조다.','_nodes_by_depth',{fn:'Functional — Node 그래프 완성'},1));
+    s.push(S('user','ulayer','request','Subclassing: `class MyModel(keras.Model)` — `__init__` 에서 레이어를 만들고 `call()` 에 forward 를 Python 으로 쓴다(if·for 자유).','MyModel()',null,2));
+    s.push(S('ulayer','model','request','`Layer.__init__` 만 실행된다. 그래프는 없다(`_nodes_by_depth` 없음) — Keras 는 `call()` 을 실행해 봐야 구조를 안다.','no graph',{sub:'그래프 없음 — call() 코드가 곧 모델'},2));
+    s.push(S('user','model','request','세 모델을 똑같이 `model(x)` 로 호출한다. `compile`/`fit` 도 똑같이 쓸 수 있다.','model(x)',{exec:'Layer.__call__ → call()'}));
+    s.push(S('model','func','request','Sequential·Functional: `_run_through_graph()` 가 Node 순서대로 레이어를 부른다. Subclass 는 내 `call()` 이 그대로 실행된다.','run graph',{exec:'Seq·Functional: _run_through_graph / Subclass: 내 call()'}));
+    s.push(S('func','layer','request','각 레이어의 `call()` — 이번에는 실제 텐서가 들어오므로 즉시 실행이다.','Dense.call'));
+    s=s.concat(chain(b).map(function(x){x.duty=undefined;return x;}));
+    s.push(S('fw','user','response','세 모델 모두 같은 타입('+b.tensor+')의 결과를 낸다. Trainer 는 셋의 차이를 모른다.',b.tensor,{out:b.tensor}));
+    return s;
+  },
+  summary:function(b,fail){return fail?'실패: ValueError — Functional 은 그래프를 만드는 시점에 shape 을 검증하므로 데이터가 들어오기 전에 드러난다. Subclass 모델이었다면 첫 실행 때에야 드러난다.':'결과: 세 모델 모두 '+b.tensor+' 반환. Sequential ⊂ Functional(그래프) ↔ Subclass(코드) — 필요한 만큼만 자유도를 연다.';}
+};
+
+/* ---------- 상태 ---------- */
+var cur={sc:'fit',bk:'jax',fail:false,speed:'normal'};
+var SPEED={slow:1400,normal:800,fast:400};
+var steps=[], idx=0, timer=null, playing=false, selected=null, lastKind=null;
+var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+var diagram=$('#diagram'), wires=$('#wires'), token=$('#token'), logEl=$('#log'), detail=$('#detail');
+var btnOrder=$('#btn-order'), btnStep=$('#btn-step'), btnReset=$('#btn-reset'), chk=$('#chk-fail');
+function B(){return BK[cur.bk]} function SCN(){return SC[cur.sc]}
+function nodeEl(id){return document.querySelector('.node[data-node="'+id+'"]')}
+function nodeName(id){
+  if(id==='fw') return B().label+' 텐서 연산';
+  if(id==='ad') return B().label+' 미분·컴파일';
+  return NODES[id].name;
+}
+
+/* ---------- 선 그리기 ---------- */
+function rectOf(el){var r=el.getBoundingClientRect(), d=diagram.getBoundingClientRect();return {x:r.left-d.left+r.width/2,y:r.top-d.top+r.height/2,w:r.width,h:r.height}}
+function clip(a,b,pad){var dx=a.x-b.x,dy=a.y-b.y;if(!dx&&!dy)return {x:b.x,y:b.y};var sx=(b.w/2+pad)/Math.abs(dx||1e-9),sy=(b.h/2+pad)/Math.abs(dy||1e-9),s=Math.min(sx,sy,1);return {x:b.x+dx*s,y:b.y+dy*s}}
+function edgePts(from,to){
+  var a=rectOf(nodeEl(from)), b=rectOf(nodeEl(to));
+  var dx=b.x-a.x, dy=b.y-a.y, len=Math.sqrt(dx*dx+dy*dy)||1, ox=-dy/len*5, oy=dx/len*5;
+  a.x+=ox;a.y+=oy;b.x+=ox;b.y+=oy;
+  return {p1:clip(b,a,2),p2:clip(a,b,5)};
+}
+function drawWires(){
+  var d=diagram.getBoundingClientRect();
+  wires.setAttribute('width',d.width);wires.setAttribute('height',d.height);
+  var seen={}, html='';
+  steps.forEach(function(s,i){
+    var key=s.from+'>'+s.to; if(seen[key]) return; seen[key]=1;
+    var e=edgePts(s.from,s.to), p1=e.p1, p2=e.p2;
+    var ang=Math.atan2(p2.y-p1.y,p2.x-p1.x), L=9, W=4.5;
+    var bx=p2.x-L*Math.cos(ang), by=p2.y-L*Math.sin(ang);
+    var pts=[p2.x,p2.y, bx-W*Math.sin(ang),by+W*Math.cos(ang), bx+W*Math.sin(ang),by-W*Math.cos(ang)].map(function(v){return v.toFixed(1)}).join(' ');
+    html+='<g class="edge" data-e="'+key+'"><line x1="'+p1.x.toFixed(1)+'" y1="'+p1.y.toFixed(1)+'" x2="'+bx.toFixed(1)+'" y2="'+by.toFixed(1)+'"/><polygon points="'+pts+'"/></g>';
+  });
+  wires.innerHTML=html;
+  markEdges();
+}
+function markEdges(){
+  $$('#wires .edge').forEach(function(g){g.setAttribute('class','edge')});
+  for(var i=0;i<idx;i++){
+    var s=steps[i], g=wires.querySelector('[data-e="'+s.from+'>'+s.to+'"]'); if(!g) continue;
+    g.setAttribute('class', i===idx-1 ? 'edge active '+s.kind : (g.getAttribute('class').indexOf('active')>=0?g.getAttribute('class'):'edge done'));
+  }
+  var act=wires.querySelector('.edge.active'); if(act) wires.appendChild(act);
+}
+
+/* ---------- 상태 패널 ---------- */
+function stateAt(n){
+  var st={}, init=SCN().init(B()), k; for(k in init) st[k]=init[k];
+  var changed={};
+  for(var i=0;i<n;i++){ var s=steps[i].state; if(!s) continue; for(k in s){ st[k]=s[k]; } }
+  if(n>0 && steps[n-1].state) for(k in steps[n-1].state) changed[k]=1;
+  return {st:st,changed:changed};
+}
+function renderState(){
+  var r=stateAt(idx), rows=SCN().rows;
+  $('#st-table tbody').innerHTML=rows.map(function(row){
+    return '<tr class="'+(r.changed[row[0]]?'chg':'')+'"><th scope="row">'+esc(row[1])+'</th><td>'+esc(r.st[row[0]])+'</td></tr>';
+  }).join('');
+  $('#fig-title').textContent=SCN().figTitle;
+  var duty=idx>0?steps[idx-1].duty:undefined, h='';
+  if(SCN().who){
+    var who=SCN().who, lab={k:['Keras','who-k'],u:['사용자','who-u'],n:['없음 (직접 만들어야 함)','who-n']};
+    h='<table class="st fig"><thead><tr><th>할 일</th><th>누가</th></tr></thead><tbody>'+DUTIES.map(function(d,i){
+      return '<tr class="'+(duty===i?'now':'')+'"><th scope="row">'+d+'</th><td class="'+lab[who[i]][1]+'">'+lab[who[i]][0]+'</td></tr>';}).join('')+'</tbody></table>';
+  }else if(cur.sc==='ops'){
+    h='<table class="st fig"><thead><tr><th>백엔드</th><th>ops.matmul →</th><th>Variable 값</th><th>Layer 의 부모</th></tr></thead><tbody>'+['jax','torch','tensorflow'].map(function(k){
+      var b=BK[k];return '<tr class="'+(k===cur.bk?'now':'')+'"><th scope="row">'+b.label+'</th><td><code>'+b.mat+'</code></td><td>'+esc(b.varv)+'</td><td>'+esc(b.layerParent)+'</td></tr>';}).join('')+'</tbody></table>';
+  }else{
+    var cols=['Sequential','Functional','Subclass'];
+    var data=[['Keras 가 층 그래프를 아는가',['예 (내부 Functional)','예 (Node 그래프)','아니오 (call 코드뿐)']],
+              ['shape 오류가 드러나는 때',['정의할 때 (Input 을 줬다면)','정의할 때','처음 실행할 때']],
+              ['표현할 수 있는 구조',['한 줄로 쌓기','DAG · 다중 입출력 · 층 공유','임의의 Python 제어 흐름']]];
+    h='<table class="st fig"><thead><tr><th></th>'+cols.map(function(c,i){return '<th class="'+(duty===i?'now':'')+'">'+c+'</th>'}).join('')+'</tr></thead><tbody>'+data.map(function(r){
+      return '<tr><th scope="row">'+r[0]+'</th>'+r[1].map(function(v,i){return '<td class="'+(duty===i?'now':'')+'">'+v+'</td>'}).join('')+'</tr>';}).join('')+'</tbody></table>';
+  }
+  $('#fig').innerHTML=h;
+}
+
+/* ---------- 상세 ---------- */
+function renderDetail(){
+  if(!selected){
+    detail.innerHTML='<p class="label">상세</p><h2>박스를 클릭해 보세요</h2><p>다이어그램의 박스를 누르면 그 요소의 역할과 핵심 코드가 여기에 나타납니다. 재생 중에도 누를 수 있습니다.</p>'+
+      '<h3>이 구조의 핵심 규칙</h3><ul>'+
+      '<li><b>아래로만 안다.</b> 사용자 코드 → Keras 공통 계층 → 백엔드 어댑터 → 프레임워크. 공통 계층은 <code>backend.</code> 이름으로만 호출하고, 그 이름이 무엇을 가리킬지는 <code>import keras</code> 때 한 번 정해집니다.</li>'+
+      '<li><b>fit 루프는 공통 코드가 아니다.</b> <code>Model</code> 은 백엔드별 <code>Trainer</code> 를 상속합니다. 그래서 <code>fit()</code> 위에서는 코드가 같고, <code>train_step</code> 아래로 내려가면 백엔드마다 달라집니다.</li>'+
+      '<li><b>상태는 Variable 에 산다.</b> TensorFlow·PyTorch 에서는 제자리에서 갱신되고, JAX 에서는 학습 중 값이 state 튜플로 모델 밖을 돌다가 <code>assign</code> 으로 돌아옵니다.</li></ul>'+
+      '<div class="note">시나리오 ①→②→③은 같은 학습을 점점 더 직접 쓰는 순서입니다. 백엔드 토글을 바꿔 가며 "누가 무엇을 맡는가" 표와 가중치의 위치가 어떻게 달라지는지 보세요.</div>';
+    return;
+  }
+  var n=NODES[selected], code=n.code(B());
+  detail.innerHTML='<p class="label">상세</p><h2>'+esc(nodeName(selected))+'</h2><div class="kind-tag">'+esc(n.kind)+(nodeEl(selected).classList.contains('dim')?' · 이 시나리오에서는 쓰이지 않음':'')+'</div>'+
+    '<h3>역할(책임)</h3><p>'+fmt(n.role)+'</p>'+
+    '<h3>핵심 코드'+(n.code.length?' — '+B().label+' 백엔드':'')+'</h3><pre class="code"><code>'+hl(code)+'</code></pre>'+
+    '<dl class="kn"><dt>아는 것</dt><dd>'+fmt(n.knows)+'</dd><dt>모르는 것</dt><dd>'+fmt(n.unknown)+'</dd></dl>';
+}
+function selectNode(id){
+  selected=id;
+  $$('.node').forEach(function(el){el.classList.toggle('selected',el.dataset.node===id)});
+  renderDetail();
+}
+
+/* ---------- 진행 ---------- */
+function clearActive(){ $$('.node.active').forEach(function(el){el.classList.remove('active');el.removeAttribute('data-kind')}); }
+function addLog(i,s){
+  var e=logEl.querySelector('.empty'); if(e) e.remove();
+  var div=document.createElement('div'); div.className='log-line '+s.kind;
+  div.innerHTML='<span class="no">'+(i+1)+'</span><span class="path">'+esc(nodeName(s.from))+' → '+esc(nodeName(s.to))+'</span><span class="tx">'+fmt(s.text)+'</span>';
+  logEl.appendChild(div); logEl.scrollTop=logEl.scrollHeight;
+}
+function addSummary(){
+  var div=document.createElement('div'); div.className='log-line summary'+(cur.fail?' error':'');
+  div.innerHTML='<span class="no">■</span><span class="tx">'+fmt(SCN().summary(B(),cur.fail))+'</span>';
+  logEl.appendChild(div); logEl.scrollTop=logEl.scrollHeight;
+}
+function moveToken(s){
+  if(reduce||!s.tok){token.style.display='none';return;}
+  var a=rectOf(nodeEl(s.from)), b=rectOf(nodeEl(s.to));
+  token.className=s.kind; token.textContent=s.tok;
+  token.style.transition='none'; token.style.left=a.x+'px'; token.style.top=(a.y-a.h/2-11)+'px'; token.style.display='block';
+  void token.offsetWidth;
+  var dur=Math.round(SPEED[cur.speed]*0.6);
+  token.style.transition='left '+dur+'ms ease, top '+dur+'ms ease';
+  token.style.left=b.x+'px'; token.style.top=(b.y-b.h/2-11)+'px';
+}
+function doStep(){
+  if(idx>=steps.length) return false;
+  var s=steps[idx]; idx++;
+  clearActive();
+  var el=nodeEl(s.to); el.classList.add('active'); el.setAttribute('data-kind',s.kind);
+  moveToken(s); addLog(idx-1,s); markEdges(); renderState();
+  if(idx>=steps.length){ addSummary(); }
+  return idx<steps.length;
+}
+function stopTimer(){ if(timer){clearTimeout(timer);timer=null;} playing=false; btnOrder.disabled=false; }
+function tick(){
+  var more=doStep();
+  if(more){ timer=setTimeout(tick,SPEED[cur.speed]); }
+  else { timer=null; playing=false; btnOrder.disabled=false; }
+}
+function resetRun(){
+  stopTimer(); idx=0; clearActive(); token.style.display='none';
+  logEl.innerHTML='<div class="empty">아직 로그가 없습니다. 실행을 누르면 자동으로, 다음 단계를 누르면 한 단계씩 진행합니다.</div>';
+  markEdges(); renderState();
+}
+function play(){
+  resetRun(); playing=true; btnOrder.disabled=true;
+  timer=setTimeout(tick,reduce?0:120);
+}
+
+/* ---------- 구성(시나리오·토글 변경 시) ---------- */
+function build(){
+  stopTimer();
+  var sc=SCN(), b=B();
+  var canFail=!!sc.failLabel && (!sc.failOnly || sc.failOnly===cur.bk);
+  if(!canFail) cur.fail=false;
+  chk.disabled=!canFail; chk.checked=cur.fail;
+  $('#fail-label').textContent=canFail?'실패 변형: '+sc.failLabel:(sc.failLabel?'실패 변형: '+sc.failLabel+' (JAX 백엔드에서만 해당)':'실패 변형 없음 (이 시나리오)');
+  $('#fail-wrap').classList.toggle('off',!canFail);
+  steps=sc.steps(b,cur.fail);
+  // 박스 이름·부제
+  $('#adapter-label').textContent='Keras 백엔드 어댑터 (keras/src/backend/'+b.dir+'/) — 백엔드마다 한 벌씩';
+  $('#fw-label').textContent='프레임워크 (Keras 밖) — '+b.label;
+  $('#sb-bops').textContent=b.dir+'/\u200bops/\u200bnumpy.py …';
+  $('#sb-btrainer').textContent=b.dir+'/\u200btrainer.py — fit 루프';
+  $('#nm-fw').textContent=b.label+' 텐서 연산'; $('#sb-fw').textContent=b.fwSub;
+  $('#nm-ad').textContent=b.label+' 미분·컴파일'; $('#sb-ad').textContent=b.adSub;
+  // 흐림
+  var used={}; steps.forEach(function(s){used[s.from]=1;used[s.to]=1});
+  $$('.node').forEach(function(el){el.classList.toggle('dim',!used[el.dataset.node])});
+  // 코드·원칙
+  $('#scenario-code pre').innerHTML=hl(sc.code(b,cur.fail));
+  var pr=sc.principle(b);
+  $('#scenario-principle').innerHTML='<div class="clabel" style="margin-bottom:3px">이 시나리오가 보여 주는 원칙</div>'+pr.badges.map(function(x){return '<span class="badge">'+esc(x)+'</span>'}).join('')+'<p>'+fmt(pr.text)+'</p>';
+  $$('.principle').forEach(function(el){el.classList.toggle('on',pr.p.indexOf(el.dataset.p)>=0)});
+  $('#diag-note').innerHTML=fmt(sc.note(b));
+  btnOrder.textContent=cur.sc==='ops'||cur.sc==='models'?'실행':(cur.sc==='loop'?'루프 실행':'fit() 호출');
+  $$('#scenario [data-scenario]').forEach(function(x){x.setAttribute('aria-pressed',String(x.dataset.scenario===cur.sc))});
+  $$('[data-toggle="backend"]').forEach(function(x){x.setAttribute('aria-pressed',String(x.dataset.value===cur.bk))});
+  idx=0; clearActive(); token.style.display='none';
+  logEl.innerHTML='<div class="empty">아직 로그가 없습니다. 실행을 누르면 자동으로, 다음 단계를 누르면 한 단계씩 진행합니다.</div>';
+  drawWires(); renderState(); renderDetail();
+}
+
+/* ---------- 이벤트 ---------- */
+$$('#scenario [data-scenario]').forEach(function(btn){btn.addEventListener('click',function(){cur.sc=btn.dataset.scenario;cur.fail=false;build();});});
+$$('[data-toggle="backend"]').forEach(function(btn){btn.addEventListener('click',function(){cur.bk=btn.dataset.value;build();});});
+$$('#speed [data-speed]').forEach(function(btn){btn.addEventListener('click',function(){cur.speed=btn.dataset.speed;$$('#speed [data-speed]').forEach(function(x){x.setAttribute('aria-pressed',String(x===btn))});});});
+chk.addEventListener('change',function(){cur.fail=chk.checked;build();});
+btnOrder.addEventListener('click',play);
+btnStep.addEventListener('click',function(){ if(playing){stopTimer();} doStep(); });
+btnReset.addEventListener('click',resetRun);
+$$('.node').forEach(function(el){el.addEventListener('click',function(){selectNode(el.dataset.node)});});
+var rz=null; window.addEventListener('resize',function(){clearTimeout(rz);rz=setTimeout(function(){drawWires();token.style.display='none';},80)});
+window.addEventListener('load',drawWires);
+if(window.ResizeObserver){ new ResizeObserver(function(){drawWires()}).observe(diagram); }
+
+build();
+})();
+</script>
+</body>
+</html>

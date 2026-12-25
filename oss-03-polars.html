@@ -1,0 +1,1048 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Polars 내부 구조 — lazy 쿼리 엔진</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+h1 .en{color:var(--muted);font-weight:600}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12.5px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.06em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.88em;background:var(--surface-2);padding:0 4px;border-radius:4px}
+a{color:var(--request)}
+
+/* 설계 철학 카드 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:1050px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media (max-width:600px){ .principles{grid-template-columns:minmax(0,1fr)} }
+.principle{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg);font-size:13.5px;line-height:1.55;min-width:0}
+.principle h3{margin:0 0 4px;font-size:14px;line-height:1.35}
+.principle p{margin:0 0 4px}
+.principle .src{font-size:12px;color:var(--muted)}
+.principle.on{border:2px solid var(--accent);padding:9px 11px;background:#fbf1ea}
+.tag{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:6px;background:var(--surface-2);color:var(--muted);border:1px solid var(--border);vertical-align:1px;line-height:1.6;white-space:nowrap}
+.tag.interp{color:var(--event);border-color:#cdbbe4;background:#f3eef9}
+.pnum{display:inline-block;min-width:18px;text-align:center;font-size:11.5px;font-weight:700;border-radius:6px;background:var(--surface-2);margin-right:4px;line-height:1.6}
+
+/* 컨트롤 바 */
+.controls{display:grid;gap:10px;margin-bottom:14px}
+.ctl-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.ctl-name{font-size:13px;color:var(--muted)}
+.seg{display:inline-flex;flex-wrap:wrap;gap:0}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;line-height:1.5}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#fbf1ea;color:var(--accent);font-weight:600;position:relative;z-index:1}
+.seg button:hover{border-color:var(--muted);position:relative;z-index:1}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn:focus-visible,.seg button:focus-visible,.check input:focus-visible,.node:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.tg-group{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer;white-space:nowrap}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{color:var(--muted);cursor:default;opacity:.6}
+.sc-info{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:819px){ .sc-info{grid-template-columns:minmax(0,1fr)} }
+#scenario-code{min-width:0}
+#scenario-code pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:9px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6}
+#scenario-principle{font-size:13.5px;line-height:1.55;min-width:0}
+#scenario-principle .badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 8px;margin:0 4px 4px 0;font-weight:600}
+#scenario-principle p{margin:2px 0 0;color:var(--muted)}
+.tk-c{color:#8b93a5}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;padding:28px 12px 28px}
+.grid{position:relative;z-index:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:22px;row-gap:0;pointer-events:none}
+.grid > *{pointer-events:auto}
+.r2{margin-top:34px} .r3{margin-top:88px} .r4{margin-top:64px} .r5{margin-top:30px}
+.node{font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;cursor:pointer;min-height:62px;display:flex;flex-direction:column;justify-content:center;min-width:0;transition:opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:13.5px;line-height:1.3;word-break:keep-all}
+.node .sb{font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:2px;word-break:keep-all}
+.node.wide{flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;min-height:44px}
+.node.wide .sb{margin-top:0}
+.node.wide{align-self:start}
+.node.dim{opacity:.4}
+.node.selected{border:2px solid var(--accent);padding:9px 11px}
+.node.active{border-width:2px;border-style:solid;padding:9px 11px;opacity:1}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ecf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+.node.src-of{border-color:var(--muted)}
+@media (max-width:1000px){ .grid{column-gap:16px} .node{padding:8px 9px} .node .nm{font-size:12.5px} .node.selected,.node.active{padding:7px 8px} }
+.group{position:absolute;z-index:0;border:1px solid var(--border);background:var(--surface-2);border-radius:12px;opacity:.8}
+.group.rust{background:#e9e6f0;border-color:#cfc9dc}
+.group.data{background:#e6efe9;border-color:#c5d6cb}
+.group.ext{background:transparent;border-style:dashed}
+.group-label{position:absolute;z-index:1;font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.02em;white-space:nowrap;line-height:1}
+#boundary{position:absolute;z-index:1;left:0;right:0;height:0;border-top:2px dashed var(--accent);opacity:.75}
+#boundary-label{position:absolute;z-index:1;font-size:11.5px;font-weight:700;color:var(--accent);white-space:nowrap;line-height:1.25}
+#wires{position:absolute;left:0;top:0;z-index:2;pointer-events:none;overflow:visible}
+.wire{fill:none;stroke:#a39c8c;stroke-width:1.4}
+.wire-active{fill:none;stroke-width:2.6}
+#token{position:absolute;left:0;top:0;z-index:3;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid #fff;pointer-events:none;display:none}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+.legend{align-self:end;display:grid;gap:3px;font-size:11.5px;color:var(--muted);line-height:1.4}
+.legend div{display:flex;align-items:center;gap:7px}
+.sw{flex:none;width:20px;height:4px;border-radius:2px}
+.sw.bd{height:0;border-top:2px dashed var(--accent);border-radius:0}
+.filenote{align-self:end;font-size:11.5px;color:var(--muted);line-height:1.5;border-left:3px solid var(--border);padding-left:8px}
+.filenote b{color:var(--text);font-weight:600}
+
+/* 내부 상태 */
+.state-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:1000px){ .state-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.cell{border:1px solid var(--border);border-radius:8px;padding:7px 10px;min-width:0;background:var(--bg)}
+.cell.wide{grid-column:1 / -1}
+.cell.half{grid-column:span 1}
+.cell .k{font-size:12px;color:var(--muted);line-height:1.4;margin-bottom:2px;overflow-wrap:anywhere}
+.cell .v{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.cell .v code{background:transparent;padding:0;font-size:12px}
+.cmp{border-collapse:collapse;font-size:12px;margin-top:3px;width:100%}
+.cmp th,.cmp td{border:1px solid var(--border);padding:2px 7px;text-align:left;vertical-align:top;background:var(--surface)}
+.cmp th{color:var(--muted);font-weight:600;background:transparent}
+.cmp tr.hl td{background:#eaf4ee}
+.cmp-note{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.5}
+.cell.chg{border:2px solid var(--accent);padding:6px 9px;background:#fbf1ea}
+.cell .none{color:var(--muted)}
+pre.mini{margin:2px 0 0;background:var(--code-bg);color:var(--code-text);border-radius:6px;padding:6px 9px;font-family:var(--mono);font-size:11.5px;line-height:1.5;overflow-x:auto;white-space:pre}
+.plans{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.plans .ttl{font-size:11.5px;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
+.chip{font-family:var(--mono);font-size:11px;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--muted);line-height:1.7}
+.chip.on{background:#dcebf9;border-color:var(--request);color:var(--text);font-weight:600}
+.chip.err{background:#fbecea;border-color:var(--error);color:var(--error);font-weight:600}
+.rgs{display:flex;flex-wrap:wrap;gap:3px;margin-top:4px;align-items:center}
+.rg{width:11px;height:14px;border-radius:3px;border:1px solid var(--border);background:var(--surface)}
+.rg.on{background:var(--request);border-color:var(--request)}
+.rg.ev{background:var(--event);border-color:var(--event)}
+.rgs .cnt{font-size:12px;margin-left:4px;font-family:var(--mono);white-space:nowrap}
+.buf{border-collapse:collapse;font-family:var(--mono);font-size:11.5px;margin-top:3px}
+.buf td,.buf th{border:1px solid var(--border);padding:1px 7px;text-align:center;background:var(--surface)}
+.buf th{font-family:var(--font);font-weight:600;color:var(--muted);text-align:left;background:transparent;border:0;padding-left:0;font-size:11.5px;white-space:nowrap}
+.buf td.z{background:#fbecea;color:var(--error);font-weight:700}
+.buf td.x{color:var(--muted);background:var(--surface-2)}
+.lanes{display:grid;gap:3px;margin-top:3px;font-family:var(--mono);font-size:11.5px}
+.lane{display:grid;grid-template-columns:64px minmax(0,1fr);gap:6px;align-items:center}
+.lane .t{color:var(--muted)}
+.lane .w{border-radius:5px;padding:0 7px;line-height:1.7;background:var(--surface);border:1px solid var(--border);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lane .w.run{background:#f1ecf8;border-color:var(--event);color:var(--text)}
+.lane .w.done{background:#eaf4ee;border-color:var(--response);color:var(--text)}
+
+/* 상세 패널 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.06em;color:var(--muted);margin:14px 0 4px}
+#detail p{margin:0 0 6px}
+#detail ul{margin:0;padding-left:18px}
+#detail li{margin-bottom:5px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6}
+#detail pre code{font-family:inherit;white-space:pre;background:transparent;padding:0;font-size:inherit}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:14px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+
+/* 로그 */
+.log-wrap{margin-top:16px}
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:26px 190px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.log-line .path{font-family:var(--mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.log-line.request .path{color:var(--request)} .log-line.response .path{color:var(--response)}
+.log-line.event .path{color:var(--event)} .log-line.error .path{color:var(--error)}
+.log-line.summary{background:var(--surface-2);border-radius:6px;padding:6px 8px;border-bottom:0;margin-top:4px;font-weight:600}
+.log-line.summary.error{color:var(--error)}
+@media (max-width:700px){ .log-line{grid-template-columns:22px minmax(0,1fr)} .log-line .path{grid-column:2} .log-line .tx{grid-column:2} }
+
+/* 아래 카드 */
+.cards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h3{margin:0 0 4px;font-size:15px}
+.cards p{margin:0;font-size:14px}
+.card-kind{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.06em;margin-bottom:4px}
+.block{margin-top:16px}
+.block p{margin:0 0 6px;font-size:14px}
+.refs{margin:0;padding-left:18px;font-size:13.5px}
+.refs li{margin-bottom:3px;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Polars 내부 구조 <span class="en">— lazy 쿼리 엔진</span></h1>
+  <p class="lead">Polars는 DataFrame 모양의 API를 가진 <b>쿼리 엔진</b>입니다. Python 쪽은 계획만 만들고, Rust 쪽이 그 계획의 스키마를 확인하고 최적화한 뒤 여러 코어로 실행합니다.</p>
+  <p class="ver">Polars 2.2.0 기준 (PyPI 2026-11-24 릴리스). 화면의 계획 출력·예외 이름·dtype·로그 문구는 Polars 2.2.0 + pandas 3.1.2 + pyarrow 27.0.0 에서 직접 실행해 확인한 값입니다.</p>
+</header>
+
+<section class="panel" id="context" aria-label="설계 철학">
+  <div class="label">설계 철학</div>
+  <div class="principles">
+    <div class="principle" data-p="1">
+      <h3><span class="pnum">1</span>먼저 받고, 최적화한 뒤 실행 <span class="tag">공식</span></h3>
+      <p>쿼리를 한 줄씩 바로 실행하지 않고 계획으로 받아, 필요 없는 일과 메모리 할당을 줄인 다음 실행한다. 공식 문서는 중간 결과가 필요한 경우가 아니면 lazy API를 쓰라고 권한다.</p>
+      <p><span class="tag interp">해석</span> eager <code>DataFrame</code> 메서드도 안에서는 <code>self.lazy()…_collect_eager()</code> 로 같은 계획 → 엔진 경로를 탄다(소스 확인).</p>
+      <div class="src">출처: User guide 첫 페이지 Philosophy, Lazy API</div>
+    </div>
+    <div class="principle" data-p="2">
+      <h3><span class="pnum">2</span>표현식 + 컨텍스트, 기본 병렬 <span class="tag">공식</span></h3>
+      <p>표현식은 "데이터 변환의 lazy한 표현"일 뿐이고, 컨텍스트(<code>select</code>, <code>with_columns</code>, <code>filter</code>, <code>group_by</code>)가 그것을 실행한다. 한 컨텍스트 안의 표현식들은 서로 독립이라 설정 없이 모든 코어로 나눠 실행된다.</p>
+      <div class="src">출처: Expressions and contexts, Philosophy("Utilizes all available cores")</div>
+    </div>
+    <div class="principle" data-p="3">
+      <h3><span class="pnum">3</span>엄격한 스키마 <span class="tag">공식</span></h3>
+      <p>데이터 타입은 쿼리를 돌리기 전에 알려져 있어야 한다. 그래서 없는 컬럼·맞지 않는 타입은 데이터를 읽기 전에 걸린다. 결측은 NaN이 아니라 <code>null</code>(validity bitmap)이라 정수 컬럼이 정수로 남는다.</p>
+      <div class="src">출처: Philosophy("Adheres to a strict schema"), Schema, Missing data</div>
+    </div>
+    <div class="principle" data-p="4">
+      <h3><span class="pnum">4</span>RAM보다 큰 데이터 · Arrow 규격, 자체 구현 <span class="tag">공식</span></h3>
+      <p>streaming 엔진이 데이터를 배치로 흘려 처리해 메모리에 다 올리지 않는다. 메모리 모양은 Arrow 컬럼 규격을 따르지만 pyarrow 위에 짓지 않고 Rust로 직접 구현했다(필수 의존 패키지는 자체 런타임 하나). pyarrow는 <code>to_arrow()</code> · <code>to_pandas()</code> 처럼 밖으로 내보낼 때에만 필요하다.</p>
+      <div class="src">출처: Philosophy("Handles datasets much larger than your available RAM"), Key features("Out of Core", "not built on a Pyarrow/Arrow implementation"), Streaming, Sources and sinks</div>
+    </div>
+  </div>
+</section>
+
+<div class="controls panel" role="group" aria-label="시뮬레이터 조작">
+  <div class="ctl-row">
+    <span class="ctl-name">시나리오</span>
+    <div class="seg" id="scenario">
+      <button type="button" data-scenario="lazy" aria-pressed="true">1. lazy collect()</button>
+      <button type="button" data-scenario="expr" aria-pressed="false">2. 표현식과 컨텍스트</button>
+      <button type="button" data-scenario="pushdown" aria-pressed="false">3. scan + pushdown</button>
+      <button type="button" data-scenario="strict" aria-pressed="false">4. 엄격한 스키마 · null</button>
+      <button type="button" data-scenario="stream" aria-pressed="false">5. 스트리밍 · to_pandas</button>
+    </div>
+  </div>
+  <div class="sc-info">
+    <div id="scenario-code"></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="ctl-row">
+    <button class="btn primary" id="btn-order" type="button">실행</button>
+    <button class="btn" id="btn-step" type="button">다음 단계</button>
+    <button class="btn" id="btn-reset" type="button">리셋</button>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="ctl-name">속도</span>
+    <div class="seg" id="speed">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <label class="check" id="lbl-eager"><input type="checkbox" id="tg-eager" data-toggle="eager">eager로 실행 (read_parquet)</label>
+    <span class="tg-group"><span class="ctl-name" id="lbl-sink">결과 받기 (시나리오 5)</span>
+    <span class="seg" id="tg-sink" role="group" aria-labelledby="lbl-sink">
+      <button type="button" data-toggle="sink" data-value="collect" aria-pressed="false">collect()</button>
+      <button type="button" data-toggle="sink" data-value="sink" aria-pressed="false">sink_parquet()</button>
+    </span></span>
+    <label class="check" id="lbl-fail"><input type="checkbox" id="chk-fail">없는 컬럼 참조 (오타)</label>
+  </div>
+</div>
+
+<div class="main">
+  <div class="left">
+    <section class="panel" aria-label="다이어그램">
+      <div class="label">구조와 흐름</div>
+      <div id="diagram">
+        <div class="group" data-group="py"></div><div class="group-label" data-group-label="py">Python API · 계획만 만든다</div>
+        <div class="group ext" data-group="ext"></div><div class="group-label" data-group-label="ext">외부 라이브러리</div>
+        <div class="group data" data-group="store"></div><div class="group-label" data-group-label="store">저장소</div>
+        <div class="group rust" data-group="plan"></div><div class="group-label" data-group-label="plan">Rust · 쿼리 플래너</div>
+        <div class="group data" data-group="mem"></div><div class="group-label" data-group-label="mem">메모리</div>
+        <div class="group rust" data-group="eng"></div><div class="group-label" data-group-label="eng">Rust · 실행 엔진</div>
+        <div id="boundary"></div><div id="boundary-label">Python ↑ · Rust ↓ 경계</div>
+
+        <div class="grid">
+          <button type="button" class="node wide" data-node="user" style="grid-column:1 / span 3;grid-row:1"><span class="nm">사용자 코드</span><span class="sb">노트북 · 학습 스크립트</span></button>
+
+          <button type="button" class="node r2" data-node="expr" style="grid-column:1;grid-row:2"><span class="nm">Expr</span><span class="sb">표현식 트리 (계산 없음)</span></button>
+          <button type="button" class="node r2" data-node="lazy" style="grid-column:2;grid-row:2"><span class="nm">LazyFrame</span><span class="sb">DSL 계획을 들고 있음</span></button>
+          <button type="button" class="node r2" data-node="df" style="grid-column:3;grid-row:2"><span class="nm">DataFrame · Series</span><span class="sb">eager 껍질, 버퍼의 핸들</span></button>
+          <button type="button" class="node r2" data-node="pandas" style="grid-column:4;grid-row:2"><span class="nm">pandas · NumPy</span><span class="sb">pyarrow를 거쳐 to_pandas()</span></button>
+
+          <button type="button" class="node r3" data-node="scan" style="grid-column:1;grid-row:3"><span class="nm">Parquet 파일</span><span class="sb">footer(스키마·통계) + row group</span></button>
+          <button type="button" class="node r3" data-node="resolve" style="grid-column:2;grid-row:3"><span class="nm">DSL → IR 변환</span><span class="sb">스키마 해석 · 타입 검사</span></button>
+          <button type="button" class="node r3" data-node="opt" style="grid-column:3;grid-row:3"><span class="nm">Optimizer</span><span class="sb">pushdown 등 계획 재작성</span></button>
+          <button type="button" class="node r3" data-node="arrow" style="grid-column:4;grid-row:3"><span class="nm">Arrow 컬럼 버퍼</span><span class="sb">values + validity bitmap</span></button>
+
+          <button type="button" class="node r4" data-node="out" style="grid-column:1;grid-row:4"><span class="nm">out.parquet</span><span class="sb">sink_parquet() 가 쓰는 파일</span></button>
+          <div class="legend r5" style="grid-column:1;grid-row:5" aria-label="범례">
+            <div><span class="sw" style="background:var(--request)"></span>요청 · 호출</div>
+            <div><span class="sw" style="background:var(--response)"></span>응답 · 결과</div>
+            <div><span class="sw" style="background:var(--event)"></span>병렬 · 내부 위임</div>
+            <div><span class="sw" style="background:var(--error)"></span>실패</div>
+            <div><span class="sw bd"></span>Python ↔ Rust 경계</div>
+          </div>
+          <button type="button" class="node r4" data-node="stream" style="grid-column:2;grid-row:4"><span class="nm">streaming 엔진</span><span class="sb">morsel 단위로 흘려 처리</span></button>
+          <button type="button" class="node r4" data-node="inmem" style="grid-column:3;grid-row:4"><span class="nm"><span style="white-space:nowrap">in-memory</span> 엔진</span><span class="sb">전체를 메모리에 두고 처리</span></button>
+          <div class="filenote r4" style="grid-column:4;grid-row:4 / span 2"><b>예시 파일 ev.parquet</b><br>100만 행 · 8컬럼<br>row group 10개(각 10만 행)<br>ts 는 0부터 증가</div>
+
+          <button type="button" class="node wide r5" data-node="pool" style="grid-column:2 / span 2;grid-row:5"><span class="nm">스레드 풀</span><span class="sb">코어 수만큼, 설정 없이</span></button>
+        </div>
+        <svg id="wires" aria-hidden="true"></svg>
+        <div id="token"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="내부 상태">
+      <div class="label">내부 상태 <span style="font-weight:400;letter-spacing:0">— 단계마다 바뀌는 값 (방금 바뀐 칸은 테두리 강조)</span></div>
+      <div id="state"></div>
+    </section>
+  </div>
+
+  <aside class="panel" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="panel log-wrap" aria-label="단계별 로그">
+  <div class="label">단계별 로그</div>
+  <div id="log"></div>
+</section>
+
+<div class="cards">
+  <section class="panel">
+    <div class="card-kind">장점</div>
+    <h3>실행 전에 쿼리 전체를 본다</h3>
+    <p>계획을 먼저 받기 때문에 필터와 컬럼 선택을 파일 읽기 단계까지 밀어 넣어 읽는 양 자체를 줄이고, 없는 컬럼이나 타입 오류를 데이터를 읽기 전에 잡는다. 표현식이 서로 독립이라는 것도 계획에서 알 수 있어, 사용자가 병렬화를 따로 짜지 않아도 코어를 다 쓴다.</p>
+  </section>
+  <section class="panel">
+    <div class="card-kind">이 철학의 대가</div>
+    <h3>중간 결과가 없고, 계획·엔진을 알아야 한다</h3>
+    <p>lazy 쿼리는 <code>collect()</code> 전까지 값이 없어서 한 줄씩 찍어 보며 탐색하려면 일부러 끊어 실행해야 한다. 2.0부터 lazy의 기본 엔진이 streaming이라 행 순서가 보장되지 않아 필요하면 정렬이나 <code>maintain_order</code> 를 명시해야 하고, 옵티마이저가 단계마다 스키마를 추론할 수 있어야 하므로 결과 컬럼이 데이터에 달린 연산은 lazy에서 제약을 받는다. NumPy 기반 생태계로 넘길 때는 <code>to_pandas()</code> 가 기본적으로 복사한다.</p>
+  </section>
+</div>
+
+<section class="panel block">
+  <div class="label">철학이 다른 라이브러리</div>
+  <p><b>pandas</b> — eager가 유일한 실행 방식이라 한 줄이 곧 실행이고 중간 결과를 바로 볼 수 있다. 대신 라이브러리는 다음 줄을 모르므로 파일을 통째로 읽은 뒤에 거른다. 기본 메모리는 NumPy 배열이고 행에 라벨(Index)이 붙으며, 결측이 생기면 정수 컬럼이 float(NaN)로 바뀐다(pandas 3.1.2에서 <code>pd.Series([1, None]).dtype</code> 이 <code>float64</code> 임을 확인). Polars는 Index가 없고 각 행은 위치로만 구분된다. → <a href="oss-02-pandas.html" target="_blank">oss-02-pandas.html</a></p>
+</section>
+
+<section class="panel block">
+  <div class="label">참고 출처</div>
+  <ul class="refs">
+    <li><a href="https://docs.pola.rs/" target="_blank" rel="noopener">Polars user guide 첫 페이지 — Key features, Philosophy</a></li>
+    <li><a href="https://docs.pola.rs/user-guide/concepts/lazy-api/" target="_blank" rel="noopener">User guide: Lazy API (explain 출력, pushdown)</a></li>
+    <li><a href="https://docs.pola.rs/user-guide/concepts/expressions-and-contexts/" target="_blank" rel="noopener">User guide: Expressions and contexts</a></li>
+    <li><a href="https://docs.pola.rs/user-guide/lazy/schemas/" target="_blank" rel="noopener">User guide: Schema (실행 전 스키마 검사)</a></li>
+    <li><a href="https://docs.pola.rs/user-guide/expressions/missing-data/" target="_blank" rel="noopener">User guide: Missing data (null, validity bitmap, NaN)</a></li>
+    <li><a href="https://docs.pola.rs/user-guide/concepts/streaming/" target="_blank" rel="noopener">User guide: Streaming (in-memory 엔진 폴백)</a> · <a href="https://docs.pola.rs/user-guide/lazy/sources_sinks/" target="_blank" rel="noopener">User guide: Sources and sinks</a> · <a href="https://docs.pola.rs/api/python/stable/reference/api/polars.LazyFrame.sink_parquet.html" target="_blank" rel="noopener">LazyFrame.sink_parquet</a> · <a href="https://docs.pola.rs/api/python/stable/reference/dataframe/api/polars.DataFrame.to_pandas.html" target="_blank" rel="noopener">DataFrame.to_pandas</a> · <a href="https://docs.pola.rs/user-guide/installation/" target="_blank" rel="noopener">Installation (선택 의존)</a></li>
+    <li><a href="https://docs.pola.rs/releases/upgrade/2/" target="_blank" rel="noopener">Upgrade guide 2.0 — lazy 기본 엔진이 streaming으로 변경</a></li>
+    <li><a href="https://github.com/pola-rs/polars/tree/py-2.2.0" target="_blank" rel="noopener">소스 저장소 py-2.2.0 태그 — py-polars/src/polars/dataframe/frame.py, crates/polars-plan, crates/polars-mem-engine, crates/polars-stream, crates/polars-python/src/interop/arrow/to_py.rs</a></li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function codeHtml(src){
+  return src.split('\n').map(line=>{
+    const i=line.indexOf('#');
+    if(i<0) return esc(line);
+    return esc(line.slice(0,i))+'<span class="tk-c">'+esc(line.slice(i))+'</span>';
+  }).join('\n');
+}
+
+/* ---------- 박스 설명 ---------- */
+const NAMES={user:'사용자 코드',expr:'Expr',lazy:'LazyFrame',df:'DataFrame',pandas:'pandas',scan:'Parquet 파일',out:'out.parquet',resolve:'DSL→IR 변환',opt:'Optimizer',arrow:'Arrow 버퍼',stream:'streaming 엔진',inmem:'in-memory 엔진',pool:'스레드 풀'};
+const NODES={
+user:{title:'사용자 코드',kind:'Python · 쿼리를 "서술"하는 쪽',
+ role:'무엇을 원하는지 표현식과 메서드 체인으로 적는다. lazy API에서는 이 코드가 데이터를 만지지 않고 계획만 쌓으며, <code>collect()</code> 를 부르는 순간에야 실행이 시작된다. 어떤 순서로 읽고 거를지는 사용자가 아니라 옵티마이저가 정한다.',
+ code:`import polars as pl
+
+q = (pl.scan_parquet("ev.parquet")        # 계획만 만든다
+       .filter(pl.col("score") > 0.9)
+       .group_by("label")
+       .agg(pl.col("score").mean()))
+print(q.explain())     # 실행 전에 계획을 볼 수 있다
+df = q.collect()       # 여기서 처음 실행된다`,
+ knows:'원하는 결과(어떤 컬럼을 어떻게 가공할지)',
+ not:'실제 실행 순서, 어떤 컬럼·row group을 읽을지, 스레드 수'},
+expr:{title:'Expr (표현식)',kind:'Python 객체 · Rust 쪽 표현식 트리(PyExpr)를 감싼 껍질',
+ role:'공식 문서의 정의로 "데이터 변환의 lazy한 표현"이다. <code>pl.col("x") * 2</code> 는 곱셈을 하지 않고 "x 컬럼에 2를 곱한다"는 트리만 만든다. 어느 DataFrame에 적용될지도 모른다. 같은 표현식이 어떤 컨텍스트에 들어가느냐에 따라 실행 방식이 정해진다.',
+ code:`e = pl.col("y").mean().over("k")   # 계산 없음, 트리만 생김
+print(e)                 # col("y").mean().over([col("k")])
+print(e.meta.root_names())         # ['y', 'k']
+# 같은 표현식을 어느 컨텍스트에 넣느냐가 실행을 정한다
+df.select(e)             # 컬럼 선택 컨텍스트
+df.with_columns(b=e)     # 컬럼 추가 컨텍스트
+df.group_by("k").agg(pl.col("y").mean())   # 그룹별 집계`,
+ knows:'자기 트리의 모양(어떤 컬럼 이름을, 어떤 연산으로)',
+ not:'데이터, 스키마, 자신이 들어갈 컨텍스트'},
+lazy:{title:'LazyFrame',kind:'Python 객체 · Rust 쪽 DSL 계획(PyLazyFrame)을 감싼 껍질',
+ role:'메서드를 부를 때마다 계획에 노드를 하나 덧붙인 새 LazyFrame을 돌려준다. 데이터도, 파일 핸들도 갖지 않는다(없는 파일을 <code>scan_parquet</code> 해도 그 자리에서는 오류가 나지 않는 것을 확인). <code>collect()</code>, <code>collect_schema()</code>, <code>explain()</code> 이 계획을 경계 너머 Rust로 넘긴다.',
+ code:`lf = pl.scan_parquet("ev.parquet")   # 파일을 아직 열지 않는다
+lf = lf.filter(pl.col("score") > 0.9)   # 계획에 노드 추가
+print(type(lf._ldf).__name__)   # PyLazyFrame: Rust 쪽 계획 객체
+print(lf.explain(optimized=False))   # 쓴 순서 그대로의 계획
+print(lf.explain())                  # 최적화된 계획
+lf.collect_schema()   # 실행 없이 결과 스키마만 계산
+df = lf.collect()     # engine="auto": lazy는 streaming이 기본`,
+ knows:'지금까지 쌓인 계획(DSL)',
+ not:'스키마가 맞는지(변환 전까지), 결과 값'},
+df:{title:'DataFrame · Series',kind:'Python 객체 · eager API, Arrow 버퍼의 핸들',
+ role:'메모리에 이미 올라온 컬럼들의 핸들이다. eager 메서드는 따로 구현된 실행기가 아니라, 호출 하나짜리 미니 계획을 만들어 in-memory 엔진으로 바로 실행하는 얇은 래퍼다(아래 소스). 그래서 eager도 같은 스키마 검사와 같은 표현식 실행기를 쓰지만, 호출마다 따로 실행되므로 호출 사이를 넘나드는 최적화는 없다.',
+ code:`# py-polars/src/polars/dataframe/frame.py (py-2.2.0) 를 단순화
+class DataFrame:
+    def filter(self, *predicates):
+        return (
+            self.lazy()                  # 미니 계획을 만들고
+            .filter(*predicates)
+            ._collect_eager(optimizations=QueryOptFlags._eager())
+        )                                # in-memory 엔진으로 즉시 실행`,
+ knows:'자기 컬럼들의 스키마와 버퍼',
+ not:'사용자가 다음 줄에 무엇을 할지'},
+pandas:{title:'pandas · NumPy',kind:'외부 라이브러리 · Polars 밖',
+ role:'Polars는 NumPy나 pandas, pyarrow 위에 지어지지 않았으므로 이쪽으로 넘기는 것은 Polars 밖으로 나가는 일이다. <code>to_pandas()</code> 는 먼저 자체 버퍼를 pyarrow Table로 넘긴 뒤(무복사) pyarrow가 pandas로 바꾸는데, 이때 기본적으로 데이터를 복사하고, null은 NaN이 된다. <code>use_pyarrow_extension_array=True</code> 를 주면 pandas 컬럼이 Arrow 배열을 감싸므로 복사 없이 넘어갈 수 있고 null도 보존된다(단, 이후 연산이 NumPy 변환을 일으킬 수 있다).',
+ code:`pdf = df.to_pandas()          # 기본: NumPy 배열로 복사
+np.shares_memory(pdf["f"].to_numpy(), df["f"].to_numpy())  # False
+pl.Series([1, None]).to_pandas().dtype      # float64 (null → NaN)
+
+# pyarrow 확장 배열로 감싸면 버퍼를 공유하고 null 도 보존
+pdf2 = df.to_pandas(use_pyarrow_extension_array=True)
+pdf2.dtypes        # int64[pyarrow], double[pyarrow] ...
+# pandas 와 pyarrow 가 둘 다 설치돼 있어야 한다`,
+ knows:'넘겨받은 배열',
+ not:'Polars의 계획, null과 NaN의 구분(기본 변환에서는 사라짐)'},
+scan:{title:'Parquet 파일',kind:'저장소 · 컬럼 단위 파일',
+ role:'footer에 스키마와 row group별 컬럼 통계(min/max)가 있고, 데이터는 row group × 컬럼 단위로 따로 읽을 수 있다. 이 구조 덕분에 플래너는 footer만 읽어 스키마를 알아내고, 엔진은 필요한 컬럼과 통계상 가능성이 있는 row group만 읽는다.',
+ code:`# ev.parquet: 100만 행, 8컬럼, row group 10개 (이 화면의 예시 파일)
+# footer: 스키마 + row group 별 컬럼 통계(min/max)
+# POLARS_VERBOSE=1 로 본 리더 로그 (2.2.0 에서 관찰)
+#   project: 3 / 8
+#   Predicate pushdown: reading 1 / 10 row groups
+lf = pl.scan_parquet("ev.parquet")
+lf.collect_schema()      # footer 만 읽는다. 데이터 페이지는 안 읽음
+lf.filter(pl.col("ts") > 950_000).select("user_id", "score").collect()`,
+ knows:'스키마, row group별 통계, 압축된 컬럼 데이터',
+ not:'쿼리(리더가 넘겨받은 컬럼 목록과 필터만 본다)'},
+out:{title:'out.parquet (sink 대상)',kind:'저장소 · sink_parquet() 가 쓰는 파일',
+ role:'<code>sink_*()</code> 는 쿼리를 실행하면서 결과를 저장소로 흘려 쓴다. 공식 문서의 설명으로는 sink의 이점은 모든 데이터를 RAM에 둘 필요 없이 배치로 처리할 수 있다는 것이고, <code>sink_parquet</code> 는 "RAM보다 큰 결과를 디스크에 쓸 수 있게" 한다. 결과가 Python으로 돌아오지 않으므로(반환값 <code>None</code>) DataFrame도 결과 전체 버퍼도 만들어지지 않는다. streaming 엔진의 io-sink 노드가 morsel을 받아 파일에 써 나간다.',
+ code:`q = (pl.scan_parquet("ev.parquet")
+       .filter(pl.col("score") > 0.1)
+       .with_columns(z=pl.col("x") * 2 + pl.col("y")))
+r = q.sink_parquet("out.parquet")   # 실행하면서 파일로 쓴다
+print(r)                            # None: 결과는 메모리에 없다
+# POLARS_VERBOSE=1 로 본 노드 (2.2.0 에서 관찰)
+#   multi-scan[parquet] → with-columns → io-sink[single-file[parquet]]
+pl.scan_parquet("out.parquet").select(pl.len()).collect()   # 다시 lazy 로`,
+ knows:'받은 morsel, 지금까지 쓴 양',
+ not:'쿼리, 결과 전체(한 번도 한자리에 모이지 않는다)'},
+resolve:{title:'DSL → IR 변환',kind:'Rust · polars-plan (plans/conversion/dsl_to_ir)',
+ role:'사용자가 쓴 그대로의 계획(DSL)을 스키마가 붙은 중간 표현(IR)으로 바꾼다. 이때 입력 스키마를 구해(파일이면 footer에서) 모든 표현식의 컬럼 이름과 타입을 확인하고, 각 노드의 출력 스키마를 확정한다. 없는 컬럼은 여기서 <code>ColumnNotFoundError</code>, 타입에 맞지 않는 연산은 <code>InvalidOperationError</code> 로 실패한다. 데이터는 아직 한 행도 읽지 않았다.',
+ code:`# crates/polars-plan/src/plans/conversion/dsl_to_ir 를 단순화
+def to_ir(dsl_node, input_schema):
+    for e in dsl_node.exprs:
+        for name in e.root_names():
+            if name not in input_schema:        # 데이터 읽기 전
+                raise ColumnNotFoundError(name)
+        check_types(e, input_schema)   # InvalidOperationError
+    return IR(dsl_node, output_schema(dsl_node, input_schema))`,
+ knows:'DSL 계획, 입력 스키마(이름과 타입)',
+ not:'실제 데이터 값, 어느 엔진이 실행할지'},
+opt:{title:'Optimizer',kind:'Rust · polars-plan (plans/optimizer)',
+ role:'IR을 같은 결과를 내는 더 싼 계획으로 고쳐 쓴다. 공식 문서에 나온 것은 predicate pushdown, projection pushdown, slice pushdown, common subplan elimination, 표현식 단순화, join 순서, 타입 강제 등이다. 스키마가 확정돼 있기 때문에 "이 필터는 스캔까지 내려도 안전한가", "이 컬럼은 뒤에서 쓰이는가"를 판단할 수 있다.',
+ code:`# 같은 쿼리의 최적화 전/후 (explain 출력, 2.2.0 에서 확인. 줄바꿈 축약)
+q.explain(optimized=False)
+#   SELECT [col("user_id"), col("score")]
+#     FILTER col("ts") > 950000
+#       Parquet SCAN [ev.parquet]  PROJECT */8 COLUMNS
+q.explain()
+#   simple π 2/2 ["user_id", "score"]
+#     Parquet SCAN [ev.parquet]  PROJECT 3/8 COLUMNS
+#     SELECTION: col("ts") > 950000`,
+ knows:'IR 전체와 각 노드의 스키마',
+ not:'데이터 값(통계 일부 외), 사용자가 왜 그렇게 썼는지'},
+arrow:{title:'Arrow 컬럼 버퍼',kind:'Rust · polars-arrow (자체 구현)',
+ role:'컬럼 하나는 값 버퍼와 validity bitmap으로 이뤄진다. bitmap의 비트가 0이면 그 자리는 null이고, 값 버퍼의 dtype은 그대로다. 그래서 결측이 있어도 Int64가 Float64로 바뀌지 않는다. NaN은 결측이 아니라 값 버퍼 안의 유효한 부동소수 값이다. 규격이 Arrow와 같으므로 다른 Arrow 구현(pyarrow 등)에는 Arrow C Data Interface로 버퍼를 복사 없이 넘길 수 있다. pyarrow는 그때에만 필요한 선택 의존이다.',
+ code:`s = pl.Series([1, None])
+s.dtype, s.null_count()      # (Int64, 1)  정수 타입이 유지된다
+a = s.to_arrow()             # pyarrow 로 내보내기 (선택 의존)
+a.buffers()                  # [validity 1바이트, values 16바이트]
+# validity bitmap: 비트 1 = 값 있음, 0 = null (n/8 바이트)
+f = pl.Series([1.0, None, float("nan")])
+f.is_null().to_list()        # [False, True, False]
+f.is_nan().to_list()         # [False, None, True]`,
+ knows:'값, 어느 자리가 null인지, dtype',
+ not:'이 버퍼를 만든 쿼리'},
+stream:{title:'streaming 엔진',kind:'Rust · polars-stream',
+ role:'물리 계획을 노드 그래프로 만들고, 데이터를 morsel이라는 배치로 잘라 노드 사이로 흘린다. 전체를 한 번에 메모리에 올리지 않으므로 RAM보다 큰 데이터를 처리할 수 있다. Polars 2.0부터 lazy <code>collect()</code> 의 기본 엔진이다. 스트리밍으로 구현되지 않은 연산은 그 노드만 in-memory 엔진으로 넘긴다.',
+ code:`q = pl.scan_parquet("ev.parquet").select(
+    "user_id", pl.col("score").rank().alias("r"))
+df = q.collect()                    # engine="auto" → streaming
+df = q.collect(engine="in-memory")  # 엔진을 직접 고를 수도 있다
+q.show_graph(plan_stage="physical") # 물리 계획 그래프:
+#   in-memory 폴백 노드와 메모리를 많이 쓰는 노드가 색으로 표시된다
+q.sink_parquet("out.parquet")       # 결과를 파일로 바로 쓴다
+pl.Config.set_engine_affinity("in-memory")   # 기본 엔진 바꾸기`,
+ knows:'최적화된 계획, 지금 흘러가는 morsel',
+ not:'전체 데이터(일부 노드 제외), 행의 원래 순서(명시하지 않으면 보장 안 함)'},
+inmem:{title:'in-memory 엔진',kind:'Rust · polars-mem-engine',
+ role:'입력 전체를 메모리에 둔 채 계획 노드를 하나씩 실행한다. eager API는 항상 이 엔진을 쓰고, streaming 엔진이 처리하지 못하는 연산도 이쪽으로 온다. 다만 두 엔진이 완전히 따로는 아니다: 파일 스캔과 <code>group_by().agg()</code> 는 이 엔진 안에서 polars-stream의 노드(multi-scan, group-by)를 빌려 수행한다(2.2.0 verbose 로그에서 관찰, <code>executors/group_by_streaming.rs</code>). 컨텍스트 하나에 표현식이 여럿이면 스레드 풀에 나눠 준다. <code>over()</code> 가 섞여 있으면 일반 표현식을 먼저 병렬로 돌리고, window 표현식은 partition 키가 같은 것끼리 묶어 그룹 계산을 공유한다.',
+ code:`# crates/polars-mem-engine/src/executors/projection_utils.rs 를 단순화
+def evaluate_physical_expressions(df, exprs, has_windows, run_parallel):
+    if has_windows:          # over() 가 섞여 있으면
+        return execute_projection_cached_window_fns(df, exprs)
+    if run_parallel and len(exprs) > 1:
+        return run_exprs_par(df, exprs)     # 스레드 풀에서 par_iter
+    return run_exprs_seq(df, exprs)`,
+ knows:'계획 노드, 메모리에 올라온 DataFrame 전체',
+ not:'데이터가 메모리에 다 들어가는지(안 들어가면 그대로 부족해진다)'},
+pool:{title:'스레드 풀',kind:'Rust · 프로세스에 하나',
+ role:'코어 수에 맞춰 크기가 자동으로 정해지는 프로세스 전역 작업 스레드 풀이다. in-memory 엔진은 한 컨텍스트의 표현식들을 이 풀에 <code>par_iter</code> 로 나눠 준다(소스 확인). Python 스레드가 아니라 Rust 쪽 스레드다. streaming 엔진의 파이프라인이 정확히 어느 실행기에서 도는지는 이 화면에서 단순화했다.',
+ code:`import polars as pl
+
+pl.thread_pool_size()    # 코어 수만큼 (예: 15코어 머신에서 15)
+# 크기는 프로세스 시작 때 정해지고 실행 중에는 못 바꾼다
+# 줄이려면 import 전에 환경 변수로:
+#   POLARS_MAX_THREADS=4 python train.py
+# 설정 없이도 표현식과 그룹 집계가 병렬로 돈다`,
+ knows:'받은 작업 조각',
+ not:'쿼리 전체, 작업들 사이의 순서(결과는 엔진이 원래 순서로 다시 맞춘다)'}
+};
+
+/* ---------- 상태 패널용 작은 그림 ---------- */
+const COLS=['user_id','label','score','x','y','k','text','ts'];
+const none=t=>'<span class="none">'+t+'</span>';
+function chips(on,bad){
+  return '<div class="chips">'+COLS.map(c=>'<span class="chip'+(on.includes(c)?' on':'')+'">'+c+'</span>').join('')+(bad?'<span class="chip err">'+bad+' ?</span>':'')+'</div>';
+}
+function rgs(on,txt,cls){
+  let h='<div class="rgs">';
+  for(let i=0;i<10;i++) h+='<span class="rg'+(on.includes(i)?' '+(cls||'on'):'')+'"></span>';
+  return h+'<span class="cnt">'+txt+'</span></div>';
+}
+const ALL=[0,1,2,3,4,5,6,7,8,9];
+const mini=t=>'<pre class="mini">'+esc(t)+'</pre>';
+function plans(a,b,ta,tb){
+  return '<div class="plans"><div><div class="ttl">'+ta+'</div>'+mini(a)+'</div><div><div class="ttl">'+tb+'</div>'+(b?mini(b):'<div class="none" style="margin-top:4px">아직 없음</div>')+'</div></div>';
+}
+function buf(vals,bits){
+  return '<table class="buf"><tr><th>values</th>'+vals.map((v,i)=>'<td class="'+(bits[i]?'':'x')+'">'+v+'</td>').join('')+'</tr><tr><th>validity</th>'+bits.map(b=>'<td class="'+(b?'':'z')+'">'+b+'</td>').join('')+'</tr></table>';
+}
+function lanes(rows){
+  return '<div class="lanes">'+rows.map(r=>'<div class="lane"><span class="t">'+r[0]+'</span><span class="w '+(r[2]||'')+'">'+r[1]+'</span></div>').join('')+'</div>';
+}
+
+/* ---------- 시나리오 ---------- */
+const P={
+ 1:'<span class="badge">원칙 1 · 먼저 받고, 최적화한 뒤 실행</span>',
+ 2:'<span class="badge">원칙 2 · 표현식 + 컨텍스트, 기본 병렬</span>',
+ 3:'<span class="badge">원칙 3 · 엄격한 스키마</span>',
+ 4:'<span class="badge">원칙 4 · RAM보다 큰 데이터 · Arrow 규격</span>'
+};
+const PLAN1_RAW=`AGGREGATE[maintain_order: false]
+  [col("score").mean()] BY [col("label")]
+  FROM
+  FILTER col("score") > 0.9
+  FROM
+    Parquet SCAN [ev.parquet]
+    PROJECT */8 COLUMNS`;
+const PLAN1_PP=`AGGREGATE[maintain_order: false]
+  [col("score").mean()] BY [col("label")]
+  FROM
+  Parquet SCAN [ev.parquet]
+  PROJECT */8 COLUMNS
+  SELECTION: col("score") > 0.9`;
+const PLAN1_OPT=`AGGREGATE[maintain_order: false]
+  [col("score").mean()] BY [col("label")]
+  FROM
+  Parquet SCAN [ev.parquet]
+  PROJECT 2/8 COLUMNS
+  SELECTION: col("score") > 0.9`;
+const PLAN3_RAW=`SELECT [col("user_id"), col("score")]
+  FILTER col("ts") > 950000
+  FROM
+    Parquet SCAN [ev.parquet]
+    PROJECT */8 COLUMNS`;
+const PLAN3_PP=`SELECT [col("user_id"), col("score")]
+  Parquet SCAN [ev.parquet]
+  PROJECT */8 COLUMNS
+  SELECTION: col("ts") > 950000`;
+const PLAN3_OPT=`simple π 2/2 ["user_id", "score"]
+  Parquet SCAN [ev.parquet]
+  PROJECT 3/8 COLUMNS
+  SELECTION: col("ts") > 950000`;
+const ERRMSG='ColumnNotFoundError: unable to find column "scroe"; valid columns: ["user_id", "label", "score", "x", "y", "k", "text", "ts"]';
+
+const SC={};
+
+SC.lazy=function(o){
+  const defs=[['have','사용자가 손에 든 것'],['check','스키마 검사'],['eng','실행 엔진'],['plan','계획 (아래에서 위로 읽는다)','wide'],['cols','파일에서 읽는 컬럼'],['rg','읽은 row group'],['mem','메모리에 만들어진 것']];
+  const init={have:none('없음'),check:none('아직 안 함'),eng:none('정해지지 않음'),plan:none('아직 없음'),cols:chips([]),rg:rgs([],'0 / 10'),mem:none('없음')};
+  if(!o.eager){
+    const col=o.fail?'scroe':'score';
+    const code=`q = (pl.scan_parquet("ev.parquet")            # 8컬럼, 100만 행
+       .filter(pl.col("${col}") > 0.9)${o.fail?'          # 오타':''}
+       .group_by("label")
+       .agg(pl.col("score").mean()))
+df = q.collect()                               # 여기서 처음 실행`;
+    const raw=o.fail?PLAN1_RAW.replace('col("score") > 0.9','col("scroe") > 0.9'):PLAN1_RAW;
+    const head=[
+     {from:'user',to:'lazy',kind:'request',text:'<code>pl.scan_parquet("ev.parquet")</code> → LazyFrame. 파일은 아직 열지 않는다. 계획에 SCAN 노드 하나만 있다.',state:{have:'LazyFrame <b>q</b> (계획뿐, 데이터 없음)',plan:mini('Parquet SCAN [ev.parquet]')}},
+     {from:'user',to:'expr',kind:'request',text:'<code>pl.col("'+col+'") &gt; 0.9</code>, <code>pl.col("score").mean()</code> — 표현식 객체만 생긴다. 비교도 평균도 계산되지 않았다.'},
+     {from:'expr',to:'lazy',kind:'request',text:'<code>.filter().group_by().agg()</code> — 표현식이 계획 노드의 인자로 들어간다. 호출마다 노드가 하나씩 쌓일 뿐이다.',state:{plan:mini(raw)}},
+     {from:'user',to:'lazy',kind:'request',text:'<code>q.collect()</code> — 이제서야 실행을 요청한다.'},
+     {from:'lazy',to:'resolve',kind:'request',text:'Python ↔ Rust 경계를 넘어 DSL 계획 전체가 플래너로 간다. 쿼리 전체를 한 번에 받는다는 점이 핵심.'},
+     {from:'resolve',to:'scan',kind:'request',text:'입력 스키마가 필요하다. Parquet footer(메타데이터)만 읽는다. row group은 건드리지 않는다.'}
+    ];
+    if(o.fail){
+      return {code,principle:P[1]+P[3]+'<p>실패 변형: 계획 전체를 먼저 받으므로 오타가 데이터를 읽기 전에 걸린다.</p>',on:[1,3],defs,init,steps:head.concat([
+       {from:'scan',to:'resolve',kind:'response',text:'스키마 8컬럼이 돌아왔다. 그 안에 <code>scroe</code> 는 없다.',state:{check:'입력 스키마 8컬럼 확보',cols:chips([],'scroe')}},
+       {from:'resolve',to:'lazy',kind:'error',text:'<code>ColumnNotFoundError</code> — filter의 표현식 <code>col("scroe")</code> 를 해석하다 실패. 메시지의 위치 표시는 <code>FAILED HERE RESOLVING \'group_by\'</code> 다(2.2.0에서 관찰: filter 바로 위의 group_by 컨텍스트로 표시된다). 읽은 row group 0개.',state:{check:'<b style="color:var(--error)">실패</b>: ColumnNotFoundError',rg:rgs([],'0 / 10 (데이터 안 읽음)')}},
+       {from:'lazy',to:'user',kind:'error',text:'예외가 <code>collect()</code> 호출 지점으로 올라온다: unable to find column "scroe"; valid columns: [...]',state:{have:'예외 (LazyFrame q 는 그대로)'}}
+      ]),summary:{kind:'error',text:'실패: '+ERRMSG+' — 옵티마이저도 엔진도 돌기 전에 끝났고, 읽은 것은 footer뿐이다.'}};
+    }
+    return {code,principle:P[1]+'<p>쓴 순서(SCAN → FILTER → AGG)와 실행 계획이 다르다. 옵티마이저가 필터와 컬럼 선택을 스캔 안으로 옮긴다.</p>',on:[1],defs,init,steps:head.concat([
+     {from:'scan',to:'resolve',kind:'response',text:'스키마 8컬럼. <code>score: Float64 &gt; 0.9</code> 타입 OK. 결과 스키마 <code>{label: Int64, score: Float64}</code> 가 실행 전에 확정된다.',state:{check:'통과 · 결과 스키마 <code>{label: Int64, score: Float64}</code>'}},
+     {from:'resolve',to:'opt',kind:'request',text:'스키마가 붙은 IR을 옵티마이저에 넘긴다.'},
+     {from:'opt',to:'opt',kind:'event',text:'predicate pushdown — FILTER 노드가 사라지고 SCAN의 <code>SELECTION</code> 이 된다. 읽으면서 거른다.',state:{plan:mini(PLAN1_PP)}},
+     {from:'opt',to:'opt',kind:'event',text:'projection pushdown — 뒤에서 쓰이는 컬럼은 label, score 둘뿐. <code>PROJECT */8</code> → <code>PROJECT 2/8 COLUMNS</code>.',state:{plan:mini(PLAN1_OPT),cols:chips(['label','score'])}},
+     {from:'opt',to:'stream',kind:'request',text:'<code>engine="auto"</code> → lazy는 streaming 엔진이 기본(2.0부터). 물리 계획: multi-scan[parquet] → select → group-by → select.',state:{eng:'streaming (engine="auto" 기본값)'}},
+     {from:'stream',to:'scan',kind:'request',text:'리더에 "2컬럼만, <code>score &gt; 0.9</code> 인 행만"을 넘긴다.'},
+     {from:'scan',to:'stream',kind:'response',text:'걸러진 행이 morsel(배치)로 돌아온다. score는 무작위 값이라 통계로 건너뛸 row group은 없지만, 6개 컬럼은 아예 디코드되지 않았다.',state:{rg:rgs(ALL,'10 / 10 (2컬럼만)')}},
+     {from:'stream',to:'pool',kind:'event',text:'여러 파이프라인이 morsel을 병렬로 처리해 label별 집계를 만든다. 사용자가 설정한 것은 없다.'},
+     {from:'stream',to:'arrow',kind:'request',text:'집계 결과 2행을 Arrow 규격 버퍼로 만든다.',state:{mem:'결과 2행 × 2열 (중간 DataFrame 없음)'}},
+     {from:'arrow',to:'df',kind:'response',text:'DataFrame은 그 버퍼의 핸들이다.'},
+     {from:'df',to:'user',kind:'response',text:'<code>df</code> 반환. 100만 행 × 8열짜리 중간 결과는 어디에도 만들어지지 않았다.',state:{have:'DataFrame <b>df</b> (2행 × 2열)'}}
+    ]),summary:{kind:'response',text:'완료: 8컬럼 중 2컬럼만 읽고 필터는 스캔 안에서 적용. 결과 DataFrame 2행 × 2열(label, score). 계획은 실행 전에 스키마 검사와 최적화를 모두 거쳤다.'}};
+  }
+  /* eager 토글 */
+  const col=o.fail?'scroe':'score';
+  const code=`df = pl.read_parquet("ev.parquet")             # 즉시 실행: 전부 읽는다
+out = (df.filter(pl.col("${col}") > 0.9)${o.fail?'           # 오타':''}
+         .group_by("label")
+         .agg(pl.col("score").mean()))`;
+  const head=[
+   {from:'user',to:'df',kind:'request',text:'<code>pl.read_parquet("ev.parquet")</code> — eager. 이 줄에서 바로 실행된다.'},
+   {from:'df',to:'lazy',kind:'request',text:'내부 구현은 <code>scan_parquet(...)._collect_eager()</code> 다(소스 확인). eager도 계획을 만든다. 다만 노드가 하나뿐이다.',state:{plan:mini('Parquet SCAN [ev.parquet]\nPROJECT */8 COLUMNS')}},
+   {from:'lazy',to:'resolve',kind:'request',text:'SCAN 하나짜리 계획이 경계를 넘는다.'},
+   {from:'resolve',to:'scan',kind:'request',text:'footer에서 스키마를 읽는다.'},
+   {from:'scan',to:'resolve',kind:'response',text:'스키마 8컬럼.',state:{check:'통과 (SCAN 노드만)'}},
+   {from:'resolve',to:'opt',kind:'request',text:'옵티마이저는 다음 줄의 <code>filter</code> 를 모른다. 밀어 넣을 필터도, 뺄 컬럼도 없다.'},
+   {from:'opt',to:'inmem',kind:'request',text:'eager 호출은 항상 in-memory 엔진으로 간다(<code>_eager_engine()</code>).',state:{eng:'in-memory (eager는 항상)'}},
+   {from:'inmem',to:'stream',kind:'event',text:'파일 스캔 자체는 in-memory 엔진에서도 polars-stream의 multi-scan 노드가 수행한다(2.2.0 verbose 로그에서 관찰).'},
+   {from:'stream',to:'scan',kind:'request',text:'리더 로그: <code>project: 8 / 8</code>, predicate 없음. 전부 읽는다.',state:{cols:chips(COLS),rg:rgs(ALL,'10 / 10 (8컬럼 전부)')}},
+   {from:'scan',to:'stream',kind:'response',text:'row group 10개 × 8컬럼이 모두 디코드된다.'},
+   {from:'stream',to:'arrow',kind:'request',text:'100만 행 × 8열이 통째로 메모리에 올라간다.',state:{mem:'100만 행 × 8열'}},
+   {from:'arrow',to:'df',kind:'response',text:'<code>df</code> 는 그 버퍼 전체의 핸들.',state:{have:'DataFrame <b>df</b> (100만 행 × 8열)'}},
+   {from:'user',to:'df',kind:'request',text:'<code>df.filter(pl.col("'+col+'") &gt; 0.9)</code> — 두 번째 eager 호출.'},
+   {from:'df',to:'lazy',kind:'request',text:'<code>self.lazy().filter(...)._collect_eager(QueryOptFlags._eager())</code> — 호출 하나짜리 미니 계획.',state:{plan:mini('FILTER col("'+col+'") > 0.9\nFROM\n  DF [메모리의 df]')}},
+   {from:'lazy',to:'resolve',kind:'request',text:'미니 계획도 같은 스키마 검사를 거친다.'}
+  ];
+  if(o.fail){
+    return {code,principle:P[1]+P[3]+'<p>실패 변형: eager도 같은 검사를 하지만, 호출 단위로 실행되므로 앞 줄의 읽기는 이미 끝난 뒤다.</p>',on:[1,3],defs,init,steps:head.concat([
+     {from:'resolve',to:'lazy',kind:'error',text:'<code>ColumnNotFoundError</code> — df의 스키마에 <code>scroe</code> 가 없다. 검사는 같지만, 이미 100만 행 × 8열을 읽은 뒤다.',state:{check:'<b style="color:var(--error)">실패</b>: ColumnNotFoundError',cols:chips(COLS,'scroe')}},
+     {from:'lazy',to:'df',kind:'error',text:'예외가 eager 래퍼를 거쳐 올라온다.'},
+     {from:'df',to:'user',kind:'error',text:'<code>filter</code> 줄에서 예외. 앞 줄의 읽기 비용은 그대로 치렀다.',state:{have:'예외 + DataFrame df (100만 행 × 8열)'}}
+    ]),summary:{kind:'error',text:'실패: '+ERRMSG+' — eager에서는 파일 전체(10 / 10 row group, 8 / 8 컬럼)를 읽은 뒤에야 오타가 드러났다. lazy였다면 footer만 읽고 끝났다.'}};
+  }
+  return {code,principle:P[1]+'<p>토글 eager: 같은 계획 → 엔진 경로를 호출마다 따로 탄다. 호출 사이를 넘나드는 최적화가 없어 전부 읽은 뒤 거른다.</p>',on:[1],defs,init,steps:head.concat([
+   {from:'resolve',to:'opt',kind:'request',text:'eager 플래그: 최적화는 꺼지고 표현식 단순화만 켜진다.',state:{check:'통과 (FILTER 노드만)'}},
+   {from:'opt',to:'inmem',kind:'request',text:'in-memory 엔진이 메모리의 df 전체에 필터를 적용한다.'},
+   {from:'inmem',to:'arrow',kind:'request',text:'통과한 행들로 8열 전부를 가진 중간 DataFrame을 새 버퍼에 만든다.',state:{mem:'100만 행 × 8열 + 필터 통과 행 × 8열 (중간 결과)'}},
+   {from:'arrow',to:'df',kind:'response',text:'중간 DataFrame 반환. 다음 메서드가 이어서 호출된다.'},
+   {from:'user',to:'df',kind:'request',text:'<code>.group_by("label").agg(...)</code> — 세 번째 eager 호출, 세 번째 미니 계획.'},
+   {from:'df',to:'lazy',kind:'request',text:'<code>GroupBy.agg</code> 도 <code>…_collect_eager(QueryOptFlags._eager())</code> 로 끝난다.',state:{plan:mini('AGGREGATE [col("score").mean()] BY [col("label")]\nFROM\n  DF [필터된 중간 결과]')}},
+   {from:'lazy',to:'resolve',kind:'request',text:'스키마 검사.'},
+   {from:'resolve',to:'opt',kind:'request',text:'역시 표현식 단순화만.',state:{check:'통과 (AGGREGATE 노드만)'}},
+   {from:'opt',to:'inmem',kind:'request',text:'eager 호출이라 in-memory 엔진이 받는다.'},
+   {from:'inmem',to:'stream',kind:'event',text:'그런데 그룹 집계 자체는 in-memory 엔진이 polars-stream의 노드를 빌려 수행한다. 2.2.0 verbose 로그에 <code>in-memory-source → group-by → in-memory-sink</code> 노드가 찍혔고, 소스에도 <code>polars-mem-engine/src/executors/group_by_streaming.rs</code> 가 있다. 파일 스캔 때와 같은 방식이다.'},
+   {from:'stream',to:'pool',kind:'event',text:'group-by 노드가 병렬로 돈다(15코어 머신 로그: <code>15 pre-aggregates, 2 estimated groups</code>). eager여도 병렬은 그대로다.'},
+   {from:'stream',to:'arrow',kind:'request',text:'결과 2행 버퍼(in-memory-sink).',state:{mem:'결과 2행 × 2열 (앞의 두 DataFrame은 참조가 사라지면 해제)'}},
+   {from:'arrow',to:'df',kind:'response',text:'결과 DataFrame.'},
+   {from:'df',to:'user',kind:'response',text:'<code>out</code> 반환. 결과는 lazy와 같지만 읽은 양과 중간 메모리가 다르다.',state:{have:'DataFrame <b>out</b> (2행 × 2열)'}}
+  ]),summary:{kind:'response',text:'완료(eager): 결과는 같지만 8 / 8 컬럼을 모두 읽었고 계획을 세 번 따로 실행했다. lazy는 2 / 8 컬럼만 읽고 한 번에 끝난다. 실행 경로가 같으므로 차이는 "쿼리 전체를 먼저 보느냐"에서만 나온다.'}};
+};
+
+SC.expr=function(){
+  const defs=[['ex','Expr 객체 (트리)','wide'],['ctx','컨텍스트'],['calc','계산이 일어났나'],['schema','출력 스키마 (실행 전 확정)'],['pool','스레드 풀에서 도는 작업','wide'],['buf','버퍼']];
+  const init={ex:none('없음'),ctx:none('없음'),calc:'아니오',schema:none('아직 모름'),pool:lanes([['스레드','대기','']]),buf:'df: x, y, k (각 4행)'};
+  const code=`# df: x = [0, 1, 2, 3], y = [0, 1, 2, 3], k = ["a", "a", "b", "b"]
+a = pl.col("x") * 2                    # Expr: 아직 계산 없음
+c = pl.col("x") + pl.col("y")
+b = pl.col("y").mean().over("k")       # window 표현식
+out = df.with_columns(a=a, c=c, b=b)   # 컨텍스트가 실행한다`;
+  return {code,principle:P[2]+'<p>표현식 3개가 한 컨텍스트에 들어가고, 엔진이 그것을 스레드 풀에 나눈다. 일반 표현식 a, c는 서로 병렬로 돈다.</p>',on:[2],defs,init,steps:[
+   {from:'user',to:'expr',kind:'request',text:'<code>a = pl.col("x") * 2</code>, <code>c = pl.col("x") + pl.col("y")</code> — 트리만 만들어진다. 어느 DataFrame인지도 모른다.',state:{ex:'<code>a: [(col("x")) * (dyn int: 2)]</code> &nbsp; <code>c: [(col("x")) + (col("y"))]</code>'}},
+   {from:'user',to:'expr',kind:'request',text:'<code>b = pl.col("y").mean().over("k")</code> — "k별 y 평균을 각 행에 붙인다"는 트리. 역시 계산 없음.',state:{ex:'<code>a: [(col("x")) * (dyn int: 2)]</code> &nbsp; <code>c: [(col("x")) + (col("y"))]</code> &nbsp; <code>b: col("y").mean().over([col("k")])</code>'}},
+   {from:'user',to:'df',kind:'request',text:'<code>df.with_columns(a=a, c=c, b=b)</code> — 표현식을 실행할 컨텍스트를 고른다.',state:{ctx:'<code>with_columns</code> (기존 컬럼 유지 + 새 컬럼 추가)'}},
+   {from:'df',to:'lazy',kind:'request',text:'eager 메서드는 <code>self.lazy().with_columns(...)._collect_eager()</code> 래퍼다. 미니 계획이 만들어진다.'},
+   {from:'expr',to:'lazy',kind:'request',text:'표현식 3개가 WITH_COLUMNS 노드에 달린다: <code>[(col("x") * 2).alias("a"), (col("x") + col("y")).alias("c"), col("y").mean().over([col("k")]).alias("b")]</code>'},
+   {from:'lazy',to:'resolve',kind:'request',text:'df의 스키마에 대고 표현식을 해석한다. x, y는 Int64, k는 String → a, c는 Int64, b(평균)는 Float64. 값을 보기 전에 출력 스키마가 정해진다.',state:{schema:'<code>x, y: Int64 · k: String · a, c: Int64 · b: Float64</code>'}},
+   {from:'resolve',to:'opt',kind:'request',text:'eager 플래그라 최적화는 표현식 단순화만 켜진다. 호출 하나뿐이라 더 줄일 것도 없다.'},
+   {from:'opt',to:'inmem',kind:'request',text:'in-memory 엔진의 with_columns 실행기(StackExec)가 표현식을 일반(a, c)과 window(b)로 나눈다.',state:{pool:lanes([['작업 1','a = x * 2 (대기)',''],['작업 2','c = x + y (대기)',''],['그다음','b = mean(y) over k (대기)','']])}},
+   {from:'inmem',to:'pool',kind:'event',text:'일반 표현식 a, c를 <code>par_iter</code> 로 스레드 풀에 던진다. 서로 다른 스레드에서 동시에 계산된다.',state:{calc:'<b>예</b> — 지금 처음',pool:lanes([['스레드 A','a = x * 2 (실행 중)','run'],['스레드 B','c = x + y (실행 중)','run'],['그다음','b = mean(y) over k (대기)','']])}},
+   {from:'inmem',to:'pool',kind:'event',text:'window 표현식 b는 그 뒤에 평가된다. partition 키(k)가 같은 window 표현식끼리 묶여 그룹 계산을 한 번만 하고 공유한다.',state:{pool:lanes([['스레드 A','a = [0, 2, 4, 6] (완료)','done'],['스레드 B','c = [0, 2, 4, 6] (완료)','done'],['스레드 풀','b = mean(y) over k (실행 중)','run']])}},
+   {from:'pool',to:'inmem',kind:'response',text:'컬럼 3개가 돌아온다. 끝난 순서와 무관하게 엔진이 원래 순서(a, c, b)로 다시 정렬한다.',state:{pool:lanes([['스레드 A','a = [0, 2, 4, 6] (완료)','done'],['스레드 B','c = [0, 2, 4, 6] (완료)','done'],['스레드 풀','b = [0.5, 0.5, 2.5, 2.5] (완료)','done']])}},
+   {from:'inmem',to:'arrow',kind:'request',text:'새 컬럼 a, c, b만 새 버퍼를 갖는다. 기존 x, y, k는 복사하지 않고 같은 버퍼를 가리킨다(x의 버퍼 주소가 같음을 확인).',state:{buf:'out: x, y, k (df와 공유) + a, c, b (새 버퍼)'}},
+   {from:'arrow',to:'df',kind:'response',text:'새 DataFrame 핸들. 원래 df는 바뀌지 않았다.'},
+   {from:'df',to:'user',kind:'response',text:'<code>out</code> 반환: a = [0, 2, 4, 6], c = [0, 2, 4, 6], b = [0.5, 0.5, 2.5, 2.5].'}
+  ],summary:{kind:'response',text:'완료: 표현식 3개 → 컬럼 3개. 표현식은 서술일 뿐이었고 실행은 컨텍스트(with_columns)에서 일어났으며, 서로 독립인 a, c는 병렬로, window인 b는 그룹 계산을 묶어서 처리됐다.'}};
+};
+
+SC.pushdown=function(o){
+  const defs=[['plan','계획 (아래에서 위로 읽는다)','wide'],['cols','파일에서 읽는 컬럼'],['rg','읽은 row group'],['rows','엔진으로 넘어온 행']];
+  const init={plan:none('아직 없음'),cols:chips([]),rg:rgs([],'0 / 10'),rows:none('0')};
+  const sel=o.fail?'"user_id", "scroe"':'"user_id", "score"';
+  const code=`q = (pl.scan_parquet("ev.parquet")        # 8컬럼, row group 10개
+       .filter(pl.col("ts") > 950_000)
+       .select(${sel}))${o.fail?'         # 오타':''}
+print(q.explain())
+df = q.collect()`;
+  const raw=o.fail?PLAN3_RAW.replace('col("score")','col("scroe")'):PLAN3_RAW;
+  const head=[
+   {from:'user',to:'lazy',kind:'request',text:'scan → filter → select 순서로 계획을 쌓는다. 쓴 순서대로라면 "8컬럼 전부 읽고 → 거르고 → 2컬럼 고르기"다.',state:{plan:plans(raw,'','쓴 그대로 (optimized=False)','최적화 후')}},
+   {from:'user',to:'lazy',kind:'request',text:'<code>q.explain()</code> / <code>q.collect()</code> — 둘 다 계획을 플래너로 보낸다.'},
+   {from:'lazy',to:'resolve',kind:'request',text:'DSL 계획이 경계를 넘는다.'},
+   {from:'resolve',to:'scan',kind:'request',text:'footer에서 스키마를 읽는다.'}
+  ];
+  if(o.fail){
+    return {code,principle:P[1]+P[3]+'<p>실패 변형: select의 오타가 footer를 읽은 직후 걸린다.</p>',on:[1,3],defs,init,steps:head.concat([
+     {from:'scan',to:'resolve',kind:'response',text:'스키마 8컬럼. <code>scroe</code> 는 없다.',state:{cols:chips([],'scroe')}},
+     {from:'resolve',to:'lazy',kind:'error',text:'<code>ColumnNotFoundError</code> — select 노드를 해석하다 실패. 옵티마이저에 도달하지 못했다.',state:{rg:rgs([],'0 / 10 (데이터 안 읽음)')}},
+     {from:'lazy',to:'user',kind:'error',text:'예외가 호출 지점으로 올라온다.'}
+    ]),summary:{kind:'error',text:'실패: '+ERRMSG+' — 읽은 row group 0개.'}};
+  }
+  return {code,principle:P[1]+'<p>predicate pushdown과 projection pushdown이 계획과 Parquet 리더에서 어떻게 보이는지.</p>',on:[1],defs,init,steps:head.concat([
+   {from:'scan',to:'resolve',kind:'response',text:'스키마 8컬럼. <code>ts: Int64 &gt; 950000</code> OK, user_id와 score 존재 확인.'},
+   {from:'resolve',to:'opt',kind:'request',text:'IR: SELECT ← FILTER ← SCAN(<code>PROJECT */8</code>).'},
+   {from:'opt',to:'opt',kind:'event',text:'predicate pushdown — FILTER가 SCAN의 <code>SELECTION: col("ts") &gt; 950000</code> 으로 내려간다.',state:{plan:plans(PLAN3_RAW,PLAN3_PP,'쓴 그대로 (optimized=False)','최적화 중: predicate pushdown')}},
+   {from:'opt',to:'opt',kind:'event',text:'projection pushdown — 필요한 컬럼은 user_id, score, 그리고 필터용 ts. <code>PROJECT 3/8 COLUMNS</code>. 맨 위는 3개 중 2개만 남기는 <code>simple π 2/2</code>.',state:{plan:plans(PLAN3_RAW,PLAN3_OPT,'쓴 그대로 (optimized=False)','최적화 후 (explain 출력)'),cols:chips(['user_id','score','ts'])}},
+   {from:'opt',to:'stream',kind:'request',text:'물리 계획: multi-scan[parquet] (project: 3, filter: <code>ts &gt; 950000</code>) → select(user_id, score).'},
+   {from:'stream',to:'scan',kind:'request',text:'리더가 필터와 컬럼 목록을 받는다. 리더 로그: <code>project: 3 / 8</code>.'},
+   {from:'scan',to:'scan',kind:'event',text:'row group 통계(min/max)와 필터를 비교한다. ts 최댓값이 950,000 이하인 9개 그룹은 열지도 않는다. 로그: <code>Predicate pushdown: reading 1 / 10 row groups</code>.',state:{rg:rgs([9],'1 / 10 (3컬럼만)')}},
+   {from:'scan',to:'scan',kind:'event',text:'남은 그룹 안에서도 필터 컬럼(ts)을 먼저 디코드하고, 통과한 행에 대해서만 나머지 2컬럼을 디코드한다(로그 "Pre-filtered decode enabled (1 live, 2 non-live)" 를 해석).'},
+   {from:'scan',to:'stream',kind:'response',text:'49,999행만 엔진으로 올라온다(100만 행 중).',state:{rows:'<b>49,999행</b> × 3열 → select 후 2열'}},
+   {from:'stream',to:'arrow',kind:'request',text:'user_id, score 2컬럼의 결과 버퍼.'},
+   {from:'arrow',to:'df',kind:'response',text:'DataFrame 핸들.'},
+   {from:'df',to:'user',kind:'response',text:'<code>df</code> 반환: 49,999행 × 2열.'}
+  ]),summary:{kind:'response',text:'완료: 3 / 8 컬럼, 1 / 10 row group만 읽어 49,999행 × 2열을 만들었다. 사용자는 순서를 고민하지 않았고, 파일을 덜 읽게 만든 것은 옵티마이저다.'}};
+};
+
+SC.strict=function(){
+  const defs=[['check','스키마 검사'],['rg','읽은 row group'],['err','예외'],['s1','pl.Series([1, None])'],['s2','pl.Series([1.0, None, nan])'],['agg','null과 NaN의 차이']];
+  const init={check:none('아직 안 함'),rg:rgs([],'0 / 10'),err:none('없음'),s1:none('아직 없음'),s2:none('아직 없음'),agg:none('—')};
+  const code=`lf = pl.scan_parquet("ev.parquet").select(pl.col("scroe") * 2)   # 오타
+lf.collect_schema()      # ColumnNotFoundError. 데이터는 읽지 않는다
+s = pl.Series([1, None])                    # Int64 유지, null_count 1
+f = pl.Series([1.0, None, float("nan")])    # null 과 NaN 은 다른 것`;
+  return {code,principle:P[3]+'<p>이 시나리오는 기본 흐름이 실패다: 스키마를 실행 전에 알아야 하므로 오류도 실행 전에 난다. 뒤쪽은 결측을 타입이 아니라 bitmap으로 표현하는 모습.</p>',on:[3],defs,init,steps:[
+   {from:'user',to:'lazy',kind:'request',text:'<code>scan_parquet(...).select(pl.col("scroe") * 2)</code> — 오타가 있지만 아직 오류가 없다. 계획을 만들 때는 파일의 스키마를 보지 않기 때문이다.'},
+   {from:'user',to:'lazy',kind:'request',text:'<code>lf.collect_schema()</code> — "실행하면 어떤 스키마가 나오나"만 묻는다.'},
+   {from:'lazy',to:'resolve',kind:'request',text:'DSL 계획이 경계를 넘어 변환 단계로 간다.'},
+   {from:'resolve',to:'scan',kind:'request',text:'footer(메타데이터)만 읽는다.'},
+   {from:'scan',to:'resolve',kind:'response',text:'스키마: user_id, label, ts: Int64 · score, x, y: Float64 · k, text: String.',state:{check:'입력 스키마 8컬럼 확보'}},
+   {from:'resolve',to:'lazy',kind:'error',text:'<code>ColumnNotFoundError</code> — <code>col("scroe")</code> 가 스키마에 없다. 메시지에 "FAILED HERE RESOLVING \'select\'" 와 쓸 수 있는 컬럼 목록이 붙는다.',state:{check:'<b style="color:var(--error)">실패</b>: select 노드 해석 중',rg:rgs([],'0 / 10 (데이터 안 읽음)'),err:'<code>ColumnNotFoundError</code>'}},
+   {from:'lazy',to:'user',kind:'error',text:'예외: unable to find column "scroe"; valid columns: ["user_id", "label", "score", ...]. 타입이 안 맞는 연산(문자열 + 1 등)은 같은 자리에서 <code>InvalidOperationError</code> 가 된다.'},
+   {from:'user',to:'df',kind:'request',text:'<code>pl.Series([1, None])</code> — 결측이 섞인 정수 리스트.'},
+   {from:'df',to:'arrow',kind:'request',text:'값 버퍼는 Int64 그대로, 결측은 validity bitmap의 0으로 표시한다. dtype은 <code>Int64</code>. (pandas 기본 동작은 float64 + NaN)',state:{s1:'dtype <b>Int64</b>'+buf(['1','·'],[1,0])}},
+   {from:'arrow',to:'df',kind:'response',text:'<code>s.null_count()</code> = 1. 공식 문서 설명으로는 이미 알고 있는 값이라 싼 연산이다.',state:{s1:'dtype <b>Int64</b> · null_count 1'+buf(['1','·'],[1,0])}},
+   {from:'user',to:'df',kind:'request',text:'<code>pl.Series([1.0, None, float("nan")])</code> — 결측과 NaN이 함께 있는 float.'},
+   {from:'df',to:'arrow',kind:'request',text:'None은 bitmap의 0, NaN은 값 버퍼 안의 유효한 부동소수 값이다(bitmap은 1).',state:{s2:'dtype <b>Float64</b> · null_count 1'+buf(['1.0','·','NaN'],[1,0,1])}},
+   {from:'arrow',to:'df',kind:'response',text:'<code>is_null()</code> → [False, True, False], <code>is_nan()</code> → [False, null, True]. <code>mean()</code> 은 null을 건너뛰지만 NaN은 계산에 넣어 NaN이 된다.',state:{agg:'<code>mean()</code> = NaN · <code>fill_nan(None).mean()</code> = 1.0'}},
+   {from:'df',to:'user',kind:'response',text:'두 Series 반환. 결측을 NaN으로 뭉개지 않으므로 "값이 없음"과 "계산이 NaN"을 구분할 수 있다.'}
+  ],summary:{kind:'error',text:'결과: collect_schema() 는 '+'ColumnNotFoundError 로 실패(읽은 row group 0 / 10). Series([1, None]) 은 Int64 유지, [1.0, None, NaN] 은 null 1개와 NaN 1개를 따로 가진다.'}};
+};
+
+SC.stream=function(o){
+  const CMP='<table class="cmp"><tr><th>경로</th><th>메모리에 모이는 것</th><th>관찰한 프로세스 최대 RSS</th></tr>'+
+   '<tr><td><code>collect()</code></td><td>결과 전체 (DataFrame 2.0GB)</td><td>2.1 ~ 2.3GB</td></tr>'+
+   '<tr><td>rank 폴백 노드</td><td>그 연산의 입력 컬럼 전체</td><td>따로 재지 않음</td></tr>'+
+   '<tr class="hl"><td><code>sink_parquet()</code></td><td>흘러가는 morsel + 미리 읽어 둔 row group</td><td>1.8 ~ 1.9GB (15스레드) · 0.44GB (2스레드)</td></tr>'+
+   '<tr class="hl"><td><code>sink_parquet()</code>, 입력 3배</td><td>위와 같음</td><td>2.3 ~ 2.7GB (15스레드) · 0.48GB (2스레드)</td></tr></table>'+
+   '<div class="cmp-note">같은 쿼리를 4천만 행 파일(Parquet 0.98GB, 3배 = 1억 2천만 행 2.9GB)로 Polars 2.2.0, 24GB · 15코어 머신에서 실행해 잰 값. 입력이 3배가 돼도 sink 경로의 메모리는 3배가 되지 않는다. 동시에 메모리에 있는 양은 결과 크기가 아니라 스레드 수와 미리 읽기 예산을 따른다(로그: <code>prefetch window pool: 1.500 GiB (0.0625 x total memory)</code>). 실제로 RAM을 넘는 파일로는 실행하지 않았다.</div>';
+  if(o.sink){
+    const defs=[['eng','실행 엔진'],['flow','소스에서 읽은 row group'],['wr','out.parquet 에 쓴 양'],['mem','지금 메모리에 있는 것'],['res','결과 DataFrame · Arrow 결과 버퍼'],['ret','Python이 돌려받은 것'],['phys','물리 계획 (POLARS_VERBOSE=1 에서 관찰한 노드)','wide'],['cmp','collect() · rank 폴백과의 대비','wide']];
+    const init={eng:none('정해지지 않음'),flow:rgs([],'0 / 10'),wr:rgs([],'0행'),mem:none('없음'),res:none('없음'),ret:none('—'),phys:none('아직 없음'),cmp:none('실행이 끝나면 표시')};
+    const code=`q = (pl.scan_parquet("ev.parquet")       # RAM보다 큰 파일이어도 같은 코드
+       .filter(pl.col("score") > 0.1)
+       .with_columns(z=pl.col("x") * 2 + pl.col("y")))
+r = q.sink_parquet("out.parquet")        # collect() 대신: 결과를 파일로 흘려 쓴다
+print(r)                                 # None`;
+    const phys='multi-scan[parquet]  project: 8 / 8, predicate: score > 0.1\n  → with-columns  (z = x * 2.0 + y)\n  → io-sink[single-file[parquet]]  → out.parquet\n(in-memory-sink 노드 없음, in-memory 폴백 없음)';
+    const MOR='흘러가는 morsel 몇 개 (각 10만 행 안팎) — <b>전체 아님</b>';
+    return {code,principle:P[4]+'<p>토글 sink_parquet(): 소스 → 연산 → sink 로 morsel이 흘러가고, 결과 전체는 한 번도 메모리에 모이지 않는다. Arrow 결과 버퍼와 DataFrame 박스가 끝까지 쓰이지 않는 것을 보면 된다.</p>',on:[4],defs,init,steps:[
+     {from:'user',to:'lazy',kind:'request',text:'계획을 만들고 <code>q.sink_parquet("out.parquet")</code>. <code>collect()</code> 와 달리 결과를 돌려받지 않겠다는 뜻이다.'},
+     {from:'lazy',to:'resolve',kind:'request',text:'변환과 스키마 검사(footer 읽기는 생략해 그렸다). 계획 맨 위에 <code>SINK (file)</code> 노드가 붙는다(<code>sink_parquet(..., lazy=True).explain()</code> 으로 확인).'},
+     {from:'resolve',to:'opt',kind:'request',text:'predicate pushdown: 필터가 스캔의 <code>SELECTION: col("score") &gt; 0.1</code> 이 된다. <code>with_columns</code> 는 기존 컬럼을 모두 남기므로 <code>PROJECT */8 COLUMNS</code>.'},
+     {from:'opt',to:'stream',kind:'request',text:'<code>sink_parquet</code> 의 <code>engine="auto"</code> → streaming. 공식 API 문서: "Evaluate the query in streaming mode and write to a Parquet file." 물리 계획의 끝이 in-memory-sink가 아니라 io-sink다.',state:{eng:'streaming (engine="auto" 기본값)',phys:mini(phys)}},
+     {from:'stream',to:'scan',kind:'request',text:'multi-scan 노드가 파일을 읽기 시작한다. 리더 로그: <code>project: 8 / 8</code>, predicate 있음.'},
+     {from:'scan',to:'stream',kind:'response',text:'걸러진 행이 morsel 단위로 올라온다(로그: <code>ideal_morsel_size: 100000</code>). 메모리에 있는 것은 지금 흘러가는 morsel뿐이다.',state:{flow:rgs([0,1,2],'3 / 10 읽음','ev'),mem:MOR}},
+     {from:'stream',to:'pool',kind:'event',text:'with-columns 노드가 morsel마다 <code>z = x * 2 + y</code> 를 계산한다. 여러 파이프라인이 병렬로 돈다(num_pipelines: 15 관찰).'},
+     {from:'stream',to:'out',kind:'request',text:'계산이 끝난 morsel은 io-sink 노드가 받아 <code>out.parquet</code> 에 바로 쓴다. 읽기 · 계산 · 쓰기 노드가 같은 실행 단계에서 함께 돈다(로그 관찰). 쓴 morsel을 언제 메모리에서 놓는지는 단순화해 그렸다.',state:{flow:rgs([0,1,2,3,4,5],'6 / 10 읽음','ev'),wr:rgs([0,1,2],'약 27만 행')}},
+     {from:'scan',to:'stream',kind:'response',text:'나머지 row group이 이어서 올라온다. 앞쪽 morsel은 이미 파일에 있으므로 메모리에 쌓이는 것은 여전히 "지나가는 중인 것"뿐이다.',state:{flow:rgs(ALL,'10 / 10 읽음','ev'),wr:rgs([0,1,2,3,4,5,6],'약 63만 행'),mem:MOR}},
+     {from:'stream',to:'out',kind:'request',text:'마지막 morsel까지 쓰고 파일을 닫는다. 통과한 행은 100만 행 중 약 90만 행, 9컬럼(8 + z).',state:{wr:rgs(ALL,'약 90만 행 × 9열 (파일)'),mem:none('없음 (모두 파일로 나갔다)'),res:'<b>만들어지지 않음</b>'}},
+     {from:'lazy',to:'user',kind:'response',text:'<code>sink_parquet()</code> 는 <code>None</code> 을 돌려준다. Arrow 결과 버퍼도 DataFrame도 만들어지지 않았다(다이어그램에서 두 박스가 흐린 채로 남아 있다).',state:{ret:'<code>None</code> — 결과는 <code>out.parquet</code> 에만 있다',cmp:CMP}}
+    ],summary:{kind:'response',text:'완료(sink): 약 90만 행 × 9열이 out.parquet 에 쓰였고 Python이 받은 것은 None. 결과 전체가 메모리에 올라온 순간이 없다. collect() 는 결과 전체를, rank 폴백은 컬럼 전체를 메모리에 모은다는 점과 대비된다.'}};
+  }
+  const defs=[['eng','실행 엔진'],['flow','엔진을 지나간 데이터'],['fb','in-memory 폴백'],['phys','물리 계획 (show_graph(plan_stage="physical") 의 노드)','wide'],['mem','지금 메모리에 있는 것'],['res','결과'],['dep','import 된 외부 패키지'],['p1','to_pandas()'],['p2','to_pandas(use_pyarrow_extension_array=True)'],['cdi','Arrow C Data Interface']];
+  const init={eng:none('정해지지 않음'),flow:rgs([],'0 / 10'),fb:none('없음'),phys:none('아직 없음'),mem:none('없음'),res:none('없음'),dep:'없음 (polars 자체 런타임뿐)',p1:none('—'),p2:none('—'),cdi:none('—')};
+  const code=`q = pl.scan_parquet("ev.parquet").select(
+        "user_id", pl.col("score").rank().alias("r"))
+df = q.collect()            # engine="auto" → streaming (2.0부터 기본)
+pdf = df.to_pandas()        # 여기서 처음 pyarrow · pandas 가 필요. 복사
+pdf2 = df.to_pandas(use_pyarrow_extension_array=True)  # 버퍼 공유`;
+  const phys='multi-scan[parquet]  project: 2 total, 2 from file\n  → multiplexer  (두 갈래로 나눔)\n      갈래 1 → select(score) → columnar-function rank(...)   ← in-memory engine fallback\n      갈래 2 → user_id 그대로\n  → zip-broadcast  (두 갈래를 다시 붙임) → select(user_id, r)';
+  return {code,principle:P[4]+'<p>데이터가 배치로 흘러가는 모습, 스트리밍이 안 되는 연산 하나만 in-memory로 넘어가는 모습, pyarrow 없이 여기까지 온 뒤 Polars 밖으로 나갈 때에야 pyarrow가 끼는 모습. 결과를 메모리에 모으지 않는 경로는 토글 <b>sink_parquet()</b>.</p>',on:[4],defs,init,steps:[
+   {from:'user',to:'lazy',kind:'request',text:'계획을 만들고 <code>q.collect()</code>. engine 인자를 주지 않았다.'},
+   {from:'lazy',to:'resolve',kind:'request',text:'변환과 스키마 검사(앞 시나리오와 같다. footer 읽기는 생략해 그렸다). 결과 스키마 <code>{user_id: Int64, r: Float64}</code>.'},
+   {from:'resolve',to:'opt',kind:'request',text:'projection pushdown: <code>PROJECT 2/8 COLUMNS</code>.'},
+   {from:'opt',to:'stream',kind:'request',text:'<code>engine="auto"</code> → streaming. 물리 계획 그래프에서 <code>rank</code> 노드만 "in-memory engine fallback" 으로 표시된다.',state:{eng:'streaming (engine="auto" 기본값)',phys:mini(phys)}},
+   {from:'stream',to:'scan',kind:'request',text:'multi-scan 노드가 파일을 조금씩 읽기 시작한다.'},
+   {from:'scan',to:'stream',kind:'response',text:'데이터가 morsel 단위로 올라온다(이 파일에서 관찰한 ideal_morsel_size는 100,000행). 파일 전체를 한 덩어리로 올리지 않는다.',state:{flow:rgs([0,1,2],'3 / 10 지나감','ev'),mem:'흘러가는 morsel 몇 개 (전체 아님)'}},
+   {from:'stream',to:'pool',kind:'event',text:'여러 파이프라인이 morsel을 병렬로 처리한다(15코어 머신에서 num_pipelines: 15 관찰).',state:{flow:rgs([0,1,2,3,4,5,6],'7 / 10 지나감','ev')}},
+   {from:'stream',to:'inmem',kind:'event',text:'<code>rank()</code> 는 스트리밍 구현이 없다. 이 노드만 in-memory 엔진으로 넘긴다. 순위는 전체를 봐야 하므로 score 컬럼을 모두 모은 뒤 계산한다. 여기서부터는 "흘려 처리"가 아니다.',state:{flow:rgs(ALL,'10 / 10 지나감','ev'),fb:'<b>rank(...)</b> 노드 1개 — score 컬럼 전체를 모아 계산',mem:'<b>score 컬럼 전체</b> (100만 행) — 폴백 노드가 모았다'}},
+   {from:'inmem',to:'stream',kind:'response',text:'r 컬럼이 돌아와 user_id와 다시 맞붙는다(zip-broadcast). 사용자는 폴백을 몰라도 된다. <code>POLARS_VERBOSE=1</code> 이나 물리 계획 그래프로 확인할 수 있다.'},
+   {from:'stream',to:'arrow',kind:'request',text:'<code>collect()</code> 는 결과를 메모리에 모은다(in-memory-sink). 결과까지 RAM보다 크면 이 길로는 안 된다 → 토글 <b>sink_parquet()</b> 가 그 경우의 경로다.',state:{res:'Arrow 버퍼: 100만 행 × 2열',mem:'<b>결과 전체</b> (100만 행 × 2열) — collect() 가 모았다'}},
+   {from:'arrow',to:'df',kind:'response',text:'DataFrame 핸들.'},
+   {from:'df',to:'user',kind:'response',text:'<code>df</code> 반환. 여기까지가 Polars 안이고, 여기까지 pyarrow · NumPy · pandas는 import 되지도 않았다(<code>sys.modules</code> 로 확인). <code>pip install polars</code> 의 필수 의존은 <code>polars-runtime-32</code> 하나뿐이고, 파일 읽기와 버퍼는 모두 Rust 쪽 자체 구현이다.',state:{dep:'<b>없음</b> — scan · 최적화 · 실행 · 결과 버퍼까지 polars 런타임만 사용'}},
+   {from:'user',to:'df',kind:'request',text:'<code>df.to_pandas()</code> — 학습 코드가 pandas/NumPy를 원한다. 이 호출에서 처음 pyarrow가 필요하다. 없으면 <code>ModuleNotFoundError: No module named \'pyarrow\'</code> (pyarrow 없는 환경에서 확인).',state:{dep:'<b>pyarrow + pandas</b> (+ NumPy) — to_pandas() 에서 처음 import'}},
+   {from:'df',to:'arrow',kind:'request',text:'Rust 쪽이 자체 Arrow 배열을 Arrow C Data Interface 구조체(<code>ArrowArray</code>, <code>ArrowSchema</code>)로 내보낸다. 규격이 같으므로 변환이 아니라 포인터를 넘기는 일이다.'},
+   {from:'arrow',to:'pandas',kind:'request',text:'pyarrow가 그 포인터를 <code>pyarrow.Array._import_from_c</code> 로 받아 Table을 만든다(소스 확인). 복사가 없다: float 컬럼의 버퍼 주소가 Polars 쪽과 pyarrow 쪽에서 같았다.',state:{cdi:'Polars 자체 버퍼 → pyarrow Table: <b>주소 동일 (무복사)</b>'}},
+   {from:'pandas',to:'pandas',kind:'event',text:'그다음 <code>Table.to_pandas()</code> 의 기본 동작은 <b>복사</b>다. NumPy 배열로 다시 만들어지고 null은 NaN이 된다(<code>np.shares_memory</code> 가 False임을 확인).',state:{p1:'NumPy 기반 · <b>복사</b> · null → NaN (정수 컬럼은 float64가 됨)'}},
+   {from:'user',to:'df',kind:'request',text:'<code>df.to_pandas(use_pyarrow_extension_array=True)</code> — 조건을 걸면 달라진다.'},
+   {from:'df',to:'arrow',kind:'request',text:'같은 버퍼를 같은 방식으로 다시 내보낸다.'},
+   {from:'arrow',to:'pandas',kind:'response',text:'pandas 컬럼이 Arrow 배열을 감싼 <code>double[pyarrow]</code> 타입이 된다. float 컬럼의 버퍼 주소가 Polars 쪽과 같았다(무복사). null도 <code>&lt;NA&gt;</code> 로 남는다.',state:{p2:'ArrowDtype · <b>버퍼 공유</b> · null 보존 (이후 연산에 따라 NumPy 변환이 일어날 수 있음)'}}
+  ],summary:{kind:'response',text:'완료: 스트리밍으로 흘려 처리하되 rank 노드만 in-memory로 폴백(컬럼 전체를 모음), collect() 가 결과 100만 행 × 2열을 메모리에 모음. 여기까지 pyarrow 없이 자체 Arrow 구현만 썼고, to_pandas() 에서 처음 pyarrow로 버퍼를 넘긴다(기본은 복사, 확장 배열이면 공유).'}};
+};
+
+/* ---------- 엔진 ---------- */
+const DELAY={slow:1400,normal:800,fast:400};
+const st={cur:'lazy',eager:false,fail:false,sink:false,steps:[],idx:0,playing:false,timer:null,speed:'normal',selected:null,vals:{},sc:null,done:false};
+const FAIL_OK={lazy:true,pushdown:true};
+const diagram=$('#diagram'), svg=$('#wires'), token=$('#token'), logEl=$('#log'), stateEl=$('#state');
+const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const nodeEl=id=>diagram.querySelector('.node[data-node="'+id+'"]');
+
+function build(){
+  st.sc=SC[st.cur]({eager:st.eager,fail:st.fail,sink:st.sink});
+  st.steps=st.sc.steps;
+  $('#scenario-code').innerHTML='<pre>'+codeHtml(st.sc.code)+'</pre>';
+  $('#scenario-principle').innerHTML='<div class="ctl-name" style="margin-bottom:3px">이 시나리오가 보여 주는 원칙</div>'+st.sc.principle;
+  $$('.principle').forEach(p=>p.classList.toggle('on',st.sc.on.includes(+p.dataset.p)));
+  const used=new Set(); st.steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+}
+function renderState(changed){
+  let h='<div class="state-grid">';
+  st.sc.defs.forEach(d=>{
+    h+='<div class="cell'+(d[2]?' '+d[2]:'')+(changed.includes(d[0])?' chg':'')+'"><div class="k">'+d[1]+'</div><div class="v">'+st.vals[d[0]]+'</div></div>';
+  });
+  stateEl.innerHTML=h+'</div>';
+}
+function clearActive(){
+  $$('.node').forEach(n=>{n.classList.remove('active','src-of');n.removeAttribute('data-kind');});
+  const a=svg.querySelector('.wire-active'); if(a) a.remove();
+  token.style.display='none';
+}
+function reset(){
+  clearTimeout(st.timer); st.timer=null; st.playing=false; st.idx=0; st.done=false;
+  $('#btn-order').disabled=false;
+  logEl.innerHTML='<div class="empty">아직 실행하지 않았습니다. "실행"을 누르면 자동 재생, "다음 단계"를 누르면 한 단계씩 진행합니다.</div>';
+  st.vals=Object.assign({},st.sc.init);
+  renderState([]);
+  clearActive();
+}
+function rebuild(){ clearTimeout(st.timer); build(); reset(); layout(); }
+
+function addLog(no,path,text,kind,summary){
+  const e=logEl.querySelector('.empty'); if(e) e.remove();
+  const d=document.createElement('div');
+  d.className='log-line '+kind+(summary?' summary':'');
+  d.innerHTML='<span class="no">'+no+'</span><span class="path">'+path+'</span><span class="tx">'+text+'</span>';
+  logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight;
+}
+function doStep(){
+  if(st.idx>=st.steps.length) return;
+  const s=st.steps[st.idx]; st.idx++;
+  clearActive();
+  const f=nodeEl(s.from), t=nodeEl(s.to);
+  if(s.from!==s.to) f.classList.add('src-of');
+  t.classList.add('active'); t.dataset.kind=s.kind;
+  drawActive(s);
+  addLog(st.idx, s.from===s.to?NAMES[s.from]+' (내부)':NAMES[s.from]+' → '+NAMES[s.to], s.text, s.kind);
+  if(s.state){ Object.assign(st.vals,s.state); renderState(Object.keys(s.state)); } else renderState([]);
+  if(st.idx>=st.steps.length){
+    st.done=true;
+    addLog('■','결과',st.sc.summary.text,st.sc.summary.kind,true);
+    st.playing=false; clearTimeout(st.timer); st.timer=null;
+    $('#btn-order').disabled=false;
+  }
+}
+function tick(){
+  doStep();
+  if(st.playing && st.idx<st.steps.length) st.timer=setTimeout(tick,DELAY[st.speed]);
+}
+function play(){
+  reset(); st.playing=true; $('#btn-order').disabled=true;
+  st.timer=setTimeout(tick,120);
+}
+
+/* ---------- 배치·선 ---------- */
+const GROUPS={py:{m:['user','expr','lazy','df'],lab:'tl'},ext:{m:['pandas'],lab:'tl'},store:{m:['scan','out'],lab:'tl'},plan:{m:['resolve','opt'],lab:'tr'},mem:{m:['arrow'],lab:'br'},eng:{m:['stream','inmem','pool'],lab:'bl'}};
+function rectOf(el){
+  const d=diagram.getBoundingClientRect(), r=el.getBoundingClientRect();
+  return {l:r.left-d.left,t:r.top-d.top,r:r.right-d.left,b:r.bottom-d.top,cx:(r.left+r.right)/2-d.left,cy:(r.top+r.bottom)/2-d.top};
+}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function anchors(a,b){
+  const ra=rectOf(nodeEl(a)), rb=rectOf(nodeEl(b));
+  if(a===b) return [{x:ra.r-12,y:ra.t+2},{x:ra.r-12,y:ra.t+2}];
+  if(ra.t<rb.b-4 && rb.t<ra.b-4){           /* 같은 줄 */
+    const y=(Math.max(ra.t,rb.t)+Math.min(ra.b,rb.b))/2;
+    return ra.cx<rb.cx?[{x:ra.r,y},{x:rb.l,y}]:[{x:ra.l,y},{x:rb.r,y}];
+  }
+  const ol=Math.max(ra.l,rb.l), or=Math.min(ra.r,rb.r);
+  let xa,xb;
+  if(or-ol>36){ xa=xb=(ol+or)/2; }
+  else { xa=clamp(rb.cx,ra.l+20,ra.r-20); xb=clamp(ra.cx,rb.l+20,rb.r-20); }
+  return ra.cy<rb.cy?[{x:xa,y:ra.b},{x:xb,y:rb.t}]:[{x:xa,y:ra.t},{x:xb,y:rb.b}];
+}
+const NS='http://www.w3.org/2000/svg';
+function mk(tag,attrs){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);return e;}
+function layout(){
+  const W=diagram.clientWidth,H=diagram.clientHeight;
+  svg.setAttribute('width',W);svg.setAttribute('height',H);svg.setAttribute('viewBox','0 0 '+W+' '+H);
+  const gr={};
+  for(const g in GROUPS){
+    const rs=GROUPS[g].m.map(id=>rectOf(nodeEl(id)));
+    const lab=GROUPS[g].lab, pt=lab[0]==='t'?24:9, pb=lab[0]==='b'?24:9;
+    const l=Math.min(...rs.map(r=>r.l))-9,t=Math.min(...rs.map(r=>r.t))-pt,r=Math.max(...rs.map(r=>r.r))+9,b=Math.max(...rs.map(r=>r.b))+pb;
+    gr[g]={l,t,r,b};
+    const el=diagram.querySelector('[data-group="'+g+'"]'), le=diagram.querySelector('[data-group-label="'+g+'"]');
+    el.style.cssText='left:'+l+'px;top:'+t+'px;width:'+(r-l)+'px;height:'+(b-t)+'px';
+    le.style.top=(lab[0]==='t'?t+7:b-18)+'px';
+    if(lab[1]==='l'){le.style.left=(l+10)+'px';le.style.right='auto';}
+    else {le.style.left='auto';le.style.right=(W-r+10)+'px';}
+  }
+  const by=(gr.py.b+gr.plan.t)/2;
+  const bd=$('#boundary'); bd.style.top=by+'px'; bd.style.left=gr.py.l+'px'; bd.style.right=(W-gr.mem.r)+'px';
+  const bl=$('#boundary-label'); bl.style.left=(gr.py.l+2)+'px'; bl.style.top=(by-17)+'px';
+  /* 선 */
+  svg.innerHTML='<defs>'+['request','response','event','error'].map(k=>'<marker id="ar-'+k+'" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--'+k+')"/></marker>').join('')+'</defs>';
+  const seen=new Set();
+  st.steps.forEach(s=>{
+    if(s.from===s.to) return;
+    const key=[s.from,s.to].sort().join('|'); if(seen.has(key)) return; seen.add(key);
+    const [p,q]=anchors(s.from,s.to);
+    svg.appendChild(mk('path',{class:'wire',d:'M'+p.x+','+p.y+' L'+q.x+','+q.y}));
+  });
+  if(st.idx>0 && st.idx<=st.steps.length) drawActive(st.steps[st.idx-1],true);
+}
+function drawActive(s,still){
+  const old=svg.querySelector('.wire-active'); if(old) old.remove();
+  const [p,q]=anchors(s.from,s.to);
+  if(s.from!==s.to){
+    svg.appendChild(mk('path',{class:'wire-active',d:'M'+p.x+','+p.y+' L'+q.x+','+q.y,stroke:'var(--'+s.kind+')','marker-end':'url(#ar-'+s.kind+')'}));
+  }
+  token.className=s.kind; token.style.display='block';
+  if(reduced||still||s.from===s.to){
+    token.style.transition='none'; token.style.left=q.x+'px'; token.style.top=q.y+'px';
+    if(reduced && s.from!==s.to) token.style.display='none';
+    return;
+  }
+  const ms=Math.min(DELAY[st.speed]*0.6,520);
+  token.style.transition='none'; token.style.left=p.x+'px'; token.style.top=p.y+'px';
+  void token.offsetWidth;
+  token.style.transition='left '+ms+'ms ease-in-out, top '+ms+'ms ease-in-out';
+  token.style.left=q.x+'px'; token.style.top=q.y+'px';
+}
+
+/* ---------- 상세 패널 ---------- */
+function showIntro(){
+  $('#detail').innerHTML='<div class="label">상세</div><h2>박스를 클릭해 보세요</h2><p>각 요소의 역할, 핵심 코드, 아는 것과 모르는 것을 보여 줍니다. 재생 중에도 클릭할 수 있습니다.</p><h3>핵심 규칙</h3><ul>'+
+  '<li><b>Python 쪽은 계산하지 않는다.</b> Expr와 LazyFrame은 Rust 쪽 계획 객체를 감싼 껍질이고, 실행은 모두 점선 경계 아래에서 일어난다.</li>'+
+  '<li><b>실행 전에 스키마가 확정된다.</b> DSL → IR 변환이 컬럼 이름과 타입을 확인한 뒤에야 옵티마이저와 엔진이 움직인다.</li>'+
+  '<li><b>eager도 같은 길을 간다.</b> DataFrame 메서드는 호출 하나짜리 계획을 만들어 in-memory 엔진으로 바로 돌린다. lazy와의 차이는 쿼리 전체를 한 번에 보느냐뿐이다.</li>'+
+  '<li><b>2.0부터 lazy의 기본 엔진은 streaming</b>이고, 안 되는 연산만 in-memory로 폴백한다. <code>collect()</code> 는 결과를 메모리에 모으고, <code>sink_parquet()</code> 는 파일로 흘려 쓴다.</li></ul>';
+}
+function showDetail(id){
+  const n=NODES[id];
+  $('#detail').innerHTML='<div class="label">상세</div><h2>'+n.title+'</h2><div class="kind-tag">'+n.kind+'</div>'+
+   '<h3>역할 (책임)</h3><p>'+n.role+'</p>'+
+   '<h3>핵심 코드</h3><pre><code>'+codeHtml(n.code)+'</code></pre>'+
+   '<dl class="kn"><dt>아는 것</dt><dd>'+n.knows+'</dd><dt>모르는 것</dt><dd>'+n.not+'</dd></dl>';
+}
+
+/* ---------- 이벤트 ---------- */
+function syncControls(){
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===st.cur)));
+  const eg=$('#tg-eager'), cf=$('#chk-fail');
+  eg.disabled=st.cur!=='lazy'; if(eg.disabled){eg.checked=false;st.eager=false;}
+  cf.disabled=!FAIL_OK[st.cur]; if(cf.disabled){cf.checked=false;st.fail=false;}
+  if(st.cur!=='stream') st.sink=false;
+  $$('[data-toggle="sink"]').forEach(b=>{
+    b.setAttribute('aria-pressed',String(st.cur==='stream' && (b.dataset.value==='sink')===st.sink));
+    b.title=st.cur==='stream'?'':'누르면 시나리오 5로 이동합니다';
+  });
+  $('#lbl-eager').classList.toggle('off',eg.disabled);
+  $('#lbl-fail').classList.toggle('off',cf.disabled);
+  $('#lbl-eager').title=eg.disabled?'시나리오 1에서만 쓸 수 있습니다':'';
+  $('#lbl-fail').title=cf.disabled?(st.cur==='strict'?'이 시나리오는 기본 흐름이 실패를 보여 줍니다':'이 시나리오에는 실패 변형이 없습니다'):'';
+}
+$('#scenario').addEventListener('click',e=>{
+  const b=e.target.closest('[data-scenario]'); if(!b) return;
+  st.cur=b.dataset.scenario; syncControls(); rebuild();
+});
+$('#speed').addEventListener('click',e=>{
+  const b=e.target.closest('[data-speed]'); if(!b) return;
+  st.speed=b.dataset.speed;
+  $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+});
+$('#tg-eager').addEventListener('change',e=>{st.eager=e.target.checked; rebuild();});
+$('#tg-sink').addEventListener('click',e=>{
+  const b=e.target.closest('[data-toggle="sink"]'); if(!b) return;
+  st.cur='stream'; st.sink=b.dataset.value==='sink'; syncControls(); rebuild();
+});
+$('#chk-fail').addEventListener('change',e=>{st.fail=e.target.checked; rebuild();});
+$('#btn-order').addEventListener('click',play);
+$('#btn-step').addEventListener('click',()=>{
+  if(st.playing){ clearTimeout(st.timer); st.timer=null; st.playing=false; $('#btn-order').disabled=false; }
+  if(st.done) return;
+  doStep();
+});
+$('#btn-reset').addEventListener('click',reset);
+$$('.node').forEach(n=>n.addEventListener('click',()=>{
+  $$('.node').forEach(x=>x.classList.remove('selected'));
+  n.classList.add('selected'); st.selected=n.dataset.node; showDetail(st.selected);
+}));
+let rz=null;
+window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(layout,60);});
+window.addEventListener('load',layout);
+
+showIntro(); syncControls(); build(); reset(); layout();
+})();
+</script>
+</body>
+</html>

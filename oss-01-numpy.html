@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NumPy 내부 구조 — 하나의 버퍼, 여러 해석</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+h1 .en{color:var(--muted);font-weight:600}
+.lead{margin:0 0 2px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.9em;background:var(--surface-2);border-radius:4px;padding:0 4px}
+a{color:var(--request)}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 7px;line-height:1.6;white-space:nowrap}
+.tag{display:inline-block;font-size:11px;border:1px solid var(--border);border-radius:5px;padding:0 5px;color:var(--muted);line-height:1.5;vertical-align:1px;margin-left:4px;white-space:nowrap}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:1000px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.principle{border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13.5px;line-height:1.5;background:var(--surface)}
+.principle.on{border:2px solid var(--accent);padding:8px 10px;background:#fbf1ec}
+.principle b{display:block;font-size:14px;margin-bottom:2px}
+.principle .src{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+
+/* 컨트롤 바 */
+.controls{display:grid;gap:10px;margin-bottom:14px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.row .lbl{font-size:13px;color:var(--muted)}
+.seg{display:inline-flex;flex-wrap:wrap;gap:0}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;white-space:nowrap}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#fbf1ec;color:var(--accent);font-weight:600;position:relative;z-index:1}
+.seg button:disabled{opacity:.5;cursor:default}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:focus-visible,input:focus-visible,.node:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{color:var(--muted);cursor:default}
+.scn{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+#scenario-code pre{margin:0}
+#scenario-principle{font-size:13.5px;line-height:1.55}
+#scenario-principle .badge{margin:0 4px 4px 0;background:#fbf1ec;color:var(--accent);font-weight:600}
+pre{background:var(--code-bg);color:var(--code-text);font-family:var(--mono);font-size:12.5px;line-height:1.55;border-radius:8px;padding:10px 12px;overflow:auto;margin:8px 0;white-space:pre;tab-size:4}
+pre code{background:none;padding:0;font-size:inherit;color:inherit}
+pre .cm{color:#9aa58b}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;z-index:0;padding:12px}
+#diagram svg{position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;pointer-events:none;overflow:visible}
+.group{border:1px dashed var(--border);border-radius:var(--radius);padding:8px 12px 14px;margin-bottom:30px}
+.group[data-group="py"]{background:#f3f6fb}
+.group[data-group="c"]{background:#f8f3ea;border-style:solid;border-color:#cdbf9f}
+.group[data-group="mem"]{background:#f1f4ee;margin-bottom:8px}
+.gname{position:relative;z-index:2;display:inline-block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;padding:0 4px;border-radius:4px}
+.group[data-group="py"] .gname{background:#f3f6fb}
+.group[data-group="c"] .gname{background:#f8f3ea}
+.group[data-group="mem"] .gname{background:#f1f4ee}
+.ggrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px 22px}
+.node{position:relative;z-index:2;font:inherit;text-align:left;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;cursor:pointer;color:var(--text);min-height:62px;min-width:0;transition:opacity .2s}
+.node .nm{display:block;font-size:13.5px;font-weight:700;line-height:1.3;word-break:keep-all}
+.node .sub{display:block;font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:2px;word-break:keep-all}
+.node.dim{background:#fbfaf7;border-color:#e6e2d8;border-style:dashed}
+.node.dim > span{opacity:.42}
+.node.selected{border:2px solid var(--accent);padding:9px 11px}
+.node.act-request{border:2px solid var(--request);padding:9px 11px;background:#eaf1f9}
+.node.act-response{border:2px solid var(--response);padding:9px 11px;background:#eaf4ee}
+.node.act-event{border:2px solid var(--event);padding:9px 11px;background:#f2ecf8}
+.node.act-error{border:2px solid var(--error);padding:9px 11px;background:#f9ebe9}
+.boundary{position:relative;z-index:2;text-align:center;font-size:11.5px;color:var(--muted);margin:-24px 0 6px;pointer-events:none}
+.boundary span{background:var(--surface);padding:0 8px;border:1px solid var(--border);border-radius:6px}
+#token{position:absolute;z-index:3;width:14px;height:14px;border-radius:50%;margin:-7px 0 0 -7px;background:var(--request);border:2px solid #fff;display:none;pointer-events:none}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);position:relative;z-index:2}
+.legend i{display:inline-block;width:18px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+@media (prefers-reduced-motion: reduce){ #token{display:none !important} .node{transition:none} }
+
+/* 상세 */
+#detail h2{font-size:16px;margin:0 0 6px}
+#detail p{margin:6px 0;font-size:14px}
+#detail .kv{font-size:13.5px;margin:6px 0;display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px}
+#detail .kv b{color:var(--muted);font-weight:600}
+#detail ul{margin:6px 0;padding-left:18px;font-size:14px}
+
+/* 내부 상태 */
+#state .wrap{overflow-x:auto}
+#state table{border-collapse:collapse;width:100%;font-size:12.5px}
+#state th{font-weight:600;color:var(--muted);text-align:left;padding:3px 8px 3px 0;border-bottom:1px solid var(--border);white-space:nowrap;font-size:12px}
+#state td{padding:4px 8px 4px 0;border-bottom:1px solid var(--surface-2);font-family:var(--mono);white-space:nowrap;vertical-align:middle}
+#state td.nm{font-weight:700}
+#state .chg{background:#fdebd9;outline:2px solid #f0b98f;border-radius:4px}
+#state td span.v{display:inline-block;padding:0 4px;border-radius:4px}
+.fl{display:inline-block;font-size:11px;padding:0 5px;border-radius:4px;margin-right:3px;border:1px solid var(--response);color:var(--response);background:#eaf4ee}
+.fl.no{border-color:var(--border);color:#a39d90;background:transparent;text-decoration:line-through}
+.bufs{margin-top:12px;display:grid;gap:8px}
+.buf{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px;align-items:center}
+@media (max-width:560px){ .buf{grid-template-columns:minmax(0,1fr)} }
+.buf .bl{font-size:12px;line-height:1.35;color:var(--muted)}
+.buf .bl b{color:var(--text);font-family:var(--mono)}
+.cells{display:flex;flex-wrap:wrap;gap:3px}
+.cell{position:relative;min-width:34px;height:30px;padding:0 4px;border:1px solid var(--border);border-radius:5px;background:var(--surface-2);font-family:var(--mono);font-size:12px;display:flex;align-items:center;justify-content:center}
+.cell.hl{border:2px solid var(--request);background:#eaf1f9}
+.cell.chg{background:#fdebd9;border:2px solid #e59a61}
+.cell sup{position:absolute;top:-7px;right:-4px;font-size:9px;line-height:1;background:var(--request);color:#fff;border-radius:6px;padding:1px 3px}
+.snote{margin:10px 0 0;font-size:13px;color:var(--muted);min-height:21px}
+.empty{font-size:13.5px;color:var(--muted)}
+
+/* 로그 */
+#log{max-height:230px;overflow:auto;font-size:13.5px}
+.log-line{display:grid;grid-template-columns:26px 168px minmax(0,1fr);gap:8px;padding:4px 0;border-bottom:1px solid var(--surface-2)}
+.log-line .n{color:var(--muted);font-family:var(--mono);font-size:12px;padding-top:2px}
+.log-line .path{font-weight:600;font-size:12.5px;padding-top:1px}
+.log-line.k-request .path{color:var(--request)} .log-line.k-response .path{color:var(--response)}
+.log-line.k-event .path{color:var(--event)} .log-line.k-error .path{color:var(--error)}
+.log-line.sum{grid-template-columns:minmax(0,1fr);font-weight:600;border-bottom:0;padding-top:6px}
+.log-line.sum.bad{color:var(--error)} .log-line.sum.ok{color:var(--response)}
+.log-empty{color:var(--muted);font-size:13.5px}
+
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h3{font-size:15px;margin:0 0 4px}
+.cards p{margin:4px 0;font-size:14px}
+.below{margin-top:16px}
+.below p{margin:4px 0;font-size:14px}
+.below ul{margin:4px 0;padding-left:18px;font-size:13.5px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>NumPy <span class="en">— ndarray 와 ufunc 의 내부 구조</span></h1>
+  <p class="lead">메모리 덩어리 하나(버퍼)와 그것을 읽는 방법을 적은 작은 헤더(shape · strides · dtype)를 분리하고, 원소별 반복은 컴파일된 C 루프에 맡기는 배열 라이브러리.</p>
+  <p class="ver">NumPy 2.5.5 기준 (2026-11-15 릴리스, 2026-12-22 확인 · 문서는 v2.5 Manual). 아래의 shape · strides · flags · 에러 문구는 NumPy 2.5.5 / CPython 3.13 / macOS arm64 에서 직접 실행해 확인한 값이다. <code>int64</code> 의 루프 문자('l')는 플랫폼에 따라 다르다.</p>
+</header>
+
+<section id="context" class="panel" aria-label="설계 철학">
+  <p class="label">설계 철학</p>
+  <div class="principles">
+    <div class="principle" data-p="1"><b>① 하나의 버퍼, 여러 해석</b>배열은 데이터 버퍼와 메타데이터로 나뉘고, 메타데이터만 바꿔 같은 버퍼를 다르게 읽는다(reshape · 슬라이스 · 전치).<span class="src">NumPy internals 문서 <span class="tag">공식</span></span></div>
+    <div class="principle" data-p="2"><b>② 루프는 Python 밖에서</b>원소별 연산은 “behind the scenes” 에서, 미리 컴파일된 C 코드가 돈다. Python 은 호출 한 번만 한다.<span class="src">What is NumPy? <span class="tag">공식</span></span></div>
+    <div class="principle" data-p="3"><b>③ 값이 타입을 바꾸지 않는다</b>결과 dtype 은 입력의 dtype 으로만 정해진다. “Values must never influence result type.”<span class="src">NEP 50 (Final) <span class="tag">공식</span></span></div>
+    <div class="principle" data-p="4"><b>④ API 와 구현의 분리</b>NumPy 를 “high level API” 로 쓰되 실제 배열 구현은 달라도 되게, 프로토콜로 메모리와 실행을 주고받는다.<span class="src">NEP 18 · Interoperability 문서 <span class="tag">공식</span></span></div>
+  </div>
+</section>
+
+<section class="controls" aria-label="컨트롤">
+  <div class="row">
+    <span class="lbl">시나리오</span>
+    <div id="scenario" class="seg" role="group" aria-label="시나리오 선택">
+      <button type="button" data-scenario="create">1 생성·reshape</button>
+      <button type="button" data-scenario="view">2 view vs copy</button>
+      <button type="button" data-scenario="transpose">3 전치와 연속성</button>
+      <button type="button" data-scenario="ufunc">4 ufunc · 승격</button>
+      <button type="button" data-scenario="reduce">5 축약 · BLAS</button>
+      <button type="button" data-scenario="protocol">6 프로토콜</button>
+    </div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"><pre></pre></div>
+    <div id="scenario-principle" class="panel"></div>
+  </div>
+  <div class="row">
+    <button type="button" id="btn-order" class="btn primary">실행</button>
+    <button type="button" id="btn-step" class="btn">다음 단계</button>
+    <button type="button" id="btn-reset" class="btn">리셋</button>
+    <span class="lbl">속도</span>
+    <div id="speed" class="seg" role="group" aria-label="속도">
+      <button type="button" data-speed="slow">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast">빠르게</button>
+    </div>
+    <label class="check" id="fail-wrap"><input type="checkbox" id="chk-fail"> <span id="fail-label">실패 변형</span></label>
+    <span id="tg-index" hidden>
+      <span class="lbl">인덱싱 방식</span>
+      <span class="seg" role="group" aria-label="인덱싱 방식">
+        <button type="button" data-toggle="index" data-value="slice" aria-pressed="true">기본 a[::2]</button>
+        <button type="button" data-toggle="index" data-value="fancy">고급 a[[0,2]] · a[mask]</button>
+      </span>
+    </span>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" class="panel" aria-label="다이어그램">
+      <svg aria-hidden="true"><defs>
+        <marker id="ah-request" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2563a8"/></marker>
+        <marker id="ah-response" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2e7d4f"/></marker>
+        <marker id="ah-event" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#7a4fb0"/></marker>
+        <marker id="ah-error" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#c0392b"/></marker>
+      </defs><g id="edges"></g></svg>
+      <div id="token"></div>
+
+      <div class="group" data-group="py">
+        <span class="gname">Python 층 — 인터프리터가 한 줄씩 실행</span>
+        <div class="ggrid">
+          <button type="button" class="node" data-node="user"><span class="nm">사용자 코드</span><span class="sub">np.* 호출과 연산자</span></button>
+          <button type="button" class="node" data-node="api" style="grid-column:span 2"><span class="nm">공개 API np.*</span><span class="sub">np.sum · np.asarray · np.concatenate … 얇은 진입점</span></button>
+          <button type="button" class="node" data-node="foreign"><span class="nm">외부 객체</span><span class="sub">array.array · torch.Tensor · duck array</span></button>
+        </div>
+      </div>
+      <div class="boundary"><span>Python ↔ C 경계 — 한 번 넘어가면 배열 전체를 처리하고 돌아온다</span></div>
+      <div class="group" data-group="c">
+        <span class="gname">C 확장 모듈 (numpy._core) — 컴파일된 코드</span>
+        <div class="ggrid">
+          <button type="button" class="node" data-node="override"><span class="nm">재정의 확인</span><span class="sub">__array_ufunc__ · __array_function__</span></button>
+          <button type="button" class="node" data-node="ufunc"><span class="nm">ufunc 객체</span><span class="sub">np.add · np.matmul, 루프 표</span></button>
+          <button type="button" class="node" data-node="index"><span class="nm">인덱싱·모양 변경</span><span class="sub">a[...] · reshape · .T</span></button>
+          <button type="button" class="node" data-node="coerce"><span class="nm">배열 변환</span><span class="sub">asarray 의 변환 순서</span></button>
+          <button type="button" class="node" data-node="dtype"><span class="nm">dtype 해석·승격</span><span class="sub">루프 선택, NEP 50</span></button>
+          <button type="button" class="node" data-node="iter"><span class="nm">브로드캐스팅</span><span class="sub">반복자, 출력 할당</span></button>
+          <button type="button" class="node" data-node="loop"><span class="nm">1-D 내부 루프</span><span class="sub">타입별 C for 문</span></button>
+          <button type="button" class="node" data-node="ndarray"><span class="nm">ndarray 헤더</span><span class="sub">shape · strides · dtype · flags · base</span></button>
+        </div>
+      </div>
+      <div class="group" data-group="mem">
+        <span class="gname">원시 메모리 · 외부 네이티브 라이브러리</span>
+        <div class="ggrid">
+          <button type="button" class="node" data-node="blas"><span class="nm">BLAS</span><span class="sub">OpenBLAS · Accelerate · MKL</span></button>
+          <button type="button" class="node" data-node="buffer" style="grid-column:span 3"><span class="nm">데이터 버퍼</span><span class="sub">타입도 모양도 없는 연속된 바이트. 해석은 헤더가 한다</span></button>
+        </div>
+      </div>
+      <div class="legend" aria-label="범례">
+        <span><i style="background:var(--request)"></i>요청(호출)</span>
+        <span><i style="background:var(--response)"></i>응답(반환)</span>
+        <span><i style="background:var(--event)"></i>참조·부수 효과</span>
+        <span><i style="background:var(--error)"></i>실패(예외)</span>
+        <span>흐린 박스 = 이 시나리오에서 쓰이지 않음</span>
+      </div>
+    </section>
+
+    <section id="state" class="panel" aria-label="내부 상태">
+      <p class="label">내부 상태 — 헤더(ndarray 객체)와 버퍼</p>
+      <div id="state-body"></div>
+    </section>
+
+    <section class="panel" aria-label="단계별 로그">
+      <p class="label">단계별 로그</p>
+      <div id="log" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-label="상세"></aside>
+</div>
+
+<div class="cards">
+  <section class="panel">
+    <p class="label">장점</p>
+    <h3>복사 없이 모양을 바꾸고, 메모리를 그대로 주고받는다</h3>
+    <p>reshape · 슬라이스 · 전치는 작은 헤더만 새로 만들기 때문에 배열이 아무리 커도 비용이 일정하다. 같은 이유로 다른 라이브러리의 메모리 위에 헤더만 얹을 수 있어서(buffer protocol, DLPack), NumPy 배열이 생태계의 공용 교환 형식이 됐다. 무거운 반복은 C 루프와 BLAS 가 맡는다.</p>
+  </section>
+  <section class="panel">
+    <p class="label">이 철학의 대가</p>
+    <h3>별칭(aliasing)과 숨은 복사 — 호출문만 봐서는 알 수 없다</h3>
+    <p>view 를 고치면 원본이 바뀌고, 같은 <code>reshape</code> 가 어떤 배열에서는 view, 어떤 배열에서는 96바이트 복사가 된다. 그 차이는 “strides 로 표현 가능한가”라는 내부 사정에 달려 있어서 <code>.base</code> · <code>.flags</code> 를 봐야 안다. 또 C 루프를 준비하는 고정 비용이 있어 아주 작은 배열이나 스칼라를 Python 루프 안에서 다루면 오히려 느리고, <code>a + b + c</code> 는 중간 결과마다 임시 배열을 만든다.</p>
+  </section>
+</div>
+
+<section class="panel below" aria-label="철학이 다른 라이브러리">
+  <p class="label">철학이 다른 라이브러리</p>
+  <p><b>pandas — 위치가 아니라 라벨.</b> NumPy 의 <code>a + b</code> 는 shape 과 위치만 보고 브로드캐스팅한다. pandas 는 연산 전에 인덱스 라벨을 맞춰 정렬하고, pandas 3 에서는 인덱싱 결과가 항상 “복사처럼 동작”해서 view 를 고쳐도 원본이 바뀌지 않는다(시나리오 2 와 정반대). <a href="oss-02-pandas.html" target="_blank">pandas 시뮬레이터 열기</a></p>
+  <p><b>JAX — 불변 배열과 순수 함수.</b> NumPy 는 <code>v[0, 0] = 99</code> 로 공유 버퍼를 제자리에서 고친다. JAX 배열은 불변이라 같은 문장이 에러이고 <code>x = x.at[idx].set(y)</code> 로 새 배열을 받는다. 그 대가로 함수 변환(grad · jit · vmap)이 가능해진다. <a href="oss-08-jax.html" target="_blank">JAX 시뮬레이터 열기</a></p>
+</section>
+
+<section class="panel below" aria-label="참고 출처">
+  <p class="label">참고 출처 (2026-12-22 확인)</p>
+  <ul>
+    <li><a href="https://numpy.org/doc/stable/dev/internals.html" target="_blank" rel="noopener">Internal organization of NumPy arrays</a> — 버퍼와 메타데이터의 분리, view</li>
+    <li><a href="https://numpy.org/doc/stable/dev/internals.code-explanations.html" target="_blank" rel="noopener">NumPy C code explanations</a> — ufunc 호출 단계, 1-D 루프, reduce</li>
+    <li><a href="https://numpy.org/doc/stable/user/basics.copies.html" target="_blank" rel="noopener">Copies and views</a> · <a href="https://numpy.org/doc/stable/reference/generated/numpy.asarray.html" target="_blank" rel="noopener">numpy.asarray</a> — 기본/고급 인덱싱, <code>copy=False</code></li>
+    <li><a href="https://numpy.org/neps/nep-0050-scalar-promotion.html" target="_blank" rel="noopener">NEP 50 — Promotion rules for Python scalars</a> · <a href="https://numpy.org/doc/stable/numpy_2_0_migration_guide.html" target="_blank" rel="noopener">NumPy 2.0 migration guide</a></li>
+    <li><a href="https://numpy.org/doc/stable/user/basics.interoperability.html" target="_blank" rel="noopener">Interoperability with NumPy</a> — 변환 순서, DLPack</li>
+    <li><a href="https://numpy.org/neps/nep-0013-ufunc-overrides.html" target="_blank" rel="noopener">NEP 13 — __array_ufunc__</a> · <a href="https://numpy.org/neps/nep-0018-array-function-protocol.html" target="_blank" rel="noopener">NEP 18 — __array_function__</a></li>
+    <li><a href="https://numpy.org/doc/stable/user/whatisnumpy.html" target="_blank" rel="noopener">What is NumPy?</a> · <a href="https://numpy.org/doc/stable/reference/generated/numpy.matmul.html" target="_blank" rel="noopener">numpy.matmul</a></li>
+    <li>소스(v2.5.5): <a href="https://github.com/numpy/numpy/blob/v2.5.5/numpy/_core/_methods.py" target="_blank" rel="noopener">_core/_methods.py</a> · <a href="https://github.com/numpy/numpy/blob/v2.5.5/numpy/_core/fromnumeric.py" target="_blank" rel="noopener">_core/fromnumeric.py</a> · <a href="https://github.com/numpy/numpy/blob/v2.5.5/numpy/_core/src/umath/matmul.c.src" target="_blank" rel="noopener">umath/matmul.c.src</a></li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const rich=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>');
+const hl=code=>esc(code).replace(/(#[^\n]*)/g,'<span class="cm">$1</span>');
+
+/* ---------- 박스 ---------- */
+const NODES={
+user:{name:'사용자 코드',
+ role:'ML 실무자가 쓰는 Python 코드다. NumPy 에서 좋은 코드란 인터프리터가 도는 횟수를 줄이는 코드다. 배열 전체에 대한 호출을 한 번 하면 반복은 경계 너머 C 에서 일어난다.',
+ code:`import numpy as np
+
+r = np.arange(12)       # 호출 1번 = 버퍼 1개 + 헤더 1개
+a = r.reshape(3, 4)     # 헤더만 하나 더
+s = a + 10              # 반복 12번은 C 안에서
+# 아래처럼 쓰면 인터프리터가 12번 돈다(느림)
+out = [x + 10 for x in r]`,
+ knows:'배열 이름과 공개 API, 그리고 .shape · .flags · .base 로 볼 수 있는 헤더 정보',
+ unknown:'어떤 C 루프가 골라졌는지, 결과가 view 인지 copy 인지(직접 확인하기 전에는)'},
+api:{name:'공개 API np.*',
+ role:'사용자가 부르는 이름들이다. 대부분 인자를 정리해 C 쪽으로 넘기는 얇은 진입점이고, 일부(np.arange, np.asarray)는 그 자체가 C 내장 함수다. 공개 함수는 dispatcher 로 감싸여 있어서, 인자가 NumPy 배열이 아니면 구현을 남에게 넘길 수 있다.',
+ code:`# numpy/_core/fromnumeric.py (단순화)
+@array_function_dispatch(_sum_dispatcher)
+def sum(a, axis=None, dtype=None, out=None):
+    # 재정의한 인자가 없을 때만 여기까지 온다
+    return _wrapreduction(a, np.add, 'sum', axis, dtype, out)
+
+# _wrapreduction 은 결국 np.add.reduce(a, axis=...) 를 부른다
+# ndarray 메서드 a.sum() 도 _methods._sum → np.add.reduce`,
+ knows:'함수 시그니처와, 어떤 인자가 "배열 자리"인지(dispatcher)',
+ unknown:'원소를 어떻게 더하는지. 계산은 전부 ufunc 와 C 루프의 일'},
+foreign:{name:'외부 객체',
+ role:'NumPy 가 만들지 않은 배열 비슷한 것들이다. 표준 라이브러리 array.array, PyTorch 텐서, Dask · CuPy 같은 다른 배열 구현이 여기에 든다. 약속된 메서드(프로토콜)만 갖추면 NumPy 와 메모리를 공유하거나 NumPy 함수의 실행을 가로챌 수 있다.',
+ code:`class Duck:                      # ndarray 를 상속하지 않는다
+    def __array__(self, dtype=None, copy=None):
+        return np.arange(3)      # 변환 요청에 ndarray 로 답한다
+    def __array_ufunc__(self, ufunc, method, *inputs, **kw):
+        return "내 방식의 " + ufunc.__name__
+    def __array_function__(self, func, types, args, kwargs):
+        return NotImplemented    # 구현 없음 → NumPy 가 TypeError`,
+ knows:'자기 메모리의 주소·형식(또는 자기만의 계산 방법)과 프로토콜 메서드 이름',
+ unknown:'NumPy 내부 구조. 프로토콜 너머는 서로 모른다'},
+override:{name:'재정의 확인',
+ role:'계산을 시작하기 전에 "이 인자들 중에 자기가 처리하겠다는 객체가 있는가"를 묻는 관문이다. ufunc 는 __array_ufunc__ 를, 그 밖의 공개 함수는 __array_function__ 을 확인한다. 있으면 제어를 완전히 넘기고, 모두 NotImplemented 를 돌려주면 TypeError 를 낸다.',
+ code:`# 단순화: 실제로는 C 로 구현돼 있다 (_ArrayFunctionDispatcher)
+def call_public_api(func, relevant_args, args, kwargs):
+    for x in overloaded(relevant_args):    # 하위 클래스 먼저, 왼쪽부터
+        result = x.__array_function__(func, types, args, kwargs)
+        if result is not NotImplemented:
+            return result                   # 남의 구현이 답했다
+    if has_override:
+        raise TypeError("no implementation found for ...")
+    return func._implementation(*args, **kwargs)`,
+ knows:'인자들의 타입과 그 타입이 프로토콜 메서드를 갖고 있는지',
+ unknown:'넘겨받은 쪽이 무엇을 어떻게 계산하는지'},
+ufunc:{name:'ufunc 객체',
+ role:'np.add 같은 원소별 함수 하나가 객체 하나다. 안에는 dtype 조합별 1-D 루프의 표가 들어 있고, 호출되면 재정의 확인 → 루프 선택 → 브로드캐스팅 → 루프 실행 순서를 지휘한다. reduce · accumulate 도 같은 루프를 재사용하는 메서드다.',
+ code:`np.add                      # <ufunc 'add'>
+np.add.types[:4]            # ['??->?', 'bb->b', 'BB->B', 'hh->h'] 루프 표
+a + b                       # ndarray.__add__ → np.add(a, b)
+np.add.reduce(a, axis=0)    # 같은 루프로 축약 = a.sum(axis=0)
+np.add.accumulate(a, axis=0)
+isinstance(np.matmul, np.ufunc)   # True, @ 연산자도 ufunc`,
+ knows:'자기가 가진 dtype 별 루프 목록과 호출 절차',
+ unknown:'배열의 값. 루프를 고를 때 보는 것은 dtype 뿐이다'},
+index:{name:'인덱싱·모양 변경',
+ role:'a[...] · reshape · .T 를 처리한다. 원하는 결과를 "시작 오프셋 + 일정한 보폭(strides)"으로 표현할 수 있으면 헤더만 새로 만들고(view), 없으면 새 버퍼에 복사한다(copy). 기본 인덱싱은 항상 view, 고급 인덱싱은 항상 copy 다.',
+ code:`a = np.arange(12).reshape(3, 4)
+v = a[::2]            # 기본 인덱싱 → view
+c = a[[0, 2]]         # 고급 인덱싱 → copy
+m = a[a[:, 0] >= 4]   # 불리언 마스크도 고급 인덱싱 → copy
+v.base is not None, c.base is None     # (True, True)
+t = a.T               # strides 만 뒤바꾼 view
+f = t.reshape(12)     # strides 로 표현 불가 → copy`,
+ knows:'원본 헤더의 shape · strides 와 요청된 인덱스',
+ unknown:'버퍼 안의 값(view 를 만들 때는 버퍼를 읽지도 않는다)'},
+coerce:{name:'배열 변환',
+ role:'np.asarray · np.array · np.ascontiguousarray 가 "무엇이든 ndarray 로" 바꿀 때 거치는 곳이다. 정해진 순서로 프로토콜을 시도해 가능한 한 복사 없이 헤더만 만든다. NumPy 2 에서 copy=False 는 "복사 금지"이고, 복사를 피할 수 없으면 ValueError 다.',
+ code:`# np.asarray(obj) 의 변환 순서 (단순화)
+def coerce(obj, copy=None):
+    if isinstance(obj, np.ndarray):  return obj
+    if supports_buffer(obj):         return view(memoryview(obj))
+    if has(obj, "__array_interface__"):
+        return view(obj.__array_interface__)
+    if has(obj, "__array__"):        return obj.__array__(copy=copy)
+    # list 등: 원소를 새 버퍼에 복사해야 한다
+    if copy is False: raise ValueError("Unable to avoid copy ...")
+    return copy_from_sequence(obj)`,
+ knows:'프로토콜의 우선순위와 요구 조건(dtype, 연속성, copy)',
+ unknown:'외부 객체의 내부 구조. 프로토콜이 알려 주는 것만 안다'},
+dtype:{name:'dtype 해석·승격',
+ role:'입력 dtype 들로부터 결과 dtype 과 사용할 루프를 정한다. NumPy 2 부터(NEP 50) 값은 이 결정에 끼어들지 못한다. Python 의 int · float 는 "약한" 타입이라 상대 dtype 을 따르고, 그 dtype 에 담을 수 없으면 에러가 난다.',
+ code:`np.result_type(np.int64, np.float32)       # float64
+np.uint8(1) + 2                            # np.uint8(3)
+np.float32(3) + 3.0                        # np.float32(6.0)
+np.array([1], np.uint8) + 300              # OverflowError
+np.array([1], np.uint8) + np.int64(300)    # int64 배열 (NumPy 타입은 강하다)
+# 규칙: Python 스칼라는 약한 타입, 값은 타입 결정에 쓰이지 않는다`,
+ knows:'입력들의 dtype, 그리고 피연산자가 Python 스칼라인지 여부',
+ unknown:'배열 안의 값(오버플로가 날지는 미리 보지 않는다)'},
+iter:{name:'브로드캐스팅',
+ role:'shape 이 다른 입력들을 하나의 shape 으로 맞추고, 출력 버퍼를 할당하고, 내부 루프에 넘길 포인터와 보폭을 준비한다. 작은 배열을 실제로 늘리지 않고 그 축의 보폭을 0 으로 둬서 같은 메모리를 반복해 읽게 한다.',
+ code:`b = np.array([10, 20, 30, 40])
+v = np.broadcast_to(b, (3, 4))   # 복사 없음
+v.strides                        # (0, 8)  행 방향 보폭이 0
+v.flags.writeable                # False
+# 규칙: 뒤 축부터 맞춰 보고, 길이가 같거나 1 이면 호환
+np.broadcast_shapes((3, 4), (4,))    # (3, 4)
+np.broadcast_shapes((3, 1), (1, 4))  # (3, 4)`,
+ knows:'각 입력의 shape · strides · 연속성',
+ unknown:'루프 안에서 하는 연산이 덧셈인지 곱셈인지'},
+loop:{name:'1-D 내부 루프',
+ role:'실제 계산이 일어나는 유일한 곳이다. dtype 조합마다 따로 컴파일된 C 함수이고, 포인터 몇 개와 보폭 몇 개만 받아 1차원으로 쭉 돈다. Python 객체를 만들지 않으며, 객체 배열이 아니면 도는 동안 GIL 을 놓는다.',
+ code:`# int64 덧셈 내부 루프를 Python 으로 옮겨 본 것 (단순화, 실제는 C)
+def LONG_add(args, n, steps):
+    ip1, ip2, op = args            # 바이트 주소 3개
+    is1, is2, os = steps           # 바이트 보폭 3개
+    for _ in range(n):             # 이 for 가 C 에 있다
+        write_i64(op, read_i64(ip1) + read_i64(ip2))
+        ip1 += is1; ip2 += is2; op += os`,
+ knows:'주소, 보폭, 반복 횟수, 그리고 자기 dtype',
+ unknown:'배열의 shape, 브로드캐스팅, 이것이 sum 인지 + 인지'},
+ndarray:{name:'ndarray 헤더',
+ role:'버퍼를 어떻게 읽을지 적어 둔 작은 구조체다. shape · strides · dtype · flags · base 와 버퍼 시작 주소를 가진다. 헤더 여러 개가 버퍼 하나를 가리킬 수 있고, base 는 그 버퍼를 살려 두는 참조다.',
+ code:`a = np.arange(12).reshape(3, 4)
+a.shape      # (3, 4)
+a.strides    # (32, 8)   축마다 건너뛸 바이트 수
+a.dtype      # int64
+a.flags.c_contiguous, a.flags.owndata   # (True, False)
+a.base       # array([0, 1, ..., 11])  버퍼의 주인
+# 원소 위치 = 시작 주소 + i*strides[0] + j*strides[1]`,
+ knows:'버퍼의 시작 주소와 읽는 법(shape · strides · dtype), 버퍼 주인(base)',
+ unknown:'같은 버퍼를 보는 다른 헤더가 몇 개나 있는지'},
+buffer:{name:'데이터 버퍼',
+ role:'고정 크기 원소가 이어진 연속된 바이트 덩어리다. 여기에는 shape 도 dtype 도 없다. 같은 96바이트를 (12,) 로도 (3,4) 로도 (4,3) 으로도 읽을 수 있는 이유다. 주인 헤더와 모든 view 가 사라져야 해제된다.',
+ code:`r = np.arange(12)
+a = r.reshape(3, 4)
+r.nbytes                          # 96 = 8바이트 × 12
+np.shares_memory(r, a)            # True, 같은 버퍼
+p = lambda x: x.__array_interface__["data"][0]
+p(r) == p(a)                      # True, 시작 주소가 같다
+# 버퍼는 shape 도 dtype 도 모른다. 해석은 헤더의 몫`,
+ knows:'바이트 값',
+ unknown:'그 바이트가 정수인지 실수인지, 몇 차원인지, 누가 보고 있는지'},
+blas:{name:'BLAS',
+ role:'NumPy 밖의 네이티브 선형대수 라이브러리다. float · complex 행렬 곱은 NumPy 가 직접 돌지 않고 여기에 위임한다. 어떤 구현(OpenBLAS, Accelerate, MKL)이 붙는지는 빌드에 따라 다르고, 멀티스레딩 여부도 그 라이브러리가 정한다.',
+ code:`x = np.arange(12, dtype=np.float64).reshape(3, 4)
+p = x @ x.T          # np.matmul → 가능하면 BLAS
+p.shape              # (3, 3)
+np.show_config()     # 어떤 BLAS 로 빌드됐는지 출력
+# 정수 배열의 @ 는 BLAS 가 아니라 NumPy 자체 루프가 처리한다
+i = np.arange(4) @ np.arange(4)   # 14`,
+ knows:'주소, 행·열 수, 보폭(lda), 전치 플래그',
+ unknown:'ndarray 라는 개념 자체'}
+};
+
+/* ---------- 상태 조각 ---------- */
+const R={shape:'(12,)',strides:'(8,)',dtype:'int64',fl:'CFO',base:'None',buf:'B0'};
+const A={shape:'(3, 4)',strides:'(32, 8)',dtype:'int64',fl:'C',base:'r',buf:'B0'};
+const seq12=[0,1,2,3,4,5,6,7,8,9,10,11];
+const B0={label:'96바이트 · int64 × 12',cells:seq12};
+const tOrder=[0,4,8,1,5,9,2,6,10,3,7,11];
+const base=()=>({arr:{r:R,a:A},buf:{B0:B0},note:'시작 상태: r = np.arange(12), a = r.reshape(3, 4). 헤더 2개가 버퍼 1개를 본다.'});
+
+/* ---------- 시나리오 ---------- */
+const P={1:'① 하나의 버퍼, 여러 해석',2:'② 루프는 Python 밖에서',3:'③ 값이 타입을 바꾸지 않는다',4:'④ API 와 구현의 분리'};
+const SC={
+create:{
+ principles:[1], watch:'reshape 뒤에도 버퍼 칸은 하나도 움직이지 않고, 헤더 표의 shape · strides 만 달라지는 것을 본다.',
+ failLabel:null,
+ code:`r = np.arange(12)
+a = r.reshape(3, 4)
+a[1, 2]            # 6`,
+ init:()=>({arr:{},buf:{},note:'아직 배열이 없다.'}),
+ steps:[
+  ['user','api','request','`np.arange(12)` 호출. 인터프리터가 하는 일은 이 함수 호출 한 번뿐이다.'],
+  ['api','buffer','request','C 코드가 8바이트 × 12 = 96바이트 버퍼를 한 번에 할당하고 0…11 을 채운다.',{buf:{B0:B0},note:'버퍼만 있고 아직 읽는 방법(헤더)이 없다.'}],
+  ['buffer','ndarray','response','버퍼를 가리키는 헤더 r 을 만든다. shape (12,), strides (8,): 다음 원소까지 8바이트.',{arr:{r:R}}],
+  ['ndarray','user','response','r 반환. OWNDATA=True, base=None 이므로 r 이 버퍼의 주인이다.',{note:'r 이 버퍼 B0 의 주인.'}],
+  ['user','index','request','`r.reshape(3, 4)` 호출. ndarray 메서드는 곧바로 C 로 들어간다.'],
+  ['index','ndarray','request','새 헤더 a 만 만든다. shape (3, 4), strides (32, 8): 행을 넘기면 32바이트, 열을 넘기면 8바이트.',{arr:{a:A}}],
+  ['ndarray','buffer','event','a 의 데이터 포인터는 r 과 같은 주소다. 버퍼는 1바이트도 복사되거나 움직이지 않았다. a.base is r, OWNDATA=False.',{hl:{B0:seq12},note:'헤더 2개 → 버퍼 1개. 바뀐 것은 메타데이터뿐.'}],
+  ['ndarray','user','response','a 반환. `a[1, 2]` 는 시작 주소 + 1×32 + 2×8 = 48바이트 지점의 값 6 이다.',{hl:{B0:[6]},note:'a[1, 2] → 오프셋 48바이트 → 6번 칸.'}]
+ ],
+ sum:'결과: 헤더 2개(r, a)가 버퍼 1개를 공유한다. reshape 가 바꾼 것은 shape · strides 뿐이다.'
+},
+view:{
+ principles:[1], watch:'기본 인덱싱은 헤더만 늘고(버퍼 1개 유지), 고급 인덱싱은 버퍼가 새로 생긴다. 99 를 썼을 때 어느 버퍼 칸이 바뀌는지 본다.',
+ failLabel:'copy=False 로 복사 금지',
+ variants:{
+  slice:{
+   code:`v = a[::2]         # 기본 인덱싱(슬라이스)
+v[0, 0] = 99
+a[0, 0], r[0]      # (99, 99)`,
+   steps:[
+    ['user','index','request','`a[::2]` 호출. 슬라이스는 기본 인덱싱(basic indexing)이다.'],
+    ['index','ndarray','request','시작 오프셋과 보폭만 계산해 새 헤더 v 를 만든다. shape (2, 4), strides (64, 8): 행 보폭이 32 에서 64 로 두 배.',{arr:{v:{shape:'(2, 4)',strides:'(64, 8)',dtype:'int64',fl:'',base:'r',buf:'B0'}}}],
+    ['ndarray','buffer','event','v 는 같은 버퍼의 0행과 2행만 방문한다. 중간을 건너뛰므로 C_CONTIGUOUS=False. v.base 는 a 가 아니라 버퍼 주인 r 이다.',{hl:{B0:[0,1,2,3,8,9,10,11]},note:'v 가 방문하는 칸(파란 테두리). 복사된 바이트 0.'}],
+    ['ndarray','user','response','v 반환. 복사된 바이트는 0 이다.'],
+    ['user','index','request','`v[0, 0] = 99` 실행. view 에 쓰기.'],
+    ['index','buffer','request','v 의 (0, 0) 은 버퍼 0번 칸이다. 그 칸에 99 를 쓴다.',{cell:{B0:{0:99}},note:'공유 버퍼의 0번 칸이 바뀌었다.'}],
+    ['buffer','user','response','같은 칸을 보는 `a[0, 0]` 과 `r[0]` 도 99 가 된다. 기본 인덱싱은 항상 view 다.',{hl:{B0:[0]},note:'r, a, v 세 헤더가 모두 99 를 본다.'}]
+   ],
+   sum:'결과: v 는 view. 헤더 3개, 버퍼 1개. v 를 고치면 a 와 r 도 바뀐다.'
+  },
+  fancy:{
+   code:`c = a[[0, 2]]          # 고급 인덱싱(정수 배열)
+m = a[a[:, 0] >= 4]    # 불리언 마스크
+c[0, 0] = 99
+a[0, 0]                # 0`,
+   steps:[
+    ['user','index','request','`a[[0, 2]]` 호출. 정수 배열로 고르는 고급 인덱싱(advanced indexing)이다.'],
+    ['index','buffer','request','임의의 행 조합은 일정한 보폭 하나로 표현된다는 보장이 없다(해석). 새 버퍼 B1(64바이트)을 할당해 0행과 2행을 복사한다.',{buf:{B1:{label:'64바이트 · int64 × 8',cells:[0,1,2,3,8,9,10,11]}},hl:{B0:[0,1,2,3,8,9,10,11]},note:'B0 의 0행 · 2행 → B1 로 복사.'}],
+    ['buffer','ndarray','response','헤더 c: shape (2, 4), strides (32, 8), OWNDATA=True, base=None. 독립된 배열이다.',{arr:{c:{shape:'(2, 4)',strides:'(32, 8)',dtype:'int64',fl:'CO',base:'None',buf:'B1'}}}],
+    ['ndarray','user','response','c 반환.'],
+    ['user','index','request','`a[a[:, 0] >= 4]` 호출. 불리언 마스크 [False, True, True] 도 고급 인덱싱이다.'],
+    ['index','buffer','request','선택된 1행 · 2행을 새 버퍼 B2 에 복사하고 헤더 m 을 만든다. 역시 base=None.',{buf:{B2:{label:'64바이트 · int64 × 8',cells:[4,5,6,7,8,9,10,11]}},arr:{m:{shape:'(2, 4)',strides:'(32, 8)',dtype:'int64',fl:'CO',base:'None',buf:'B2'}},hl:{B0:[4,5,6,7,8,9,10,11]},note:'마스크 결과도 복사본.'}],
+    ['user','index','request','`c[0, 0] = 99` 실행.'],
+    ['index','buffer','request','c 의 버퍼 B1 의 0번 칸만 99 가 된다.',{cell:{B1:{0:99}},note:'B1 만 바뀌었다.'}],
+    ['buffer','user','response','`a[0, 0]` 은 여전히 0 이다. 고급 인덱싱은 항상 copy 다.',{hl:{B0:[0]},note:'B0 의 0번 칸은 그대로 0.'}]
+   ],
+   sum:'결과: c, m 은 copy. 버퍼가 3개가 됐다. c 를 고쳐도 a 는 그대로다.'
+  }
+ },
+ fail:{
+  code:`np.asarray(a, copy=False) is a                 # True
+np.asarray(a, dtype=np.float64, copy=False)    # ValueError`,
+  steps:[
+   ['user','api','request','`np.asarray(a, copy=False)` 호출. NumPy 2 에서 copy=False 는 "복사 금지"라는 뜻이다.'],
+   ['api','coerce','request','a 는 이미 ndarray 이고 dtype 요구도 없다. 복사가 필요 없다.'],
+   ['coerce','user','response','a 자신을 그대로 반환한다. `np.asarray(a, copy=False) is a` 는 True.',{note:'새 헤더도 새 버퍼도 없다.'}],
+   ['user','api','request','`np.asarray(a, dtype=np.float64, copy=False)` 호출.'],
+   ['api','coerce','request','int64 버퍼를 float64 로 "해석만 바꿔" 읽을 수는 없다. 값을 변환하려면 새 버퍼가 필요하다.',{hl:{B0:seq12},note:'int64 → float64 는 메타데이터 변경으로 안 된다.'}],
+   ['coerce','user','error','ValueError: Unable to avoid copy while creating an array as requested. NumPy 1.x 의 `np.array(x, copy=False)` 는 "필요하면 복사"였고, 그 의미는 이제 copy=None 이다.']
+  ],
+  sum:'실패: 복사를 피할 수 없어 ValueError. 새 배열은 만들어지지 않았고 a 와 버퍼는 그대로다.'
+ }
+},
+transpose:{
+ principles:[1], watch:'a.T 는 strides 두 값만 뒤바꾼다. 그 뒤 같은 reshape 가 왜 복사가 되는지, 버퍼 칸의 방문 순서 번호로 확인한다.',
+ failLabel:'reshape 에 copy=False',
+ code:`t = a.T                        # view
+f = t.reshape(12)              # copy
+g = np.ascontiguousarray(t)    # copy`,
+ steps:[
+  ['user','index','request','`a.T` 호출. 전치.'],
+  ['index','ndarray','request','헤더 t: shape (3, 4) → (4, 3), strides (32, 8) → (8, 32). 두 값을 뒤바꿨을 뿐이다.',{arr:{t:{shape:'(4, 3)',strides:'(8, 32)',dtype:'int64',fl:'F',base:'r',buf:'B0'}}}],
+  ['ndarray','buffer','event','버퍼는 그대로다. t 를 행 순서로 읽으면 메모리에서는 0, 4, 8, 1, 5, 9 … 로 32바이트씩 건너뛴다. C_CONTIGUOUS=False, F_CONTIGUOUS=True.',{hl:{B0:tOrder},ord:'B0',note:'칸 위의 작은 숫자 = t 를 행 순서로 읽을 때의 방문 순서.'}],
+  ['ndarray','user','response','t 반환. 복사된 바이트는 0 이다.'],
+  ['user','index','request','`t.reshape(12)` 호출.'],
+  ['index','ndarray','request','먼저 view 로 가능한지 본다. 0, 4, 8, 1, 5 … 순서를 일정한 보폭 하나로 걸을 수 있는가? 불가능하다.',{hl:{B0:tOrder},ord:'B0',note:'방문 순서가 한 방향 등간격이 아니다 → strides 하나로 표현 불가.'}],
+  ['index','buffer','request','새 버퍼 B1 을 할당하고 t 의 순서대로 복사한다: [0 4 8 1 5 9 2 6 10 3 7 11].',{buf:{B1:{label:'96바이트 · int64 × 12',cells:tOrder}},note:'숨은 복사 96바이트.'}],
+  ['buffer','ndarray','response','헤더 f: shape (12,), strides (8,). a 와 메모리를 공유하지 않는다(`np.shares_memory(f, a)` 는 False). f.base 는 내부에서 만든 (4, 3) 복사본이다.',{arr:{f:{shape:'(12,)',strides:'(8,)',dtype:'int64',fl:'CF',base:'복사본 (4, 3)',buf:'B1'}}}],
+  ['ndarray','user','response','f 반환. 같은 `reshape(12)` 라도 a 에 부르면 view, t 에 부르면 copy 다. 호출문만으로는 알 수 없다.'],
+  ['user','api','request','`np.ascontiguousarray(t)` 호출. C 순서로 연속된 메모리를 기대하는 코드에 넘기기 전에 쓴다.'],
+  ['api','coerce','request','flags 의 C_CONTIGUOUS 를 확인한다 → False, 복사가 필요하다. a 처럼 이미 연속이면 a 자신을 돌려준다.'],
+  ['coerce','buffer','request','새 버퍼 B2 에 행 순서로 다시 깐다.',{buf:{B2:{label:'96바이트 · int64 × 12',cells:tOrder}},note:'두 번째 복사 96바이트.'}],
+  ['buffer','ndarray','response','헤더 g: shape (4, 3), strides (24, 8), C_CONTIGUOUS=True, OWNDATA=True.',{arr:{g:{shape:'(4, 3)',strides:'(24, 8)',dtype:'int64',fl:'CO',base:'None',buf:'B2'}}}],
+  ['ndarray','user','response','g 반환.']
+ ],
+ sum:'결과: a.T 는 view(0바이트), reshape 와 ascontiguousarray 는 각각 96바이트 복사. 차이는 strides 로 표현 가능한가에서 갈린다.',
+ fail:{
+  code:`t = a.T
+np.reshape(t, 12, copy=False)    # ValueError`,
+  keep:4,
+  steps:[
+   ['user','api','request','`np.reshape(t, 12, copy=False)` 호출. "복사 없이"를 요구한다.'],
+   ['api','index','request','view 로 가능한지 확인한다. 0, 4, 8, 1 … 순서는 보폭 하나로 표현할 수 없다.',{hl:{B0:tOrder},ord:'B0',note:'방문 순서가 등간격이 아니다.'}],
+   ['index','user','error','ValueError: Unable to avoid creating a copy while reshaping.']
+  ],
+  sum:'실패: 비연속 배열은 strides 만으로 1차원으로 펼 수 없다. t 는 그대로이고 새 버퍼는 만들어지지 않았다.'
+ }
+},
+ufunc:{
+ principles:[2,3], watch:'Python 층에서 화살표가 한 번 내려간 뒤 C 안에서만 돈다. 그리고 루프를 고르는 단계에서 값이 아니라 dtype 만 쓰인다.',
+ failLabel:'담을 수 없는 값(+ 300)',
+ code:`b = np.array([10, 20, 30, 40])
+s = a + b                  # (3, 4) + (4,)
+u = np.uint8(1) + 2        # np.uint8(3)`,
+ init:()=>{const s=base();s.arr.b={shape:'(4,)',strides:'(8,)',dtype:'int64',fl:'CFO',base:'None',buf:'B1'};s.buf.B1={label:'32바이트 · int64 × 4',cells:[10,20,30,40]};s.note='시작 상태: a (3, 4) 와 b (4,).';return s;},
+ steps:[
+  ['user','ufunc','request','`a + b` → `ndarray.__add__` → `np.add(a, b)`. 여기서부터 반환될 때까지 Python 바이트코드는 실행되지 않는다.'],
+  ['ufunc','override','request','입력 중에 `__array_ufunc__` 를 재정의한 객체가 있는지 확인한다. a, b 는 순수 ndarray 이므로 없다. 기본 경로로 간다.'],
+  ['override','dtype','request','dtype 해석: (int64, int64) 에 맞는 루프를 np.add 의 루프 표에서 고른다 → \'ll->l\'. 결과 dtype 은 int64. 값은 보지 않는다.',{note:'루프 선택에 쓰인 정보: dtype 두 개.'}],
+  ['dtype','iter','request','브로드캐스팅: (3, 4) 와 (4,) → (3, 4). b 는 복사되지 않고 strides (0, 8) 로 읽힌다. 행 방향 보폭 0 = 같은 4칸을 세 번 읽는다.',{hl:{B1:[0,1,2,3]},note:'b 는 늘어나지 않는다. 보폭 0 으로 같은 칸을 다시 읽을 뿐.'}],
+  ['iter','buffer','request','결과 버퍼 B2(96바이트)를 할당한다.',{buf:{B2:{label:'96바이트 · int64 × 12',cells:Array(12).fill('·')}}}],
+  ['iter','loop','request','1-D 내부 루프를 호출한다. C 의 for 문이 포인터를 보폭만큼 옮기며 덧셈한다. 객체 배열이 아니면 그동안 GIL 을 놓는다.'],
+  ['loop','buffer','request','a 의 버퍼와 b 의 버퍼를 읽어 B2 에 결과 12개를 쓴다. Python 객체는 하나도 만들어지지 않는다.',{buf:{B2:{label:'96바이트 · int64 × 12',cells:[10,21,32,43,14,25,36,47,18,29,40,51]}},note:'12번의 덧셈이 C 안에서 끝났다.'}],
+  ['buffer','ndarray','response','결과 헤더 s: shape (3, 4), int64, OWNDATA=True.',{arr:{s:{shape:'(3, 4)',strides:'(32, 8)',dtype:'int64',fl:'CO',base:'None',buf:'B2'}}}],
+  ['ndarray','user','response','s 반환. Python 쪽에서 일어난 일은 호출 1번, 반환 1번이다.'],
+  ['user','dtype','request','`np.uint8(1) + 2` 실행. NumPy 스칼라와 Python 정수의 덧셈이다. 스칼라끼리의 연산은 ufunc 의 루프 표를 거치지 않고 스칼라 전용 경로(scalarmath.c.src)로 들어간다. 승격 규칙은 같다(NEP 50): Python 정수 2 는 "약한" 타입이라 상대(uint8)를 따르고, 2 라는 값은 결과 타입 결정에 쓰이지 않는다.',{note:'결과 dtype = uint8 (값 2 와 무관). 스칼라 전용 경로라 ufunc 루프 선택은 없다.'}],
+  ['dtype','user','response','전용 경로 안에서 2 를 uint8 로 바꾼 뒤(소스의 CONVERT_PYSCALAR 분기) C 덧셈 한 번으로 np.uint8(3) 을 만들어 반환한다. NumPy 1.x 에서는 int64(3) 이었다. 같은 식을 배열로 쓴 `np.array([1], np.uint8) + 2` 는 ufunc 경로로 가서 \'BB->B\' 루프를 쓰고, 결과 dtype 은 똑같이 uint8 이다.',{arr:{u:{shape:'()',strides:'()',dtype:'uint8',fl:'CFO',base:'None',buf:'(스칼라)'}},note:'u 는 NumPy 스칼라(0차원) — 표에는 참고용으로만 넣었다.'}]
+ ],
+ sum:'결과: s = a + b (int64, 반복은 C 루프 안에서), np.uint8(1) + 2 = uint8(3). 타입은 값이 아니라 dtype 으로 정해졌다.',
+ fail:{
+  code:`x = np.array([1], dtype=np.uint8)
+x + 300        # OverflowError`,
+  keep:0,
+  steps:[
+   ['user','ufunc','request','`x + 300` 실행. x 는 uint8 배열, 300 은 Python 정수다.',{arr:{x:{shape:'(1,)',strides:'(1,)',dtype:'uint8',fl:'CFO',base:'None',buf:'B2'}},buf:{B2:{label:'1바이트 · uint8 × 1',cells:[1]}},note:'x 는 1바이트짜리 uint8 배열.'}],
+   ['ufunc','override','request','`__array_ufunc__` 재정의 없음.'],
+   ['override','dtype','request','NEP 50: 결과 타입은 x 의 dtype 인 uint8 로 먼저 정해진다. 300 이 크다고 uint16 으로 올리지 않는다.',{note:'결과 dtype = uint8 로 확정. 그다음 300 을 uint8 로 바꾸려 한다.'}],
+   ['dtype','user','error','300 은 uint8(0…255)에 담을 수 없다 → OverflowError: Python integer 300 out of bounds for uint8. NumPy 1.x 는 조용히 uint16 배열 [301] 을 돌려줬다.']
+  ],
+  sum:'실패: 루프는 시작도 하지 않았다. 값이 타입을 바꾸지 않으므로, 담을 수 없는 값은 에러가 된다.'
+ }
+},
+reduce:{
+ principles:[2], watch:'sum 은 전용 코드가 아니라 덧셈 ufunc 의 같은 C 루프를 재사용한다. 행렬 곱은 NumPy 밖 BLAS 로 한 번 더 내려간다.',
+ failLabel:null,
+ code:`s0 = a.sum(axis=0)           # [12 15 18 21]
+x = a.astype(np.float64)
+p = x @ x.T                  # (3, 3)`,
+ steps:[
+  ['user','api','request','`a.sum(axis=0)` 호출. Python 헬퍼 `_methods._sum` 을 거친다.'],
+  ['api','ufunc','request','실제 호출은 `np.add.reduce(a, axis=0)` 이다. sum 전용 루프는 없고 덧셈 ufunc 를 재사용한다.'],
+  ['ufunc','override','request','`__array_ufunc__` 재정의 확인(method=\'reduce\') → 없음.'],
+  ['override','dtype','request','(int64, int64) → int64 덧셈 루프를 고른다. a + b 때와 같은 루프다.'],
+  ['dtype','iter','request','axis=0 을 따라 접는다. 출력 shape 은 (4,). 열마다 32바이트 보폭으로 3칸씩 걷는다.',{hl:{B0:[0,4,8]},note:'0번 열 = 버퍼의 0, 4, 8번 칸(보폭 32바이트).'}],
+  ['iter','buffer','request','결과 버퍼 B1(32바이트)을 할당한다.',{buf:{B1:{label:'32바이트 · int64 × 4',cells:['·','·','·','·']}}}],
+  ['iter','loop','request','덧셈 1-D 루프를 "출력과 두 번째 입력이 같은 메모리, 보폭 0" 으로 호출한다. 그러면 누적 합이 된다.'],
+  ['loop','buffer','request','B1 = [12 15 18 21].',{buf:{B1:{label:'32바이트 · int64 × 4',cells:[12,15,18,21]}},note:'0+4+8=12, 1+5+9=15, 2+6+10=18, 3+7+11=21.'}],
+  ['buffer','ndarray','response','헤더 s0: shape (4,), strides (8,).',{arr:{s0:{shape:'(4,)',strides:'(8,)',dtype:'int64',fl:'CFO',base:'None',buf:'B1'}}}],
+  ['ndarray','user','response','s0 반환.'],
+  ['user','ufunc','request','`x @ x.T` (x 는 a 의 float64 복사본) → `np.matmul`. 시그니처 (n?,k),(k,m?)->(n?,m?) 를 가진 ufunc 다.',{arr:{x:{shape:'(3, 4)',strides:'(32, 8)',dtype:'float64',fl:'CO',base:'None',buf:'B2'}},buf:{B2:{label:'96바이트 · float64 × 12',cells:seq12}},note:'astype 은 항상 새 버퍼(B2)를 만든다(기본값 copy=True).'}],
+  ['ufunc','blas','request','float · complex 행렬 곱은 NumPy 가 직접 돌지 않고 BLAS 루틴에 넘긴다. x.T 는 복사하지 않고 전치 플래그와 보폭으로 전달한다(단순화).'],
+  ['blas','buffer','request','BLAS 가 결과 (3, 3) float64 를 새 버퍼 B3 에 쓴다.',{buf:{B3:{label:'72바이트 · float64 × 9',cells:[14,38,62,38,126,214,62,214,366]}}}],
+  ['buffer','ndarray','response','헤더 p: shape (3, 3), strides (24, 8), float64.',{arr:{p:{shape:'(3, 3)',strides:'(24, 8)',dtype:'float64',fl:'CO',base:'None',buf:'B3'}}}],
+  ['ndarray','user','response','p 반환.']
+ ],
+ sum:'결과: s0 = [12 15 18 21], p = x @ x.T (3×3). 둘 다 Python 루프는 0회. 하나는 NumPy 의 C 루프, 하나는 BLAS 가 돌았다.'
+},
+protocol:{
+ principles:[4,1], watch:'NumPy 가 남의 메모리 위에 헤더만 얹는 것(위쪽 두 호출)과, 반대로 NumPy 함수의 실행이 남의 구현으로 넘어가는 것(마지막 호출)을 본다.',
+ failLabel:'구현 없음(NotImplemented)',
+ code:`n = np.asarray(arr)       # arr = array.array('d', [1., 2., 3.])
+z = np.from_dlpack(t)     # t = torch.arange(4)
+np.concatenate([d, d])    # d = __array_function__ 을 가진 duck array`,
+ init:()=>({arr:{},buf:{E0:{label:'array.array 의 메모리 · 24바이트',cells:['1.0','2.0','3.0']},E1:{label:'torch 텐서의 메모리 · 32바이트',cells:[0,1,2,3]}},note:'시작 상태: NumPy 배열은 없고, 다른 라이브러리가 가진 메모리만 있다.'}),
+ steps:[
+  ['user','api','request','`np.asarray(arr)` 호출. arr 는 표준 라이브러리의 array.array 이고 NumPy 타입이 아니다.'],
+  ['api','coerce','request','변환 순서를 시작한다: ① buffer protocol → ② `__array_interface__` → ③ `__array__()`. 모두 없으면 시퀀스로 보고 원소를 복사한다.'],
+  ['coerce','foreign','request','① buffer protocol 로 묻는다: 메모리 주소, 원소 형식, shape, strides 를 알려 달라. array.array 는 이를 지원한다.',{hl:{E0:[0,1,2]},note:'객체가 자기 메모리 배치를 설명한다.'}],
+  ['foreign','ndarray','response','받은 주소 위에 헤더 n 만 얹는다. float64, shape (3,), OWNDATA=False, base=memoryview. 복사된 바이트는 0 이다.',{arr:{n:{shape:'(3,)',strides:'(8,)',dtype:'float64',fl:'CF',base:'memoryview',buf:'E0'}}}],
+  ['coerce','foreign','event','①이 안 되는 객체였다면 ②, ③ 순서로 시도한다. ①②는 객체가 메모리 배치만 설명하고 나머지는 NumPy 가 하지만, ③은 객체가 직접 ndarray 를 만들어 돌려준다.'],
+  ['ndarray','user','response','n 반환. `n[0] = 7` 을 하면 `arr[0]` 도 7.0 이 된다. 같은 메모리이기 때문이다.',{note:'n 은 남의 메모리를 보는 view.'}],
+  ['user','api','request','`np.from_dlpack(t)` 호출. DLPack 은 asarray 가 암묵적으로 시도하지 않으므로 명시적으로 부른다.'],
+  ['api','foreign','request','`t.__dlpack__()` 를 호출해 텐서 메모리를 설명하는 캡슐을 받는다.',{hl:{E1:[0,1,2,3]}}],
+  ['foreign','ndarray','response','캡슐이 가리키는 메모리 위에 헤더 z 를 만든다. 일반적으로 view 이고 OWNDATA=False, base 는 캡슐(PyCapsule)이다. 메모리 주인은 여전히 torch.',{arr:{z:{shape:'(4,)',strides:'(8,)',dtype:'int64',fl:'CF',base:'PyCapsule',buf:'E1'}}}],
+  ['ndarray','user','response','z 반환. t 를 고치면 z 에서도 보인다. 반대 방향은 안 된다: 공식 문서 예시에서 이렇게 가져온 배열은 읽기 전용(`z.flags.writeable` 이 False)이라 `z[1] = 1` 은 ValueError 다.',{note:'헤더 2개(n, z)가 각각 남의 메모리를 본다. NumPy 가 할당한 버퍼는 0개.'}],
+  ['user','api','request','`np.concatenate([d, d])` 호출. d 는 NumPy 가 모르는 배열 구현이다(NEP 18 이 예로 든 Dask · CuPy 류).'],
+  ['api','override','request','공개 함수는 dispatcher 로 감싸여 있다. 인자 중 `__array_function__` 을 가진 타입을 모은다 → d 의 타입.'],
+  ['override','foreign','request','`d.__array_function__(np.concatenate, types, args, kwargs)` 를 호출한다. 제어가 NumPy 밖으로 완전히 넘어간다.'],
+  ['foreign','user','response','d 의 라이브러리가 자기 방식으로 계산한 결과를 돌려준다. NumPy 의 C 루프는 돌지 않았다. NumPy 는 API(이름과 시그니처)만 제공했다.',{note:'concatenate 의 구현은 NumPy 것이 아니었다.'}]
+ ],
+ sum:'결과: n, z 는 남의 메모리를 보는 view 이고, concatenate 는 d 의 구현이 실행됐다. 헤더와 API 가 다른 라이브러리와의 접점이다.',
+ fail:{
+  code:`n = np.asarray(arr)
+z = np.from_dlpack(t)
+np.concatenate([d, d])    # d 가 NotImplemented 반환 → TypeError`,
+  keep:13,
+  steps:[
+   ['foreign','override','response','d 는 이 함수를 구현하지 않았다. `NotImplemented` 를 돌려준다.'],
+   ['override','user','error','받아 줄 구현이 하나도 없다 → TypeError: no implementation found for \'numpy.concatenate\' on types that implement __array_function__. NumPy 가 d 를 몰래 ndarray 로 바꿔 계산하지는 않는다.']
+  ],
+  sum:'실패: 프로토콜은 위임이지 자동 변환이 아니다. 구현이 없으면 TypeError 로 끝난다.'
+ }
+}
+};
+
+/* ---------- 실행기 ---------- */
+const DELAY={slow:1400,normal:800,fast:400};
+const S={sc:'create',variant:'slice',fail:false,idx:0,playing:false,finished:false,timer:null,speed:'normal',selected:null,state:null,changed:new Set()};
+const el={order:$('#btn-order'),step:$('#btn-step'),reset:$('#btn-reset'),fail:$('#chk-fail'),log:$('#log'),detail:$('#detail'),diagram:$('#diagram'),edges:$('#edges'),token:$('#token'),stateBody:$('#state-body')};
+const reduced=()=>window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function flow(){
+  const sc=SC[S.sc];
+  const v=sc.variants?sc.variants[S.variant]:sc;
+  if(S.fail&&sc.fail){
+    const f=sc.fail, baseSteps=sc.variants?[]:sc.steps.slice(0,f.keep||0);
+    return {steps:baseSteps.concat(f.steps),sum:f.sum,code:f.code,bad:true};
+  }
+  return {steps:v.steps,sum:v.sum,code:v.code,bad:false};
+}
+function initState(){ const sc=SC[S.sc]; const s=(sc.init||base)(); s.hl={}; s.ord=null; return s; }
+
+function renderState(){
+  const st=S.state, ch=S.changed, names=Object.keys(st.arr);
+  let h='';
+  if(!names.length) h+='<p class="empty">ndarray 헤더 없음</p>';
+  else{
+    h+='<div class="wrap"><table><thead><tr><th>이름</th><th>shape</th><th>strides (바이트)</th><th>dtype</th><th>flags</th><th>base</th><th>버퍼</th></tr></thead><tbody>';
+    for(const n of names){
+      const a=st.arr[n], c=k=>ch.has(n+'.'+k)?' chg':'';
+      const fl=[['C','C_CONTIGUOUS'],['F','F_CONTIGUOUS'],['O','OWNDATA']].map(([k,t])=>'<span class="fl'+(a.fl.includes(k)?'':' no')+'" title="'+t+(a.fl.includes(k)?'=True':'=False')+'">'+(k==='O'?'OWNDATA':k+'_CONTIG')+'</span>').join('');
+      h+='<tr><td class="nm"><span class="v'+(ch.has(n+'.new')?' chg':'')+'">'+esc(n)+'</span></td>'
+        +'<td><span class="v'+c('shape')+'">'+esc(a.shape)+'</span></td>'
+        +'<td><span class="v'+c('strides')+'">'+esc(a.strides)+'</span></td>'
+        +'<td><span class="v'+c('dtype')+'">'+esc(a.dtype)+'</span></td>'
+        +'<td><span class="v'+c('fl')+'">'+fl+'</span></td>'
+        +'<td><span class="v'+c('base')+'">'+esc(a.base)+'</span></td>'
+        +'<td><span class="v'+c('buf')+'">'+esc(a.buf)+'</span></td></tr>';
+    }
+    h+='</tbody></table></div>';
+  }
+  const bids=Object.keys(st.buf);
+  h+='<div class="bufs">';
+  if(!bids.length) h+='<p class="empty">할당된 버퍼 없음</p>';
+  for(const id of bids){
+    const b=st.buf[id], hlv=st.hl[id]||[], ord=st.ord===id;
+    const users=names.filter(n=>st.arr[n].buf===id);
+    h+='<div class="buf"><div class="bl"><b>'+esc(id)+'</b> '+esc(b.label)+'<br>보는 헤더: '+(users.length?esc(users.join(', ')):'없음')+'</div><div class="cells">';
+    b.cells.forEach((v,i)=>{
+      const k=hlv.indexOf(i);
+      h+='<span class="cell'+(k>=0?' hl':'')+(ch.has(id+'#'+i)||ch.has(id+'.new')?' chg':'')+'">'+esc(v)+(ord&&k>=0?'<sup>'+(k+1)+'</sup>':'')+'</span>';
+    });
+    h+='</div></div>';
+  }
+  h+='</div><p class="snote">'+rich(st.note||'')+'</p>';
+  el.stateBody.innerHTML=h;
+}
+function applyOps(ops){
+  const st=S.state, ch=new Set();
+  st.hl={}; st.ord=null;
+  if(ops){
+    if(ops.arr) for(const n in ops.arr){
+      const old=st.arr[n], nw=ops.arr[n];
+      if(!old) ch.add(n+'.new'); else for(const k in nw) if(old[k]!==nw[k]) ch.add(n+'.'+k);
+      st.arr[n]=Object.assign({},old||{},nw);
+    }
+    if(ops.buf) for(const id in ops.buf){
+      const old=st.buf[id], nw=ops.buf[id];
+      if(!old) ch.add(id+'.new'); else nw.cells.forEach((v,i)=>{ if(old.cells[i]!==v) ch.add(id+'#'+i); });
+      st.buf[id]={label:nw.label,cells:nw.cells.slice()};
+    }
+    if(ops.cell) for(const id in ops.cell){
+      const b=st.buf[id]; b.cells=b.cells.slice();
+      for(const i in ops.cell[id]){ b.cells[i]=ops.cell[id][i]; ch.add(id+'#'+i); }
+    }
+    if(ops.hl) st.hl=ops.hl;
+    if(ops.ord) st.ord=ops.ord;
+    if(ops.note!==undefined) st.note=ops.note;
+  }
+  S.changed=ch;
+}
+
+/* ---------- 다이어그램 ---------- */
+const nodeEl=id=>$('.node[data-node="'+id+'"]');
+function rectOf(id){ const d=el.diagram.getBoundingClientRect(), r=nodeEl(id).getBoundingClientRect(); return {x:r.left-d.left,y:r.top-d.top,w:r.width,h:r.height,cx:r.left-d.left+r.width/2,cy:r.top-d.top+r.height/2}; }
+function clip(r,tx,ty){ // r 의 중심에서 (tx,ty) 방향으로 나가는 선이 테두리와 만나는 점
+  const dx=tx-r.cx, dy=ty-r.cy; if(!dx&&!dy) return {x:r.cx,y:r.cy};
+  const sx=dx?(r.w/2)/Math.abs(dx):Infinity, sy=dy?(r.h/2)/Math.abs(dy):Infinity, s=Math.min(sx,sy);
+  return {x:r.cx+dx*s,y:r.cy+dy*s};
+}
+function seg(a,b){ const ra=rectOf(a), rb=rectOf(b); const p=clip(ra,rb.cx,rb.cy), q=clip(rb,ra.cx,ra.cy); return {p,q}; }
+function drawEdges(active){
+  const f=flow(), seen=new Set(); let h='';
+  for(const s of f.steps){
+    const k=[s[0],s[1]].sort().join('|'); if(seen.has(k)) continue; seen.add(k);
+    const g=seg(s[0],s[1]);
+    h+='<line x1="'+g.p.x.toFixed(1)+'" y1="'+g.p.y.toFixed(1)+'" x2="'+g.q.x.toFixed(1)+'" y2="'+g.q.y.toFixed(1)+'" stroke="#c4bdad" stroke-width="1.5" stroke-dasharray="4 4"/>';
+  }
+  if(active){
+    const g=seg(active[0],active[1]), col={request:'#2563a8',response:'#2e7d4f',event:'#7a4fb0',error:'#c0392b'}[active[2]];
+    h+='<line x1="'+g.p.x.toFixed(1)+'" y1="'+g.p.y.toFixed(1)+'" x2="'+g.q.x.toFixed(1)+'" y2="'+g.q.y.toFixed(1)+'" stroke="'+col+'" stroke-width="2.5"'+(active[2]==='event'?' stroke-dasharray="6 4"':'')+' marker-end="url(#ah-'+active[2]+')"/>';
+  }
+  el.edges.innerHTML=h;
+}
+function dimNodes(){
+  const used=new Set(); flow().steps.forEach(s=>{used.add(s[0]);used.add(s[1]);});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+}
+function clearActive(){ $$('.node').forEach(n=>n.classList.remove('act-request','act-response','act-event','act-error')); }
+function moveToken(step){
+  if(reduced()){ el.token.style.display='none'; return; }
+  const g=seg(step[0],step[1]), t=el.token, col={request:'var(--request)',response:'var(--response)',event:'var(--event)',error:'var(--error)'}[step[2]];
+  const dur=Math.min(DELAY[S.speed]*0.55,600);
+  t.style.transition='none'; t.style.background=col; t.style.display='block';
+  t.style.left=g.p.x+'px'; t.style.top=g.p.y+'px';
+  void t.offsetWidth;
+  t.style.transition='left '+dur+'ms ease, top '+dur+'ms ease';
+  t.style.left=g.q.x+'px'; t.style.top=g.q.y+'px';
+}
+
+/* ---------- 로그 ---------- */
+function logEmpty(){ el.log.innerHTML='<p class="log-empty">실행을 누르면 단계가 여기에 쌓인다.</p>'; }
+function addLog(i,step){
+  if(i===0) el.log.innerHTML='';
+  const d=document.createElement('div'); d.className='log-line k-'+step[2];
+  d.innerHTML='<span class="n">'+(i+1)+'</span><span class="path">'+esc(NODES[step[0]].name)+' → '+esc(NODES[step[1]].name)+'</span><span>'+rich(step[3])+'</span>';
+  el.log.appendChild(d); el.log.scrollTop=el.log.scrollHeight;
+}
+function addSummary(f){
+  const d=document.createElement('div'); d.className='log-line sum '+(f.bad?'bad':'ok');
+  d.textContent=f.sum; el.log.appendChild(d); el.log.scrollTop=el.log.scrollHeight;
+}
+
+/* ---------- 흐름 제어 ---------- */
+function stopTimer(){ if(S.timer){clearTimeout(S.timer);S.timer=null;} }
+function reset(){
+  stopTimer(); S.playing=false; S.finished=false; S.idx=0;
+  S.state=initState(); S.changed=new Set();
+  clearActive(); el.token.style.display='none';
+  logEmpty(); renderState(); dimNodes(); drawEdges(null);
+  el.order.disabled=false; el.step.disabled=false;
+}
+function doStep(){
+  const f=flow(); if(S.idx>=f.steps.length) return false;
+  const st=f.steps[S.idx];
+  clearActive(); nodeEl(st[1]).classList.add('act-'+st[2]);
+  drawEdges(st); moveToken(st);
+  applyOps(st[4]); renderState(); addLog(S.idx,st);
+  S.idx++;
+  if(S.idx>=f.steps.length){
+    addSummary(f); S.finished=true; S.playing=false; stopTimer();
+    el.order.disabled=false; el.step.disabled=true;
+    return false;
+  }
+  return true;
+}
+function tick(){ S.timer=null; if(!S.playing) return; if(doStep()) S.timer=setTimeout(tick,DELAY[S.speed]); }
+function play(){ reset(); S.playing=true; el.order.disabled=true; S.timer=setTimeout(tick,120); }
+el.order.addEventListener('click',play);
+el.step.addEventListener('click',()=>{
+  if(S.playing){ stopTimer(); S.playing=false; el.order.disabled=false; }
+  if(S.finished) return;
+  doStep();
+});
+el.reset.addEventListener('click',reset);
+
+/* ---------- 시나리오 · 토글 ---------- */
+function renderScenario(){
+  const sc=SC[S.sc], f=flow();
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===S.sc)));
+  $('#scenario-code pre').innerHTML=hl(f.code);
+  $('#scenario-principle').innerHTML='<p class="label" style="margin-bottom:4px">이 시나리오가 보여 주는 원칙</p>'+sc.principles.map(p=>'<span class="badge">'+esc(P[p])+'</span>').join('')+'<div>'+rich(sc.watch)+'</div>';
+  $$('.principle').forEach(p=>p.classList.toggle('on',sc.principles.includes(+p.dataset.p)));
+  const has=!!sc.fail;
+  el.fail.disabled=!has; if(!has){ el.fail.checked=false; S.fail=false; }
+  $('#fail-label').textContent=has?'실패: '+sc.failLabel:'실패 변형 없음';
+  $('#fail-wrap').classList.toggle('off',!has);
+  $('#tg-index').hidden=!sc.variants;
+  $$('[data-toggle="index"]').forEach(b=>{ b.setAttribute('aria-pressed',String(b.dataset.value===S.variant)); b.disabled=S.fail; });
+}
+function selectScenario(id){ S.sc=id; S.fail=false; el.fail.checked=false; renderScenario(); reset(); }
+$('#scenario').addEventListener('click',e=>{ const b=e.target.closest('[data-scenario]'); if(b) selectScenario(b.dataset.scenario); });
+el.fail.addEventListener('change',()=>{ S.fail=el.fail.checked; renderScenario(); reset(); });
+$$('[data-toggle="index"]').forEach(b=>b.addEventListener('click',()=>{ S.variant=b.dataset.value; renderScenario(); reset(); }));
+$('#speed').addEventListener('click',e=>{ const b=e.target.closest('[data-speed]'); if(!b) return; S.speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); });
+
+/* ---------- 상세 ---------- */
+function detailIntro(){
+  el.detail.innerHTML='<p class="label">상세</p><h2>박스를 클릭해 보세요</h2>'
+   +'<p>각 박스의 역할, 코드 예시, 그 요소가 아는 것과 모르는 것을 보여 준다.</p>'
+   +'<ul><li><b>상태는 두 곳에 있다.</b> 값은 버퍼에, 읽는 방법은 헤더에. 헤더 여러 개가 버퍼 하나를 볼 수 있다.</li>'
+   +'<li><b>경계는 한 번만 넘는다.</b> Python 은 배열 전체에 대해 한 번 호출하고, 원소별 반복은 C 안에서 끝난다.</li>'
+   +'<li><b>타입은 dtype 이 정한다.</b> 루프 선택은 값이 아니라 dtype 으로 한다.</li></ul>';
+}
+function showDetail(id){
+  const n=NODES[id]; S.selected=id;
+  $$('.node').forEach(x=>x.classList.toggle('selected',x.dataset.node===id));
+  el.detail.innerHTML='<p class="label">상세</p><h2>'+esc(n.name)+'</h2><p><b>역할</b> — '+esc(n.role)+'</p>'
+   +'<pre><code>'+hl(n.code)+'</code></pre>'
+   +'<p class="kv"><b>아는 것</b><span>'+esc(n.knows)+'</span></p><p class="kv"><b>모르는 것</b><span>'+esc(n.unknown)+'</span></p>';
+}
+$$('.node').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+
+let rz=null;
+window.addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(()=>{ const f=flow(); drawEdges(S.idx>0&&!S.finished?f.steps[S.idx-1]:(S.finished?f.steps[f.steps.length-1]:null)); el.token.style.display='none'; },60); });
+
+detailIntro(); renderScenario(); reset();
+window.addEventListener('load',()=>drawEdges(null));
+})();
+</script>
+</body>
+</html>

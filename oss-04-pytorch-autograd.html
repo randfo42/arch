@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyTorch 내부 구조 ① dispatcher와 autograd</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+.lead{margin:0 0 4px;color:var(--muted);max-width:1000px}
+.ver{margin:0 0 14px;font-size:12px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code{font-family:var(--mono);font-size:.9em;background:var(--surface-2);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere}
+a{color:var(--request)}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 7px;white-space:nowrap}
+.tag{display:inline-block;font-size:11px;border:1px solid var(--border);border-radius:5px;padding:0 5px;color:var(--muted);white-space:nowrap;vertical-align:1px}
+.tag.official{border-color:var(--response);color:var(--response)}
+.tag.interp{border-color:var(--event);color:var(--event)}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:1000px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.principle{border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13.5px;line-height:1.5}
+.principle h3{margin:0 0 3px;font-size:14px}
+.principle p{margin:0;color:var(--text)}
+.principle .src{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+
+/* 컨트롤 */
+.controls{display:grid;gap:10px;margin-bottom:14px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.row .cap{font-size:13px;color:var(--muted);white-space:nowrap}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px}
+.btn{font:inherit;font-size:14px;padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn[aria-pressed="true"]{border:2px solid var(--accent);padding:5px 11px;background:#f8ece6;color:var(--accent);font-weight:600}
+.btn:focus-visible,.node:focus-visible,.check input:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.sep{width:1px;height:24px;background:var(--border)}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.off{color:var(--muted);cursor:default}
+.scn{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+pre{margin:0;background:var(--code-bg);color:var(--code-text);font-family:var(--mono);font-size:12.5px;line-height:1.55;padding:10px 12px;border-radius:8px;overflow:auto;max-width:100%;tab-size:4}
+pre code{background:none;padding:0;font-size:inherit;color:inherit;overflow-wrap:normal}
+pre .cm{color:#9aa3b5}
+#scenario-principle{font-size:13.5px;line-height:1.55}
+#scenario-principle .badge{margin:0 4px 4px 0;font-weight:600}
+#scenario-principle p{margin:2px 0 0}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;padding:12px 14px 14px}
+.dg-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:16px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}
+#wires{position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;pointer-events:none}
+.grp{border-radius:8px;padding:6px 12px 14px;margin-bottom:18px}
+.grp.g-ag{margin-bottom:0}
+.grp-name{position:relative;z-index:2;display:inline-block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;padding:0 4px;border-radius:4px}
+.g-py{background:#f3eee2}.g-py .grp-name{background:#f3eee2}
+.g-cpp{background:#e9eef4}.g-cpp .grp-name{background:#e9eef4}
+.g-ker{background:#e6ecf2}.g-ker .grp-name{background:#e6ecf2}
+.g-ten{background:#ecefe6}.g-ten .grp-name{background:#ecefe6}
+.g-ag{background:#efe9f3}.g-ag .grp-name{background:#efe9f3}
+.cols{display:grid;gap:34px}
+.cols.c2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cols.c3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.boundary{position:relative;z-index:2;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--accent);margin:-8px 0 10px}
+.boundary::before,.boundary::after{content:"";flex:1;border-top:2px dashed var(--accent)}
+.boundary span{background:var(--surface);padding:0 4px}
+.node{position:relative;z-index:2;display:block;width:100%;text-align:left;font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;cursor:pointer;min-height:64px;transition:opacity .2s}
+.node b{display:block;font-size:14px;line-height:1.35;overflow-wrap:anywhere}
+.node small{display:block;font-size:12px;color:var(--muted);line-height:1.4;margin-top:2px}
+.node.dim{opacity:.38}
+.node.selected{border:2px solid var(--accent);padding:9px 13px}
+.node.active{border-width:2px;padding:9px 13px}
+.node.active.k-request{border-color:var(--request);background:#eaf1f9}
+.node.active.k-response{border-color:var(--response);background:#eaf5ee}
+.node.active.k-event{border-color:var(--event);background:#f2ecf8}
+.node.active.k-error{border-color:var(--error);background:#fbecea}
+#token{position:absolute;left:0;top:0;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;z-index:3;pointer-events:none;border:2px solid #fff}
+#token[hidden]{display:none}
+
+/* 상세 */
+#detail{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
+#detail h2{font-size:16px;margin:0 0 2px}
+#detail .sub{font-size:13px;color:var(--muted);margin:0 0 8px}
+#detail p{margin:0 0 8px;font-size:14px}
+#detail .kn{font-size:13.5px;margin:8px 0 0;padding:0;list-style:none}
+#detail .kn li{margin:2px 0}
+#detail .kn b{display:inline-block;min-width:4.6em}
+#detail ul.rules{margin:6px 0 0;padding-left:18px;font-size:14px}
+@media (max-width:819px){ #detail{position:static;max-height:none} }
+
+/* 상태 */
+#state table{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
+#state th,#state td{border-bottom:1px solid var(--border);padding:4px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+#state th{font-weight:600;color:var(--muted);font-size:11.5px;white-space:nowrap}
+#state td{font-family:var(--mono)}
+#state th:first-child,#state td:first-child{width:11%}
+#state th:nth-child(2),#state td:nth-child(2){width:17%}
+#state th:nth-child(3),#state td:nth-child(3){width:19%}
+#state th:nth-child(4),#state td:nth-child(4){width:11%}
+#state th:nth-child(5),#state td:nth-child(5){width:12%}
+#state th:nth-child(6),#state td:nth-child(6){width:12%}
+#state .kv{margin-top:8px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;font-size:12.5px}
+#state .kv dt{color:var(--muted);white-space:nowrap}
+#state .kv dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere}
+#state .chg{background:#fbe9c8;border-radius:4px;box-shadow:none;padding:0 3px}
+#state td.chg{padding:4px 6px;border-radius:0}
+#state .hint{font-size:12px;color:var(--muted);margin:6px 0 0}
+
+/* 로그 */
+#log{max-height:250px;overflow:auto;font-size:13.5px}
+.log-line{display:grid;grid-template-columns:26px minmax(0,150px) minmax(0,1fr);gap:8px;padding:5px 0;border-bottom:1px solid var(--surface-2)}
+.log-line .n{color:var(--muted);font-family:var(--mono);font-size:12px;padding-top:2px}
+.log-line .ft{font-family:var(--mono);font-size:12px;padding-top:2px;overflow-wrap:anywhere}
+.log-line.k-request .ft{color:var(--request)}
+.log-line.k-response .ft{color:var(--response)}
+.log-line.k-event .ft{color:var(--event)}
+.log-line.k-error .ft{color:var(--error)}
+.log-line.result{grid-template-columns:26px minmax(0,1fr);font-weight:600;border-bottom:0}
+.log-line.result.bad{color:var(--error)}
+.log-empty{color:var(--muted);font-size:13.5px}
+
+/* 하단 카드 */
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h3{margin:0 0 4px;font-size:15px}
+.cards p{margin:0 0 6px;font-size:14px}
+.cards p:last-child{margin-bottom:0}
+.wide{margin-top:16px}
+.wide ul{margin:0;padding-left:18px;font-size:13.5px}
+.wide li{margin:2px 0;overflow-wrap:anywhere}
+.contrast{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media (max-width:819px){ .contrast{grid-template-columns:minmax(0,1fr)} }
+.contrast h3{margin:0 0 4px;font-size:15px}
+.contrast p{margin:0;font-size:14px}
+@media (prefers-reduced-motion: reduce){ .node{transition:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>PyTorch 내부 구조 ① — dispatcher와 autograd</h1>
+  <p class="lead">연산 한 줄(<code>z = x * y</code>)이 Python을 떠나 C++ dispatcher에서 "키"에 따라 커널을 고르고, 그 과정에서 autograd가 미분 그래프를 기록하는 길을 따라간다.</p>
+  <p class="ver">PyTorch 2.16.0(2026-12-17 릴리스) 문서와 <code>v2.16.0</code> 태그의 소스 기준 · C++ 내부 코드는 Python으로 옮겨 단순화해 보여 준다</p>
+</header>
+
+<section id="context" class="panel" aria-label="설계 철학">
+  <p class="label">설계 철학</p>
+  <div class="principles">
+    <div class="principle">
+      <h3>Usability over Performance <span class="tag official">공식</span></h3>
+      <p>첫째 목표는 쓰기 쉬움, 성능은 둘째. 그래프를 미리 선언하지 않고 실행하면서 기록한다 — "what you run is what you differentiate".</p>
+      <span class="src">PyTorch Design Philosophy, Principle 1 · Autograd mechanics → 시나리오 2·3·4</span>
+    </div>
+    <div class="principle">
+      <h3>Simple over Easy <span class="tag official">공식</span></h3>
+      <p>자동으로 알아서 해 주는 것보다 명시적이고 이해하기 쉬운 부품. 디바이스가 다르면 옮겨 주지 않고 그 줄에서 에러를 낸다.</p>
+      <span class="src">Design Philosophy, Principle 2 → 시나리오 5 (공식 문서의 예시) · 6 (해석)</span>
+    </div>
+    <div class="principle">
+      <h3>Python First <span class="tag official">공식</span></h3>
+      <p>C++ 프레임워크의 Python 바인딩이 아니라 Python에 깊이 통합된 라이브러리. C++ 내부 위에 <code>__torch_function__</code> 같은 Python 확장점을 연다.</p>
+      <span class="src">Design Philosophy, Principle 3 → 시나리오 7</span>
+    </div>
+    <div class="principle">
+      <h3>기능은 키로 쌓는 층 <span class="tag interp">해석</span></h3>
+      <p>autograd는 백엔드 위에 얹힌 한 층이고 백엔드는 autograd를 모른다. 층을 켜고 끄는 것은 "키 집합에 넣고 빼기"다.</p>
+      <span class="src">공식 원칙이 아니라 소스에서 읽은 구조(<code>DispatchKey.h</code> 주석, ezyang의 dispatcher 글) → 시나리오 1·4</span>
+    </div>
+  </div>
+</section>
+
+<section class="controls panel" aria-label="컨트롤">
+  <div class="row">
+    <span class="cap">시나리오</span>
+    <div id="scenario" class="seg" role="group" aria-label="시나리오 선택"></div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="row">
+    <button id="btn-order" class="btn primary" type="button">코드 실행</button>
+    <button id="btn-step" class="btn" type="button">다음 단계</button>
+    <button id="btn-reset" class="btn" type="button">리셋</button>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="cap">속도</span>
+    <div id="speed" class="seg" role="group" aria-label="속도">
+      <button class="btn" type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button class="btn" type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button class="btn" type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <label class="check" id="fail-label"><input type="checkbox" id="chk-fail"> <span id="fail-text">실패 변형</span></label>
+  </div>
+  <div class="row">
+    <span class="cap">기록 끄는 방법 (시나리오 4)</span>
+    <div class="seg" role="group" aria-label="기록 끄는 방법">
+      <button class="btn" type="button" data-toggle="gradmode" data-value="no_grad" aria-pressed="true">no_grad()</button>
+      <button class="btn" type="button" data-toggle="gradmode" data-value="detach" aria-pressed="false">.detach()</button>
+      <button class="btn" type="button" data-toggle="gradmode" data-value="inference_mode" aria-pressed="false">inference_mode()</button>
+    </div>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" class="panel" aria-label="다이어그램">
+      <svg id="wires" aria-hidden="true">
+        <defs>
+          <marker id="ah-request" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563a8"/></marker>
+          <marker id="ah-response" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d4f"/></marker>
+          <marker id="ah-event" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a4fb0"/></marker>
+          <marker id="ah-error" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+        </defs>
+        <g id="wire-base"></g>
+        <g id="wire-active"></g>
+      </svg>
+      <div class="dg-head">
+        <p class="label" style="margin:0">구조와 흐름</p>
+        <div class="legend">
+          <span><i style="background:var(--request)"></i>요청(호출)</span>
+          <span><i style="background:var(--response)"></i>응답(반환)</span>
+          <span><i style="background:var(--event)"></i>상태 기록·변경</span>
+          <span><i style="background:var(--error)"></i>실패</span>
+        </div>
+      </div>
+
+      <div class="grp g-py">
+        <span class="grp-name">Python — 사용자 코드와 확장점</span>
+        <div class="cols c2">
+          <button class="node" data-node="user" type="button"><b>사용자 코드</b><small>평범한 Python. 줄마다 즉시 실행</small></button>
+          <button class="node" data-node="override" type="button"><b>__torch_function__</b><small>Python에서 연산을 가로채는 확장점</small></button>
+        </div>
+      </div>
+      <div class="boundary"><span>Python ↔ C++ 경계 — 아래부터는 GIL 없이 실행</span></div>
+      <div class="grp g-cpp">
+        <span class="grp-name">C++ — 바인딩과 dispatcher</span>
+        <div class="cols c3">
+          <button class="node" data-node="binding" type="button"><b>Python 바인딩</b><small>자동 생성. 인자 파싱, GIL 해제</small></button>
+          <button class="node" data-node="dispatcher" type="button"><b>Dispatcher</b><small>키 집합 계산 → 최우선 키의 커널</small></button>
+          <button class="node" data-node="tls" type="button"><b>스레드 로컬 상태</b><small>include / exclude 집합, GradMode</small></button>
+        </div>
+      </div>
+      <div class="grp g-ker">
+        <span class="grp-name">커널 — 키마다 등록된 함수 (왼쪽이 우선순위 높음)</span>
+        <div class="cols c3">
+          <button class="node" data-node="autograd" type="button"><b>Autograd 커널</b><small>그래프 기록 후 아래로 재디스패치</small></button>
+          <button class="node" data-node="inplace" type="button"><b>ADInplaceOrView</b><small>커널. in-place·view 연산의 version 관리</small></button>
+          <button class="node" data-node="backend" type="button"><b>백엔드 커널</b><small>CPU / CUDA. 숫자 계산만</small></button>
+        </div>
+      </div>
+      <div class="grp g-ten">
+        <span class="grp-name">텐서 = 메타데이터 + 메모리</span>
+        <div class="cols c2">
+          <button class="node" data-node="impl" type="button"><b>TensorImpl</b><small>shape, device, key_set, version, grad_fn</small></button>
+          <button class="node" data-node="storage" type="button"><b>Storage</b><small>실제 메모리 블록. 여러 텐서가 공유 가능</small></button>
+        </div>
+      </div>
+      <div class="grp g-ag">
+        <span class="grp-name">autograd 그래프와 엔진</span>
+        <div class="cols c3">
+          <button class="node" data-node="graph" type="button"><b>grad_fn 그래프</b><small>MulBackward0 같은 노드와 edge</small></button>
+          <button class="node" data-node="engine" type="button"><b>Autograd Engine</b><small>backward 때 그래프를 역순 실행</small></button>
+          <button class="node" data-node="accum" type="button"><b>AccumulateGrad</b><small>leaf 의 .grad 에 더해 넣는다</small></button>
+        </div>
+      </div>
+      <div id="token" hidden></div>
+    </section>
+
+    <section id="state" class="panel" aria-label="내부 상태" aria-live="polite"></section>
+
+    <section class="panel" aria-label="단계별 로그">
+      <p class="label">단계별 로그</p>
+      <div id="log" aria-live="polite"><div class="log-empty">「코드 실행」 또는 「다음 단계」를 누르면 여기에 한 줄씩 쌓인다.</div></div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-label="상세"></aside>
+</div>
+
+<div class="cards">
+  <section class="panel">
+    <p class="label">장점</p>
+    <h3>실행한 그대로 미분된다</h3>
+    <p>그래프를 미리 선언하지 않고 forward를 실행하는 동안 기록하므로 <code>if</code>·<code>for</code>·<code>print</code>·디버거가 그대로 통한다. 기능(autograd, in-place 추적, 백엔드)이 dispatcher의 키로 층층이 나뉘어 있어, 층 하나를 끄거나(<code>inference_mode</code>) 새 층을 끼우는 일이 "키 집합 조작"으로 끝난다.</p>
+  </section>
+  <section class="panel">
+    <p class="label">이 철학의 대가</p>
+    <h3>연산마다 내는 통행료, 그리고 사용자가 챙겨야 하는 상태</h3>
+    <p>모든 연산이 Python 바인딩 → dispatcher → Autograd 커널을 거친다. requires_grad=False 인 텐서도 Autograd 키를 갖고 있어 커널을 일단 지나가며, 이 비용을 피하려면 사용자가 직접 <code>inference_mode()</code> 를 써야 한다. 디바이스 이동, <code>.grad</code> 누적 초기화(<code>zero_grad</code>), in-place 주의도 전부 사용자 몫이다 — 자동으로 해 주지 않는 대신 에러가 문제의 그 줄에서 난다.</p>
+  </section>
+</div>
+
+<section class="panel wide" aria-label="철학이 다른 라이브러리">
+  <p class="label">철학이 다른 라이브러리</p>
+  <div class="contrast">
+    <div>
+      <h3>JAX — 함수를 변환한다</h3>
+      <p>PyTorch는 실행하면서 텐서에 <code>grad_fn</code> 을 달아 테이프를 기록하고 <code>loss.backward()</code> 가 결과를 <code>.grad</code> 라는 <b>상태</b>에 누적한다. JAX는 순수 함수 <code>f</code> 를 <code>grad(f)</code> 로 <b>변환</b>해 gradient를 값으로 돌려주며, 텐서에 붙은 기록이나 누적되는 상태가 없다. → <a href="oss-08-jax.html" target="_blank">oss-08-jax.html</a></p>
+    </div>
+    <div>
+      <h3>PyTorch 안의 함수형 길 — torch.func</h3>
+      <p>PyTorch에도 값을 반환하는 <code>torch.func.grad(f)(x)</code> 가 있고, 같은 dispatcher 위에 층을 하나 더 얹어 구현된다. 함수(<code>F.*</code>)와 객체(<code>nn.Module</code>)의 분업은 → <a href="oss-05-pytorch-functional-vs-module.html" target="_blank">oss-05-pytorch-functional-vs-module.html</a>, Module 트리는 <a href="oss-06-pytorch-nn-module.html" target="_blank">oss-06</a>, DataLoader는 <a href="oss-07-pytorch-dataloader.html" target="_blank">oss-07</a>.</p>
+    </div>
+  </div>
+</section>
+
+<section class="panel wide" aria-label="참고 출처">
+  <p class="label">참고 출처 (2026-12-22 확인)</p>
+  <ul>
+    <li><a href="https://docs.pytorch.org/docs/2.16/community/design.html" target="_blank" rel="noopener">PyTorch Design Philosophy (2.16)</a> — 3원칙, 디바이스 예시, <code>__torch_function__</code>·<code>__torch_dispatch__</code> 확장점</li>
+    <li><a href="https://docs.pytorch.org/docs/2.16/notes/autograd.html" target="_blank" rel="noopener">Autograd mechanics (2.16)</a> — 그래프 기록, grad mode 3종, in-place 검사와 version counter</li>
+    <li><a href="https://blog.ezyang.com/2020/09/lets-talk-about-the-pytorch-dispatcher/" target="_blank" rel="noopener">Edward Z. Yang, "Let's talk about the PyTorch dispatcher"</a> — 키 집합(텐서 + 스레드 로컬 include/exclude), 재디스패치</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/c10/core/InferenceMode.h" target="_blank" rel="noopener">c10/core/InferenceMode.h</a>, <a href="https://github.com/pytorch/pytorch/blob/v2.16.0/c10/core/DispatchKeySet.h" target="_blank" rel="noopener">DispatchKeySet.h</a>, <a href="https://github.com/pytorch/pytorch/blob/v2.16.0/c10/core/TensorImpl.h" target="_blank" rel="noopener">TensorImpl.h</a> — inference mode의 TLS 상태, 기본 include/exclude, version counter 공유 규칙</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/tools/autograd/gen_variable_type.py" target="_blank" rel="noopener">tools/autograd/gen_variable_type.py</a>, <a href="https://github.com/pytorch/pytorch/blob/v2.16.0/tools/autograd/gen_inplace_or_view_type.py" target="_blank" rel="noopener">gen_inplace_or_view_type.py</a> — Autograd·ADInplaceOrView 커널의 생성 템플릿(guard, <code>ks &amp; after_autograd_keyset</code>, <code>increment_version</code>)</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/aten/src/ATen/TensorIterator.cpp" target="_blank" rel="noopener">aten/src/ATen/TensorIterator.cpp</a> — "Expected all tensors to be on the same device" 검사 위치</li>
+    <li><a href="https://docs.pytorch.org/docs/2.16/notes/extending.html" target="_blank" rel="noopener">Extending PyTorch (2.16)</a> — <code>__torch_function__</code> 프로토콜 · <a href="https://docs.pytorch.org/docs/2.16/generated/torch.func.grad.html" target="_blank" rel="noopener">torch.func.grad</a></li>
+    <li><a href="https://docs.pytorch.org/docs/2.16/notes/cuda.html" target="_blank" rel="noopener">CUDA semantics (2.16)</a> — GPU 연산의 비동기 실행</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const fmt=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>');
+const codeHtml=src=>src.split('\n').map(l=>{
+  const e=esc(l); const i=e.indexOf('#');
+  return i<0?e:e.slice(0,i)+'<span class="cm">'+e.slice(i)+'</span>';
+}).join('\n');
+
+const NAMES={user:'사용자 코드',override:'__torch_function__',binding:'Python 바인딩',dispatcher:'Dispatcher',tls:'스레드 로컬 상태',
+  autograd:'Autograd 커널',inplace:'ADInplaceOrView 커널',backend:'백엔드 커널',impl:'TensorImpl',storage:'Storage',
+  graph:'grad_fn 그래프',engine:'Autograd Engine',accum:'AccumulateGrad'};
+
+/* ---------- 박스 상세 ---------- */
+const DETAIL={
+user:{sub:'Python · 인터프리터가 한 줄씩 실행',
+ role:'PyTorch 코드는 그래프를 "선언"하지 않는다. 각 줄이 실행되는 순간 값이 계산되고, 그 부산물로 미분용 그래프가 기록된다. 그래서 <code>if</code>·<code>for</code>·<code>print</code>·디버거가 모두 평소처럼 동작한다. 그래프는 매 iteration 처음부터 새로 만들어진다.',
+ code:`import torch
+x = torch.tensor([1., 2., 3.], requires_grad=True)
+y = torch.tensor([4., 5., 6.])
+z = x * y              # 즉시 실행: 이 줄에서 값이 계산된다
+print(z)               # tensor([ 4., 10., 18.], grad_fn=<MulBackward0>)
+loss = z.sum()
+loss.backward()        # 기록해 둔 그래프를 거꾸로 따라간다
+print(x.grad)          # tensor([4., 5., 6.])`,
+ knows:'텐서와 연산자, 그리고 어떤 텐서가 어느 device에 있는지(직접 정했으므로).',
+ unknows:'어떤 커널이 선택되는지, 그래프가 어떻게 생겼는지 — 몰라도 된다.'},
+override:{sub:'Python · 확장점',
+ role:'인자 중에 <code>__torch_function__</code> 을 정의한 타입(Tensor 서브클래스나 전혀 다른 duck type)이 있으면, 바인딩은 dispatcher로 내려가기 <b>전에</b> 이 Python 메서드를 부른다. 로깅, 단위 검사, 메타데이터 전파 같은 기능을 C++을 건드리지 않고 Python으로 만들 수 있다. 더 아래 층(dispatcher 안의 Python 키)에서 가로채는 <code>__torch_dispatch__</code> 도 있다.',
+ code:`class Logged(torch.Tensor):
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        print("호출:", func.__name__)     # 임의의 Python 코드
+        # 기본 구현: 오버라이드를 끄고 원래 func 호출 → 결과를 cls 로 변환
+        return super().__torch_function__(func, types, args, kwargs)
+
+t = torch.ones(3).as_subclass(Logged)
+z = torch.mul(t, 2)                       # "호출: mul" 이 출력된다`,
+ knows:'어떤 torch 함수가(<code>func</code>) 어떤 인자로 불렸는지.',
+ unknows:'그 함수가 내부에서 어떤 키와 커널을 거치는지.'},
+binding:{sub:'C++ · 빌드 때 자동 생성되는 코드',
+ role:'<code>Tensor.__mul__</code>, <code>torch.mul</code> 같은 Python 이름을 C++ 연산자에 잇는 얇은 함수. 인자를 서명에 맞춰 파싱하고, <code>__torch_function__</code> 오버라이드가 있으면 Python으로 되돌리고, 없으면 GIL을 놓고 dispatcher를 부른다. 돌아온 C++ Tensor를 Python 객체로 포장하고, C++ 예외를 Python 예외(<code>RuntimeError</code> 등)로 바꾼다.',
+ code:`# 자동 생성되는 C++ 바인딩을 Python으로 옮긴 것 (단순화)
+def THPVariable_mul(self, args, kwargs):
+    r = parser.parse(self, args, kwargs)      # "mul(Tensor other)" 서명에 맞춤
+    if r.has_torch_function():                # 오버라이드가 있으면 Python으로
+        return handle_torch_function(r, self, args, kwargs)
+    with gil_released():                      # 여기부터 인터프리터 없이 실행
+        out = dispatch_mul(self, r.tensor(0))
+    return wrap(out)                          # C++ Tensor → Python 객체`,
+ knows:'Python 인자 규약, 연산자 서명, 오버라이드 프로토콜.',
+ unknows:'autograd가 켜져 있는지, 텐서가 어느 device에 있는지.'},
+dispatcher:{sub:'C++ (c10) · 연산자마다 "키 → 커널" 표',
+ role:'연산자 하나에는 커널이 여러 개 등록돼 있다(Autograd용, CPU용, CUDA용 …). Dispatcher는 입력 텐서들이 가진 키와 스레드 로컬 include/exclude 집합으로 이번 호출의 키 집합을 계산하고, 우선순위가 가장 높은 키의 커널을 부른다. 커널은 자기 일을 한 뒤 자신보다 낮은 키만 남겨 다시 dispatcher에 묻는다(재디스패치).',
+ code:`# Dispatcher 의 키 계산을 Python으로 옮긴 것 (단순화)
+def call(op, *tensors):
+    ks = union(t.key_set for t in tensors)        # 텐서가 가진 키
+    local = tls_local_dispatch_key_set()          # 스레드 로컬 include / exclude
+    ks = ((ks | local.included) - local.excluded) & op.key_mask
+    kernel = op.table[ks.highest_priority()]      # 연산자마다 키 → 커널 표
+    return kernel(ks, *tensors)`,
+ knows:'키의 우선순위와 연산자별 커널 표.',
+ unknows:'각 커널이 무슨 일을 하는지. device 불일치 같은 의미 검사도 하지 않는다.'},
+tls:{sub:'C++ · thread-local',
+ role:'텐서에 붙지 않고 "지금 이 스레드"에 붙는 상태. 두 가지가 있다: ① dispatcher가 키 계산에 쓰는 include/exclude 집합, ② autograd가 읽는 <code>GradMode</code> 플래그. <code>no_grad()</code> 는 ②만 끄고, <code>inference_mode()</code> 는 ②를 끄면서 ①의 exclude에 Autograd 키를 넣는다. Autograd 커널이 재디스패치 전에 세우는 guard도 ①을 잠깐 바꾼다.',
+ code:`torch.is_grad_enabled()            # True  — GradMode (스레드 로컬 플래그)
+with torch.no_grad():              # GradMode 만 False 로. 키 집합은 그대로
+    torch.is_grad_enabled()        # False
+with torch.inference_mode():       # GradMode False + exclude 에 Autograd 키 추가
+    torch.is_inference_mode_enabled()   # True
+# 스레드 로컬이라 다른 스레드의 연산에는 영향을 주지 않는다`,
+ knows:'현재 스레드에서 켜지고 꺼진 모드.',
+ unknows:'어떤 연산이 실행 중인지, 어떤 텐서가 있는지.'},
+autograd:{sub:'C++ · 키 AutogradCPU / AutogradCUDA … (자동 생성, VariableType)',
+ role:'백엔드 위에 얹힌 한 층. 입력의 autograd 메타데이터를 보고 기록이 필요하면 <code>grad_fn</code> 노드를 만들고, 실제 계산은 아래 층에 맡긴 뒤, 결과 텐서에 그 노드를 단다. 아래로 내려갈 때는 guard로 exclude 집합에 자기 키를 넣고, 키 집합에서 Autograd 이상을 지워 재디스패치한다. GradMode가 꺼져 있으면 지나가기만 한다.',
+ code:`# 생성된 Autograd 커널(VariableType)을 Python으로 옮긴 것 (단순화)
+def mul_autograd(ks, self, other):
+    grad_fn = None
+    if grad_mode_enabled() and (self.requires_grad or other.requires_grad):
+        grad_fn = MulBackward0(next_edges=edges_of(self, other))
+        grad_fn.save(self, other)            # backward 공식에 필요한 값
+    with exclude_keys(AUTOGRAD, AD_INPLACE_OR_VIEW):   # guard
+        out = redispatch_mul(ks & AFTER_AUTOGRAD, self, other)
+    if grad_fn: set_history(out, grad_fn)    # out.grad_fn = grad_fn
+    return out`,
+ knows:'연산마다의 미분 공식(<code>derivatives.yaml</code>), 입력의 requires_grad, GradMode.',
+ unknows:'숫자를 어떻게 계산하는지, CPU인지 GPU인지.'},
+inplace:{sub:'C++ · 키 ADInplaceOrView',
+ role:'in-place 연산(<code>add_</code> 등)과 view 연산에만 커널이 등록돼 있고, 나머지 연산에서는 그냥 통과(fallthrough)한다. in-place 연산이 끝나면 텐서의 version 카운터를 1 올린다. 이 키는 Autograd와 따로 있어서, <code>no_grad()</code> 안에서도 version은 계속 오른다. <code>inference_mode()</code> 도 이 키를 끄지는 않는다. 블록 안에서 새로 만든 inference tensor만 자기 키 집합에 이 키가 없어서 이 층을 건너뛰고, 밖에서 만든 일반 텐서는 블록 안에서도 여기를 지나 version이 오른다.',
+ code:`# ADInplaceOrView 커널 (in-place 연산용, 단순화)
+def add__inplace_or_view(ks, self, other):
+    with exclude_keys(AUTOGRAD, AD_INPLACE_OR_VIEW):
+        redispatch_add_(ks & AFTER_AD_INPLACE_OR_VIEW, self, other)
+    increment_version(self)       # self._version += 1
+    return self
+# view 연산이면 여기서 base ↔ view 관계를 기록한다`,
+ knows:'어떤 연산이 메모리를 덮어쓰는지, view인지.',
+ unknows:'미분 공식. 그래프는 Autograd 커널의 일이다.'},
+backend:{sub:'C++ / CUDA · 키 CPU, CUDA …',
+ role:'숫자 계산만 한다. 원소별 연산은 TensorIterator가 브로드캐스팅·dtype·device를 맞춰 보고 루프를 돈다. <b>모든 피연산자가 같은 device인지 확인하는 곳이 여기</b>이며, 다르면 옮겨 주지 않고 예외를 던진다(0차원 CPU 텐서는 스칼라처럼 허용). GPU 커널은 작업을 device에 넣고 바로 돌아오는 비동기 실행이 기본이다.',
+ code:`# 백엔드 커널: 숫자 계산만 한다 (TensorIterator 기반 연산, 단순화)
+def add_kernel(a, b):
+    it = TensorIterator(inputs=[a, b])     # 브로드캐스팅·dtype·device 확인
+    for t in it.operands:
+        if t.device != it.common_device and not is_cpu_scalar(t):
+            raise RuntimeError("Expected all tensors to be on the same device, ...")
+    out = allocate(it.shape, it.dtype, it.common_device)
+    run_loop(a, b, out)                    # 실제 원소별 루프 (C++ / CUDA)
+    return out`,
+ knows:'자기 device의 메모리와 계산 방법.',
+ unknows:'autograd의 존재. requires_grad도 grad_fn도 보지 않는다.'},
+impl:{sub:'C++ · Python의 torch.Tensor 가 가리키는 실체',
+ role:'텐서의 메타데이터: shape·strides·dtype·device, dispatcher가 읽는 <code>key_set</code>, in-place 검사용 version 카운터, 그리고 autograd 메타(requires_grad, grad_fn, .grad). 데이터 자체는 Storage에 있다. leaf는 <code>grad_fn</code> 이 없는 텐서(사용자가 직접 만든 것)이고, 연산 결과로 나온 텐서는 non-leaf다.',
+ code:`x = torch.tensor([1., 2., 3.], requires_grad=True)
+z = x * 2
+print(x.is_leaf, x.grad_fn)      # True None   — 사용자가 만든 텐서
+print(z.is_leaf, z.grad_fn)      # False <MulBackward0 ...>
+print(z._version, z.device)      # 0 cpu
+v = z.view(3, 1)                 # 새 TensorImpl, 같은 Storage
+v.add_(1)                        # in-place 는 version 을 올린다
+print(z._version)                # 1  — view 와 base 는 version 카운터를 공유`,
+ knows:'자기 device·키·version·grad_fn, 그리고 어느 Storage를 보는지.',
+ unknows:'같은 Storage를 보는 다른 텐서가 몇 개인지(version 카운터만 공유).'},
+storage:{sub:'C++ · 한 device 위의 연속 메모리',
+ role:'실제 숫자가 들어 있는 메모리 블록. shape도 dtype 해석도 모르는 바이트 덩어리이고, 여러 TensorImpl이 같은 Storage를 다른 shape·offset으로 볼 수 있다(view, <code>detach()</code>). CPU Storage와 CUDA Storage는 서로 다른 메모리라서 device를 옮기는 것은 항상 복사다.',
+ code:`a = torch.arange(6.)
+b = a.view(2, 3)                 # 메타데이터만 새로, 메모리는 같다
+print(a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr())   # True
+b[0, 0] = 100.                   # b 를 고치면
+print(a[0])                      # tensor(100.)  — a 에서도 보인다
+c = a.clone()                    # clone 은 새 Storage 를 만든다
+d = a.detach()                   # detach 는 같은 Storage 를 가리킨다`,
+ knows:'메모리 주소, 크기, device.',
+ unknows:'shape, requires_grad, 자신을 보는 텐서들.'},
+graph:{sub:'C++ 객체 · Python에서는 tensor.grad_fn 으로 진입',
+ role:'forward 연산마다 하나씩 생기는 노드(<code>MulBackward0</code> 등)의 DAG. 노드는 "이 연산의 gradient를 계산하는 함수"이고, <code>next_functions</code> edge로 입력을 만든 노드를 가리킨다. leaf 쪽 끝에는 <code>AccumulateGrad</code> 가 있다. backward 공식에 필요한 값은 저장 시점의 version과 함께 노드에 보관된다.',
+ code:`x = torch.tensor([1., 2., 3.], requires_grad=True)
+y = torch.tensor([4., 5., 6.])
+loss = (x * y).sum()
+print(loss.grad_fn)                       # <SumBackward0 ...>
+print(loss.grad_fn.next_functions)        # ((<MulBackward0 ...>, 0),)
+mul = loss.grad_fn.next_functions[0][0]
+print(mul.next_functions)                 # ((<AccumulateGrad ...>, 0), (None, 0))
+print(mul._saved_other)                   # tensor([4., 5., 6.])  — 저장해 둔 y`,
+ knows:'자기 연산의 미분 공식, 저장해 둔 값, 다음 노드.',
+ unknows:'언제 backward가 불릴지, 전체 그래프의 모양.'},
+engine:{sub:'C++ · backward() / autograd.grad() 의 실행기',
+ role:'root(<code>loss.grad_fn</code>)에서 시작해 그래프를 역순으로 실행한다. 노드마다 들어올 gradient 수(의존성)를 세어 두고, 다 모인 노드부터 실행해 결과를 다음 노드로 넘긴다. 한 텐서가 여러 번 쓰였으면 들어오는 gradient를 더한다. <code>retain_graph=False</code>(기본)면 지나간 노드의 저장 값을 해제한다.',
+ code:`def execute(root, grad):                   # Engine 이 하는 일 (단순화)
+    deps = count_dependencies(root)        # 노드마다 받을 입력 수
+    ready, grads = [root], {root: grad}
+    while ready:
+        fn = ready.pop()
+        for (nxt, _), g in zip(fn.next_functions, fn(grads.pop(fn))):
+            if nxt is None: continue       # requires_grad 없는 쪽
+            grads[nxt] = grads[nxt] + g if nxt in grads else g
+            deps[nxt] -= 1
+            if deps[nxt] == 0: ready.append(nxt)`,
+ knows:'그래프의 위상 순서와 실행 스케줄.',
+ unknows:'각 노드의 미분 공식(노드를 호출할 뿐).'},
+accum:{sub:'C++ · leaf 텐서마다 하나인 그래프의 끝 노드',
+ role:'그래프의 leaf 쪽 끝. 도착한 gradient를 leaf 텐서의 <code>.grad</code> 에 넣는다. 처음이면 그대로 저장하고, 이미 값이 있으면 덮어쓰지 않고 <b>더한다</b>. backward의 결과가 반환값이 아니라 텐서에 남는 상태가 되는 지점이다.',
+ code:`# AccumulateGrad 노드가 하는 일 (단순화)
+def accumulate_grad(leaf, new_grad):
+    if leaf.grad is None:
+        leaf.grad = new_grad           # 첫 backward: 그대로 저장
+    else:
+        leaf.grad += new_grad          # 그다음부터는 더한다 (덮어쓰지 않음)
+
+# 그래서 학습 루프는 매 스텝 optimizer.zero_grad() 를 부른다`,
+ knows:'자기가 맡은 leaf 텐서 하나.',
+ unknows:'이 gradient로 무엇을 할지(optimizer의 일 → oss-05).'}
+};
+
+/* ---------- 상태 도우미 ---------- */
+const T=(rg,fn,leaf,ver,dev,grad)=>({rg:rg?'True':'False',fn:fn||'None',leaf:leaf?'True':'False',ver:String(ver),dev:dev||'cpu',grad:grad||'None'});
+const TLS0={gm:'켜짐 (기본)',inc:'ADInplaceOrView, BackendSelect (기본값)',exc:'Autocast 계열 (기본값)'};
+const X0=()=>T(1,null,1,0,'cpu'), Y0=()=>T(0,null,1,0,'cpu');
+const base=(t,extra)=>Object.assign({t:t,tls:Object.assign({},TLS0),keys:'—',graph:'(없음)'},extra||{});
+const S=(from,to,kind,text,state)=>({from,to,kind,text,state});
+const GUARD_ON={exc:'Autocast 계열 + Autograd, ADInplaceOrView (guard)'};
+const GUARD_OFF={exc:TLS0.exc};
+const K_CPU='텐서 {AutogradCPU, ADInplaceOrView, CPU}';
+
+/* ---------- 시나리오 ---------- */
+const SC={
+op:{label:'1. 연산 1개의 여정',
+ principles:['기능은 키로 쌓는 층'],
+ why:'`x * y` 는 Python 문법 그대로지만, 한 줄 안에서 dispatcher를 두 번(Autograd 키 → CPU 키) 지난다. 층마다 자기 일만 하고 아래로 넘긴다.',
+ build(){return{
+  code:`x = torch.tensor([1., 2., 3.], requires_grad=True)
+y = torch.tensor([4., 5., 6.])
+z = x * y`,
+  init:base({x:X0(),y:Y0()}),
+  steps:[
+   S('user','binding','request','`x * y` 는 `Tensor.__mul__` 호출이다. 이 메서드는 Python으로 다시 쓴 코드가 아니라 자동 생성된 C++ 바인딩 `THPVariable_mul` 에 바로 연결돼 있다.'),
+   S('binding','dispatcher','request','인자를 파싱하고 `__torch_function__` 오버라이드가 없음을 확인한 뒤, GIL을 놓고 C++ 연산자 `mul` 을 부른다. 여기부터 Python 인터프리터는 관여하지 않는다.'),
+   S('dispatcher','impl','request','입력 텐서의 `key_set` 을 합친다. x, y 모두 {AutogradCPU, ADInplaceOrView, CPU}. requires_grad=False 인 y 도 Autograd 키를 갖고 있다.',{keys:K_CPU}),
+   S('dispatcher','tls','request','스레드 로컬 집합을 반영한다: `((ks | included) - excluded) & key_mask`. 지금은 둘 다 기본값이라 Autograd 키가 그대로 남는다.',{keys:K_CPU+' → 최우선 AutogradCPU'}),
+   S('dispatcher','autograd','request','우선순위가 가장 높은 키는 AutogradCPU → 그 키에 등록된 커널(자동 생성된 VariableType 의 mul)을 부른다.'),
+   S('autograd','graph','event','입력 중 x 가 requires_grad=True 이고 GradMode가 켜져 있으므로 `MulBackward0` 노드를 준비한다(자세히는 시나리오 2).',{graph:'MulBackward0 (준비 중) → AccumulateGrad(x)'}),
+   S('autograd','tls','event','아래로 내려가기 전에 guard(`AutoDispatchBelowADInplaceOrView`)를 세운다 → exclude 집합에 Autograd·ADInplaceOrView 추가. 이 커널 안에서 불리는 연산은 autograd를 다시 타지 않는다.',{tls:GUARD_ON}),
+   S('autograd','dispatcher','request','재디스패치: `at::redispatch::mul(ks & after_autograd_keyset, …)`. 키 집합에서 Autograd 이상을 지운 채 dispatcher에 다시 묻는다.',{keys:'{CPU} (Autograd 이상 제거)'}),
+   S('dispatcher','backend','request','남은 최우선 키는 CPU → CPU 커널. 백엔드는 autograd가 있는지조차 모른다.'),
+   S('backend','storage','request','결과를 담을 새 Storage(메모리 블록)를 할당하고 원소별 곱 [4, 10, 18] 을 쓴다.'),
+   S('backend','impl','request','결과 TensorImpl 을 만든다: shape·dtype·device·key_set·version 같은 메타데이터 + Storage 포인터. (view 연산이었다면 Storage를 새로 만들지 않고 입력과 공유한다)',{t:{z:T(0,null,1,0,'cpu')}}),
+   S('backend','autograd','response','결과가 Autograd 커널로 돌아온다. guard가 소멸하면서 exclude 집합이 원래대로 돌아간다.',{tls:GUARD_OFF,keys:'—'}),
+   S('autograd','impl','event','`set_history`: 결과 z 에 grad_fn=MulBackward0 을 단다 → requires_grad=True, is_leaf=False.',{t:{z:T(1,'MulBackward0',0,0,'cpu')},graph:'z ← MulBackward0 ← AccumulateGrad(x)'}),
+   S('autograd','binding','response','C++ Tensor 가 바인딩으로 돌아온다. GIL을 다시 잡고 Python 객체로 포장한다.'),
+   S('binding','user','response','`z = tensor([ 4., 10., 18.], grad_fn=<MulBackward0>)`')
+  ],
+  result:'연산 1개 = 바인딩 1번 + dispatcher 2번(Autograd 키 → CPU 키) + 커널 2개. 기능을 하나 끄거나 더하는 일은 이 키 집합을 바꾸는 일이다.'
+ };}},
+
+graph:{label:'2. 그래프 기록',
+ principles:['Usability over Performance'],
+ why:'그래프는 forward를 실행하는 동안 만들어진다. `if` 는 인터프리터가 처리하고 PyTorch는 실제로 실행된 연산만 본다 — "what you run is what you differentiate".',
+ build(){return{
+  code:`z = x * y
+if use_sum:                 # 평범한 Python 분기
+    loss = z.sum()
+else:
+    loss = z.mean()`,
+  init:base({x:X0(),y:Y0()}),
+  steps:[
+   S('user','binding','request','`z = x * y`. 바인딩이 인자를 파싱하고 dispatcher를 부른다(경로는 시나리오 1).'),
+   S('binding','dispatcher','request','키 집합 계산 → 최우선 AutogradCPU.',{keys:K_CPU+' → 최우선 AutogradCPU'}),
+   S('dispatcher','autograd','request','Autograd 커널 진입.'),
+   S('autograd','impl','request','기록할지 결정: GradMode가 켜져 있고 입력 중 하나라도 requires_grad=True 인가? x 가 True → 기록한다.'),
+   S('autograd','graph','event','`MulBackward0` 노드 생성. edge: x 쪽 → `AccumulateGrad(x)`, y 쪽 → 없음(requires_grad=False). x 의 gradient 공식(grad * y)에 필요한 y 를 저장 시점의 version(0)과 함께 보관한다.',{graph:'MulBackward0 [저장: y @v0] → AccumulateGrad(x)'}),
+   S('autograd','backend','request','실제 계산은 아래 층에 맡긴다(guard + 재디스패치 → CPU 커널).',{keys:'{CPU} (Autograd 이상 제거)'}),
+   S('backend','storage','request','새 Storage에 [4, 10, 18] 을 쓴다.',{t:{z:T(0,null,1,0,'cpu')}}),
+   S('backend','autograd','response','결과 반환.',{keys:'—'}),
+   S('autograd','impl','event','z 에 grad_fn=MulBackward0 을 단다. grad_fn 이 있는 텐서는 non-leaf 이고 requires_grad 는 자동으로 True.',{t:{z:T(1,'MulBackward0',0,0,'cpu')},graph:'z ← MulBackward0 [저장: y @v0] ← AccumulateGrad(x)'}),
+   S('autograd','user','response','z 가 Python으로 돌아온다. 값은 이미 계산돼 있어서 바로 `print` 할 수 있다.'),
+   S('user','binding','request','`if use_sum:` 은 인터프리터가 판단한다. PyTorch는 분기를 모르고, 선택된 쪽인 `z.sum()` 호출만 받는다.'),
+   S('binding','autograd','request','같은 경로(dispatcher → Autograd 커널). 입력 z 가 requires_grad=True → 기록.'),
+   S('autograd','graph','event','`SumBackward0` 노드 생성. edge 는 z 를 만든 `MulBackward0` 을 가리킨다. 실행되지 않은 `z.mean()` 쪽 노드는 어디에도 없다.',{graph:'SumBackward0 → MulBackward0 [저장: y @v0] → AccumulateGrad(x)'}),
+   S('autograd','backend','request','CPU 커널이 합 28 을 계산한다.'),
+   S('backend','impl','response','결과 텐서 loss 에 grad_fn=SumBackward0.',{t:{loss:T(1,'SumBackward0',0,0,'cpu')},graph:'loss ← SumBackward0 ← MulBackward0 [저장: y @v0] ← AccumulateGrad(x)'}),
+   S('impl','user','response','`loss = tensor(28., grad_fn=<SumBackward0>)`')
+  ],
+  result:'forward 2줄이 끝나자 그래프도 완성됐다: loss ← SumBackward0 ← MulBackward0 ← AccumulateGrad(x). 다음 iteration에서는 처음부터 새로 만든다.'
+ };}},
+
+backward:{label:'3. loss.backward()',
+ principles:['Usability over Performance'],
+ failLabel:'같은 그래프로 backward 두 번',
+ why:'`backward()` 는 값을 반환하지 않고 leaf 의 `.grad` 에 더해 넣는다. 학습 루프가 짧아지는 대신 누적되는 상태가 생긴다. 값으로 돌려받는 길은 `torch.func.grad` (→ oss-05).',
+ build(o){
+  const G='loss ← SumBackward0 ← MulBackward0 [저장: y @v0] ← AccumulateGrad(x)';
+  const steps=[
+   S('user','binding','request','`loss.backward()` → Python 함수 `Tensor.backward` → `torch.autograd.backward` → C++ 엔진으로 내려간다. loss 가 스칼라라서 시작 gradient 는 1.0 으로 채워진다.'),
+   S('binding','engine','request','GIL을 놓고 엔진 실행. root 는 `loss.grad_fn` (SumBackward0).'),
+   S('engine','graph','request','그래프를 훑어 노드마다 받을 gradient 수(의존성)를 센다. 다 모인 노드부터 실행한다.'),
+   S('engine','graph','request','`SumBackward0` 실행: 1.0 을 입력 모양으로 펼친다 → [1, 1, 1]. edge 를 따라 `MulBackward0` 으로.'),
+   S('graph','dispatcher','request','`MulBackward0` 실행: grad * (저장해 둔 y). 미분 공식도 평범한 텐서 연산이라 dispatcher를 다시 지난다.',{keys:K_CPU}),
+   S('dispatcher','backend','request','CPU 커널이 [1, 1, 1] * [4, 5, 6] 을 계산한다.'),
+   S('backend','graph','response','[4, 5, 6] 반환. y 쪽 edge 는 없으므로 그쪽 gradient 는 계산하지 않는다.',{keys:'—'}),
+   S('graph','accum','request','x 쪽 edge 의 끝은 `AccumulateGrad(x)`.'),
+   S('accum','impl','event','x.grad 가 비어 있으므로 [4, 5, 6] 을 그대로 저장한다.',{t:{x:{grad:'[4., 5., 6.]'}}}),
+   S('engine','graph','event','`retain_graph=False`(기본)이므로 지나온 노드의 저장 값(y 사본 참조)을 해제한다.',{graph:'loss ← SumBackward0 ← MulBackward0 [저장 값 해제됨] ← AccumulateGrad(x)'})
+  ];
+  if(o.fail){
+   steps.push(
+    S('engine','user','response','`backward()` 는 None 을 반환한다. 결과는 x.grad 에 있다.'),
+    S('user','engine','request','forward를 다시 하지 않고 `loss.backward()` 를 한 번 더 부른다.'),
+    S('engine','graph','request','`SumBackward0` → `MulBackward0` 실행 시도: 저장해 둔 y 를 꺼내려 한다.'),
+    S('graph','engine','error','저장 값은 이미 해제됐다 → 예외.'),
+    S('engine','user','error','`RuntimeError: Trying to backward through the graph a second time (or directly access saved tensors after they have already been freed). …`')
+   );
+   return{code:`loss.backward()
+print(x.grad)        # tensor([4., 5., 6.])
+loss.backward()      # RuntimeError — 그래프의 저장 값은 이미 해제됨`,
+    init:base({x:X0(),y:Y0(),z:T(1,'MulBackward0',0,0,'cpu'),loss:T(1,'SumBackward0',0,0,'cpu')},{graph:G}),
+    steps,bad:true,
+    result:'실패: 그래프는 한 번 쓰고 버리는 것이 기본이다. 매 iteration forward를 다시 실행해 새 그래프를 만들거나, 정말 필요하면 `retain_graph=True`. x.grad 는 [4, 5, 6] 그대로.'};
+  }
+  steps.push(
+   S('engine','user','response','`backward()` 는 None 을 반환한다. 결과는 반환값이 아니라 `x.grad` 라는 상태에 있다. (`torch.func.grad(f)(x)` 는 같은 값을 반환값으로 준다 → oss-05)'),
+   S('user','engine','request','forward를 다시 실행해 새 그래프를 만든 뒤 `loss.backward()` 를 한 번 더(과정 생략).',{graph:'(새 그래프) loss ← SumBackward0 ← MulBackward0 ← AccumulateGrad(x)'}),
+   S('engine','accum','request','새 그래프를 역순으로 실행해 다시 [4, 5, 6] 이 `AccumulateGrad(x)` 에 도착한다.'),
+   S('accum','impl','event','x.grad 에 이미 값이 있다 → 덮어쓰지 않고 더한다: [4, 5, 6] + [4, 5, 6].',{t:{x:{grad:'[8., 10., 12.]'}}})
+  );
+  return{code:`loss.backward()
+print(x.grad)        # tensor([4., 5., 6.])
+loss = (x * y).sum() # forward 다시 → 새 그래프
+loss.backward()
+print(x.grad)        # tensor([ 8., 10., 12.])  — 누적`,
+   init:base({x:X0(),y:Y0(),z:T(1,'MulBackward0',0,0,'cpu'),loss:T(1,'SumBackward0',0,0,'cpu')},{graph:G}),
+   steps,
+   result:'x.grad = [8, 10, 12]. backward 는 leaf 의 .grad 에 누적하므로 매 스텝 `zero_grad()` 가 필요하다. y 는 requires_grad=False 라 .grad 가 없다.'};
+ }},
+
+nograd:{label:'4. 기록 끄기',
+ principles:['기능은 키로 쌓는 층','Usability over Performance'],
+ failLabel:'inference 텐서를 나중에 autograd에 사용',
+ why:'기본값은 "기록한다"(쓰기 쉬움)이고 끄는 것은 사용자가 고른다. 세 방법은 끄는 위치가 다르다: GradMode 플래그 / 텐서 하나 / dispatcher의 exclude 집합.',
+ build(o){
+  if(o.mode==='detach') return{
+   code:`z = x * y            # 기록됨
+d = z.detach()       # 같은 Storage, 그래프와 끊긴 새 텐서
+print(d.requires_grad, d.grad_fn)   # False None`,
+   init:base({x:X0(),y:Y0(),z:T(1,'MulBackward0',0,0,'cpu')},{graph:'z ← MulBackward0 ← AccumulateGrad(x)'}),
+   steps:[
+    S('user','binding','request','`z.detach()`. 모드를 바꾸는 것이 아니라 텐서 하나에 대한 연산이다. 스레드 로컬 상태는 건드리지 않는다.'),
+    S('binding','dispatcher','request','키 집합 계산 → 최우선 AutogradCPU.',{keys:K_CPU+' → 최우선 AutogradCPU'}),
+    S('dispatcher','autograd','request','Autograd 커널의 detach: 그래프 노드를 만들지 않고 바로 아래로 재디스패치한다.',{keys:'{ADInplaceOrView, CPU} (Autograd 이상 제거)'}),
+    S('autograd','backend','request','아래 층이 z 의 메타데이터를 복사한 새 텐서를 만든다(숫자 계산 없음).'),
+    S('backend','impl','request','새 TensorImpl d: grad_fn 없음, requires_grad=False. version 카운터는 z 와 공유한다.',{t:{d:T(0,null,1,0,'cpu')}}),
+    S('impl','storage','event','d 는 z 와 같은 Storage 를 가리킨다. 복사가 없으므로 d 를 in-place로 고치면 z 의 값도 바뀌고, 공유된 version 이 올라 z 의 backward 검사에 걸릴 수 있다(시나리오 6).'),
+    S('backend','user','response','`d.requires_grad == False`, `d.grad_fn is None`. z 와 그 그래프는 그대로 남아 있다.',{keys:'—'})
+   ],
+   result:'detach 는 "이 텐서부터는 그래프를 따라가지 마라"는 텐서 단위의 절단이다. dispatcher 경로와 스레드 로컬 상태는 평소와 같다.'};
+
+  if(o.mode==='inference_mode'){
+   const steps=[
+    S('user','binding','request','`with torch.inference_mode():` 진입 → C++ `InferenceMode` guard 생성.'),
+    S('binding','tls','event','스레드 로컬 상태를 세 군데 바꾼다: GradMode 끔, exclude 집합에 Autograd 키 추가, include 집합에서 ADInplaceOrView 제거.',{tls:{gm:'꺼짐 (inference_mode)',inc:'BackendSelect (ADInplaceOrView 제거)',exc:'Autocast 계열 + Autograd'}}),
+    S('user','binding','request','`z = x * y`.'),
+    S('binding','dispatcher','request','dispatcher 호출.'),
+    S('dispatcher','impl','request','입력 텐서의 키는 평소와 같다: {AutogradCPU, ADInplaceOrView, CPU}.',{keys:K_CPU}),
+    S('dispatcher','tls','request','exclude 집합을 빼면 Autograd 키가 사라진다. ADInplaceOrView 는 mul 같은 연산에서는 통과(fallthrough)라 남은 최우선 키는 CPU.',{keys:'{ADInplaceOrView, CPU} → 최우선 CPU'}),
+    S('dispatcher','backend','request','Autograd 커널을 아예 거치지 않고 CPU 커널로 직행한다. (시나리오 1에서 Autograd 커널이 재디스패치 때 쓰던 exclude 메커니즘을 블록 전체에 건 것)'),
+    S('backend','storage','request','새 Storage에 [4, 10, 18].'),
+    S('backend','impl','request','이 모드에서 만든 텐서는 inference tensor: key_set 에 Autograd·ADInplaceOrView 키가 없고 version 카운터도 없다.',{t:{z:T(0,null,1,'없음','cpu')}}),
+    S('backend','user','response','`z.is_inference() == True`. `z._version` 을 읽으면 에러가 난다(추적하지 않으므로).',{keys:'—'}),
+    S('user','tls','event','블록을 나가면 guard가 소멸해 스레드 로컬 상태가 원래대로 돌아간다. z 는 계속 inference tensor다.',{tls:Object.assign({},TLS0)})
+   ];
+   if(o.fail){
+    steps.push(
+     S('user','binding','request','블록 밖에서 `w = z * x`. x 는 requires_grad=True.'),
+     S('binding','autograd','request','이제 Autograd 키가 제외되지 않으므로 Autograd 커널로 간다(x 가 키를 갖고 있다). 기록하려면 z 를 그래프 노드에 저장해야 한다.',{keys:'x ∪ z → 최우선 AutogradCPU'}),
+     S('autograd','graph','request','`MulBackward0` 에 z 를 저장하려 한다.'),
+     S('graph','autograd','error','inference tensor 는 version 카운터가 없어 나중에 값이 바뀌었는지 검사할 수 없다 → 저장 거부.'),
+     S('autograd','user','error','`RuntimeError: Inference tensors cannot be saved for backward. … you can make a clone to get a normal tensor … or use torch.no_grad() instead of torch.inference_mode().`',{keys:'—'})
+    );
+    return{code:`with torch.inference_mode():
+    z = x * y
+w = z * x            # RuntimeError — inference 텐서는 그래프에 저장 불가
+w = z.clone() * x    # 고침: clone 은 일반 텐서를 만든다`,
+     init:base({x:X0(),y:Y0()}),steps,bad:true,
+     result:'실패: 더 빠른 대신 더 엄격하다. inference_mode 에서 만든 텐서는 나중에 autograd가 기록하는 계산에 쓸 수 없다. `z.clone()` 으로 일반 텐서를 만들거나 `no_grad()` 를 쓴다.'};
+   }
+   return{code:`with torch.inference_mode():
+    z = x * y
+print(z.requires_grad, z.is_inference())   # False True`,
+    init:base({x:X0(),y:Y0()}),steps,
+    result:'inference_mode 는 dispatcher 수준에서 끈다: Autograd 층을 건너뛰고, 만든 텐서에는 autograd용 키와 version 카운터가 없다. 가장 빠르지만 그 텐서는 autograd로 돌아갈 수 없다.'};
+  }
+
+  return{
+   code:`with torch.no_grad():
+    z = x * y
+print(z.requires_grad, z.grad_fn)   # False None`,
+   init:base({x:X0(),y:Y0()}),
+   steps:[
+    S('user','binding','request','`with torch.no_grad():` 진입 → `torch.set_grad_enabled(False)`.'),
+    S('binding','tls','event','스레드 로컬 GradMode 플래그만 끈다. dispatcher의 include/exclude 집합은 건드리지 않는다.',{tls:{gm:'꺼짐 (no_grad)'}}),
+    S('user','binding','request','`z = x * y`.'),
+    S('binding','dispatcher','request','dispatcher 호출.'),
+    S('dispatcher','tls','request','키 집합 계산은 평소와 똑같다. exclude 가 그대로이므로 최우선 키는 여전히 AutogradCPU.',{keys:K_CPU+' → 최우선 AutogradCPU'}),
+    S('dispatcher','autograd','request','Autograd 커널은 그대로 호출된다.'),
+    S('autograd','tls','request','커널이 GradMode 를 읽는다: 꺼짐 → x 가 requires_grad=True 여도 기록하지 않는다. grad_fn 노드를 만들지 않는다.'),
+    S('autograd','dispatcher','request','guard + 재디스패치는 평소대로.',{tls:{exc:GUARD_ON.exc},keys:'{CPU} (Autograd 이상 제거)'}),
+    S('dispatcher','backend','request','CPU 커널.'),
+    S('backend','storage','request','새 Storage에 [4, 10, 18].'),
+    S('backend','autograd','response','결과 반환, guard 소멸. grad_fn 을 달지 않는다.',{tls:{exc:TLS0.exc},keys:'—',t:{z:T(0,null,1,0,'cpu')}}),
+    S('autograd','user','response','z: requires_grad=False, grad_fn=None. 일반 텐서라서(Autograd 키·version 카운터 있음) 나중에 grad 모드의 계산에 써도 된다.'),
+    S('user','tls','event','블록을 나가면 GradMode 가 이전 값으로 돌아간다.',{tls:{gm:TLS0.gm}})
+   ],
+   result:'no_grad 는 dispatcher 경로를 바꾸지 않는다. Autograd 커널은 여전히 지나가고, 그 안에서 플래그를 보고 기록만 건너뛴다. optimizer의 파라미터 갱신이 이 모드를 쓴다.'};
+ }},
+
+device:{label:'5. 디바이스 불일치',
+ principles:['Simple over Easy'],
+ why:'모든 텐서는 device 하나에 속하고, 옮기는 것은 사용자가 코드에 적는다. device가 섞인 연산은 자동으로 옮기지 않고 연산자를 부른 바로 그 줄에서 에러를 낸다.',
+ build(){return{
+  code:`x = torch.ones(3).cuda()     # 명시적으로 GPU로
+w = torch.ones(3)            # CPU
+z = x + w                    # RuntimeError
+z = x + w.to(x.device)       # 고침: 이동을 코드에 적는다`,
+  init:base({x:T(0,null,1,0,'cpu'),w:T(0,null,1,0,'cpu')}),
+  steps:[
+   S('user','binding','request','`x = torch.ones(3).cuda()`. device 이동은 사용자가 부르는 연산이다.'),
+   S('binding','backend','request','dispatcher를 거쳐 복사 커널로(경로 생략).'),
+   S('backend','storage','request','GPU 메모리에 새 Storage 를 만들고 값을 복사한다. CPU Storage 와는 다른 메모리다.'),
+   S('backend','impl','event','새 텐서 x: device=cuda:0, 키도 CUDA 쪽({AutogradCUDA, ADInplaceOrView, CUDA})으로 정해진다. w 는 CPU에 그대로.',{t:{x:{dev:'cuda:0'}}}),
+   S('user','binding','request','`z = x + w`.'),
+   S('binding','dispatcher','request','dispatcher 호출.'),
+   S('dispatcher','impl','request','두 텐서의 키를 합치면 백엔드 비트가 CUDA·CPU 둘 다 들어 있다. dispatcher는 이를 문제 삼지 않고 우선순위가 높은 CUDA 쪽을 고를 뿐이다.',{keys:'x ∪ w = Autograd·ADInplaceOrView × 백엔드 {CUDA, CPU} → 최우선 AutogradCUDA'}),
+   S('dispatcher','autograd','request','Autograd 커널(AutogradCUDA): requires_grad 인 입력이 없어 기록할 것이 없다 → 아래로 재디스패치.'),
+   S('autograd','backend','request','CUDA 의 add 커널이 선택된다.',{keys:'{CUDA, CPU} → 최우선 CUDA'}),
+   S('backend','impl','request','커널(TensorIterator)이 피연산자의 device 를 하나씩 확인한다: 공통 device=cuda:0, w=cpu → 불일치. 옮겨 주는 코드 경로는 없다.'),
+   S('backend','binding','error','C++ 예외가 던져지고, 바인딩이 Python `RuntimeError` 로 바꾼다.',{keys:'—'}),
+   S('binding','user','error','`RuntimeError: Expected all tensors to be on the same device, but found at least two devices, cuda:0 and cpu!` — traceback 은 `z = x + w` 줄을 가리킨다.'),
+   S('user','binding','request','고침: `w.to(x.device)`. 복사 비용이 코드에 드러난다.'),
+   S('binding','backend','request','복사 커널.'),
+   S('backend','storage','request','GPU에 w 의 사본을 위한 새 Storage.',{t:{'w.to(…)':T(0,null,1,0,'cuda:0')}}),
+   S('user','backend','request','`x + w.to(x.device)`: 이번에는 두 피연산자 모두 cuda:0 → 검사 통과, 계산.',{keys:'{AutogradCUDA, ADInplaceOrView, CUDA}'}),
+   S('backend','user','response','`z = tensor([2., 2., 2.], device=\'cuda:0\')`',{t:{z:T(0,null,1,0,'cuda:0')},keys:'—'})
+  ],
+  result:'자동으로 옮겨 주지 않으므로 "어느 텐서가 어디 있고 언제 복사되는가"가 전부 코드에 보인다. 에러는 연산자를 부른 그 줄에서 난다. (예외: 0차원 CPU 텐서는 스칼라처럼 섞어 쓸 수 있다)'
+ };}},
+
+inplace:{label:'6. in-place와 version',
+ principles:['Simple over Easy|해석'],
+ why:'공식 문서가 이 원칙의 예로 드는 것은 디바이스(시나리오 5)뿐이고, in-place 검사를 같은 원칙으로 읽은 것은 이 페이지의 해석이다. in-place 연산은 backward에 필요한 값을 덮어쓸 수 있다. PyTorch는 몰래 복사해 두지 않고 version 카운터로 감지해, 틀린 gradient 대신 에러를 낸다.',
+ build(){return{
+  code:`x = torch.ones(3, requires_grad=True)
+y = x.exp()            # ExpBackward0 가 결과 y 를 저장해 둔다
+y.add_(1)              # in-place: y._version 0 → 1
+y.sum().backward()     # RuntimeError`,
+  init:base({x:X0()}),
+  steps:[
+   S('user','autograd','request','`y = x.exp()` (바인딩·dispatcher 경유, 생략). exp 의 미분 공식은 grad * (결과 y) 이다.'),
+   S('autograd','graph','event','`ExpBackward0` 생성. 공식에 필요한 결과 y 를 저장하면서 그때의 version(0)도 적어 둔다.',{t:{y:T(1,'ExpBackward0',0,0,'cpu')},graph:'y ← ExpBackward0 [저장: y @v0] ← AccumulateGrad(x)'}),
+   S('user','binding','request','`y.add_(1)` — 밑줄로 끝나는 in-place 연산.'),
+   S('binding','dispatcher','request','키 집합 계산 → 최우선 AutogradCPU.',{keys:K_CPU+' → 최우선 AutogradCPU'}),
+   S('dispatcher','autograd','request','Autograd 커널: y 는 non-leaf 라 in-place 가 허용된다(requires_grad 인 leaf 였다면 여기서 에러). `AddBackward0` 을 만들어 y 의 grad_fn 을 바꿔 단다.',{t:{y:{fn:'AddBackward0'}},graph:'y ← AddBackward0 ← ExpBackward0 [저장: y @v0] ← AccumulateGrad(x)'}),
+   S('autograd','dispatcher','request','재디스패치(`ks & after_autograd_keyset`). in-place 연산이라 guard 는 Autograd 키만 제외한다.',{tls:{exc:'Autocast 계열 + Autograd (guard)'},keys:'{ADInplaceOrView, CPU} → 최우선 ADInplaceOrView'}),
+   S('dispatcher','inplace','request','다음 키 ADInplaceOrView 의 커널. in-place·view 연산에만 등록돼 있다.'),
+   S('inplace','backend','request','다시 아래로: CPU 커널.',{keys:'{CPU}'}),
+   S('backend','storage','event','새 Storage 를 만들지 않고 y 의 메모리를 덮어쓴다. `ExpBackward0` 이 저장해 둔 값도 같은 메모리다.'),
+   S('inplace','impl','event','`increment_version(y)`: y 의 version 0 → 1.',{t:{y:{ver:'1'}},tls:{exc:TLS0.exc},keys:'—'}),
+   S('inplace','user','response','y 반환(같은 객체). 여기까지는 에러가 없다.'),
+   S('user','engine','request','`y.sum().backward()` (sum 과 엔진 진입 생략).',{graph:'SumBackward0 → AddBackward0 → ExpBackward0 [저장: y @v0] → AccumulateGrad(x)'}),
+   S('engine','graph','request','SumBackward0 → AddBackward0 → `ExpBackward0` 차례. 저장해 둔 y 를 꺼낸다.'),
+   S('graph','impl','request','저장할 때 적어 둔 version(0)과 지금의 version(1)을 비교한다 → 다르다.'),
+   S('graph','engine','error','저장 값이 그 뒤에 덮어써졌다는 뜻 → 계산을 중단한다.'),
+   S('engine','user','error','`RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation: … is at version 1; expected version 0 instead. …`')
+  ],
+  bad:true,
+  result:'실패: x.grad 는 None 그대로. 조용히 틀린 gradient 를 내는 대신 에러로 멈춘다. `y = y + 1`(out-of-place)로 쓰면 새 텐서가 생겨 문제가 없다.'
+ };}},
+
+tfunc:{label:'7. __torch_function__',
+ principles:['Python First'],
+ why:'C++ 내부를 고치지 않고 Python 클래스 하나로 모든 torch 함수를 가로챈다. 바인딩이 dispatcher로 내려가기 전에 Python에 먼저 묻기 때문이다.',
+ build(){return{
+  code:`class Logged(torch.Tensor):
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        print("호출:", func.__name__)
+        return super().__torch_function__(func, types, args, kwargs)
+z = torch.mul(torch.ones(3).as_subclass(Logged), 2)`,
+  init:base({t:T(0,null,1,0,'cpu')}),
+  steps:[
+   S('user','binding','request','`torch.mul(t, 2)`. t 는 `Logged` 타입(Tensor 서브클래스).'),
+   S('binding','override','request','인자 파서가 `__torch_function__` 을 재정의한 타입을 발견한다 → dispatcher로 가지 않고 Python 메서드를 부른다: `Logged.__torch_function__(torch.mul, (Logged,), (t, 2), None)`. 키워드 인자가 없으면 `kwargs` 는 `None` 이고, 기본 구현이 `{}` 로 바꾼다.'),
+   S('override','user','event','사용자가 쓴 Python 이 실행된다: `print("호출:", "mul")`. 여기에 단위 검사, 메타데이터 전파, 추적 등 무엇이든 넣을 수 있다.'),
+   S('override','binding','request','`super().__torch_function__(…)`: `torch.Tensor` 의 기본 구현이 오버라이드를 잠시 끄고(`DisableTorchFunctionSubclass`) 원래 `torch.mul` 을 다시 부른다.'),
+   S('binding','dispatcher','request','이번에는 오버라이드가 꺼져 있으므로 평소처럼 dispatcher로 내려간다.',{keys:K_CPU+' → 최우선 AutogradCPU'}),
+   S('dispatcher','autograd','request','Autograd 커널(기록할 것 없음) → 재디스패치.',{keys:'{CPU} (Autograd 이상 제거)'}),
+   S('autograd','backend','request','CPU 커널.'),
+   S('backend','storage','request','새 Storage에 [2, 2, 2].'),
+   S('backend','binding','response','결과 Tensor 가 Python으로 돌아온다.',{keys:'—'}),
+   S('binding','override','response','기본 구현이 결과를 서브클래스로 바꾼다 → `Logged` 인스턴스.',{t:{z:T(0,null,1,0,'cpu')}}),
+   S('override','user','response','`type(z) is Logged`. C++ 코드는 한 줄도 건드리지 않았다.')
+  ],
+  result:'확장점이 Python 쪽에 열려 있어서, 연산을 가로채는 기능(로깅, 추적, 단위 타입 등)을 평범한 Python 클래스로 만든다. dispatcher 안쪽에서 가로채는 `__torch_dispatch__` 도 같은 발상이다.'
+ };}}
+};
+
+/* ---------- 엔진 ---------- */
+const DELAY={slow:1400,normal:800,fast:400};
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const st={sc:'op',mode:'no_grad',fail:false,speed:'normal',idx:0,playing:false,timer:null,done:false,selected:null};
+let cur=null, snaps=[];
+const diagram=$('#diagram'), token=$('#token'), logEl=$('#log'), bo=$('#btn-order');
+
+function merge(a,p){
+  const o=JSON.parse(JSON.stringify(a)); if(!p) return o;
+  if(p.t) for(const k in p.t){ o.t[k]=Object.assign({},o.t[k]||T(0,null,1,0,'cpu'),p.t[k]); }
+  if(p.tls) Object.assign(o.tls,p.tls);
+  if(p.keys!==undefined) o.keys=p.keys;
+  if(p.graph!==undefined) o.graph=p.graph;
+  return o;
+}
+function hasFail(){ return st.sc==='backward' || (st.sc==='nograd' && st.mode==='inference_mode'); }
+
+function build(){
+  const def=SC[st.sc];
+  if(!hasFail()) st.fail=false;
+  cur=def.build({mode:st.mode,fail:st.fail});
+  snaps=[cur.init]; cur.steps.forEach(s=>snaps.push(merge(snaps[snaps.length-1],s.state)));
+  // 시나리오 UI
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===st.sc)));
+  $$('[data-toggle="gradmode"]').forEach(b=>b.setAttribute('aria-pressed',String(st.sc==='nograd'&&b.dataset.value===st.mode)));
+  $('#scenario-code').innerHTML='<pre><code>'+codeHtml(cur.code)+'</code></pre>';
+  $('#scenario-principle').innerHTML='<span class="cap" style="font-size:12px;color:var(--muted)">이 시나리오가 보여 주는 원칙</span><br>'+
+    def.principles.map(p=>{const[n,t]=p.split('|');return '<span class="badge">'+esc(n)+(t?' <span class="tag interp">'+esc(t)+'</span>':'')+'</span>';}).join('')+'<p>'+fmt(def.why)+'</p>';
+  const cf=$('#chk-fail'); cf.disabled=!hasFail(); cf.checked=st.fail;
+  $('#fail-text').textContent=hasFail()?('실패: '+def.failLabel):'실패 변형 (시나리오 3, 4의 inference_mode 에 있음)';
+  $('#fail-label').classList.toggle('off',!hasFail());
+  // 사용하지 않는 박스 흐리게
+  const used=new Set(); cur.steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+  reset();
+}
+
+function stop(){ clearTimeout(st.timer); st.timer=null; st.playing=false; bo.disabled=false; }
+function reset(){
+  stop(); st.idx=0; st.done=false;
+  logEl.innerHTML='<div class="log-empty">「코드 실행」 또는 「다음 단계」를 누르면 여기에 한 줄씩 쌓인다.</div>';
+  $$('.node').forEach(n=>n.classList.remove('active','k-request','k-response','k-event','k-error'));
+  token.hidden=true; $('#wire-active').innerHTML='';
+  drawBase(); renderState(0);
+}
+
+function rectOf(id){
+  const n=diagram.querySelector('.node[data-node="'+id+'"]'); const r=n.getBoundingClientRect(), d=diagram.getBoundingClientRect();
+  return {x:r.left-d.left,y:r.top-d.top,w:r.width,h:r.height,cx:r.left-d.left+r.width/2,cy:r.top-d.top+r.height/2};
+}
+function clip(a,b){ // a 중심에서 b 중심으로 가는 선이 a 테두리와 만나는 점
+  const dx=b.cx-a.cx, dy=b.cy-a.cy; if(!dx&&!dy) return {x:a.cx,y:a.cy};
+  const tx=dx?(a.w/2+3)/Math.abs(dx):Infinity, ty=dy?(a.h/2+3)/Math.abs(dy):Infinity, t=Math.min(tx,ty);
+  return {x:a.cx+dx*t,y:a.cy+dy*t};
+}
+function seg(from,to){ const a=rectOf(from), b=rectOf(to); const p=clip(a,b), q=clip(b,a); return {p,q,a,b}; }
+function drawBase(){
+  const g=$('#wire-base'); if(!cur) return;
+  const seen=new Set(); let h='';
+  cur.steps.forEach(s=>{
+    const k=[s.from,s.to].sort().join('|'); if(seen.has(k)||s.from===s.to) return; seen.add(k);
+    const {p,q}=seg(s.from,s.to);
+    h+='<line x1="'+p.x.toFixed(1)+'" y1="'+p.y.toFixed(1)+'" x2="'+q.x.toFixed(1)+'" y2="'+q.y.toFixed(1)+'" stroke="#b9b3a4" stroke-width="1.2" stroke-dasharray="3 4"/>';
+  });
+  g.innerHTML=h;
+}
+const COLOR={request:'var(--request)',response:'var(--response)',event:'var(--event)',error:'var(--error)'};
+function drawActive(s){
+  const {p,q}=seg(s.from,s.to);
+  $('#wire-active').innerHTML='<line x1="'+p.x.toFixed(1)+'" y1="'+p.y.toFixed(1)+'" x2="'+q.x.toFixed(1)+'" y2="'+q.y.toFixed(1)+'" stroke="'+COLOR[s.kind]+'" stroke-width="2.4"'+(s.kind==='event'?' stroke-dasharray="6 4"':'')+' marker-end="url(#ah-'+s.kind+')"/>';
+  return {p,q};
+}
+function moveToken(s,pq){
+  if(reduce){ token.hidden=true; return; }
+  const dur=Math.round(DELAY[st.speed]*0.55);
+  token.style.background=COLOR[s.kind];
+  token.style.transition='none'; token.style.transform='translate('+pq.p.x+'px,'+pq.p.y+'px)'; token.hidden=false;
+  void token.offsetWidth;
+  token.style.transition='transform '+dur+'ms ease-in-out'; token.style.transform='translate('+pq.q.x+'px,'+pq.q.y+'px)';
+}
+
+function addLog(html,cls){
+  const e=logEl.querySelector('.log-empty'); if(e) e.remove();
+  const d=document.createElement('div'); d.className='log-line '+cls; d.innerHTML=html; logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight;
+}
+function doStep(){
+  if(st.idx>=cur.steps.length) return;
+  const s=cur.steps[st.idx]; st.idx++;
+  $$('.node').forEach(n=>n.classList.remove('active','k-request','k-response','k-event','k-error'));
+  const pq=drawActive(s); moveToken(s,pq);
+  const to=diagram.querySelector('.node[data-node="'+s.to+'"]'); to.classList.add('active','k-'+s.kind);
+  addLog('<span class="n">'+st.idx+'</span><span class="ft">'+esc(NAMES[s.from])+' → '+esc(NAMES[s.to])+'</span><span>'+fmt(s.text)+'</span>','k-'+s.kind);
+  renderState(st.idx);
+  if(st.idx>=cur.steps.length) finish();
+}
+function finish(){
+  if(st.done) return; st.done=true;
+  addLog('<span class="n">■</span><span>'+fmt(cur.result)+'</span>','result'+(cur.bad?' bad':''));
+  stop();
+}
+function tick(){
+  doStep();
+  if(!st.done && st.playing) st.timer=setTimeout(tick,DELAY[st.speed]);
+}
+function play(){
+  reset(); st.playing=true; bo.disabled=true;
+  st.timer=setTimeout(tick,120);
+}
+
+/* ---------- 상태 패널 ---------- */
+const COLS=[['rg','requires_grad'],['fn','grad_fn'],['leaf','is_leaf'],['ver','_version'],['dev','device'],['grad','.grad']];
+function renderState(i){
+  const s=snaps[i], p=i>0?snaps[i-1]:null;
+  const ch=(a,b)=>p&&a!==b?' class="chg"':'';
+  let h='<p class="label">내부 상태 — 텐서와 스레드 로컬 <span style="font-weight:400">(방금 바뀐 값은 노란 바탕)</span></p><table><thead><tr><th>텐서</th>'+COLS.map(c=>'<th>'+c[1]+'</th>').join('')+'</tr></thead><tbody>';
+  for(const name in s.t){
+    const t=s.t[name], o=p&&p.t[name];
+    h+='<tr><td'+(p&&!o?' class="chg"':'')+'>'+esc(name)+'</td>'+COLS.map(c=>'<td'+(p&&(!o||o[c[0]]!==t[c[0]])?' class="chg"':'')+'>'+esc(t[c[0]])+'</td>').join('')+'</tr>';
+  }
+  h+='</tbody></table><dl class="kv">'+
+   '<dt>GradMode</dt><dd><span'+ch(s.tls.gm,p&&p.tls.gm)+'>'+esc(s.tls.gm)+'</span></dd>'+
+   '<dt>local include</dt><dd><span'+ch(s.tls.inc,p&&p.tls.inc)+'>'+esc(s.tls.inc)+'</span></dd>'+
+   '<dt>local exclude</dt><dd><span'+ch(s.tls.exc,p&&p.tls.exc)+'>'+esc(s.tls.exc)+'</span></dd>'+
+   '<dt>이번 디스패치의 키</dt><dd><span'+ch(s.keys,p&&p.keys)+'>'+esc(s.keys)+'</span></dd>'+
+   '<dt>그래프</dt><dd><span'+ch(s.graph,p&&p.graph)+'>'+esc(s.graph)+'</span></dd></dl>'+
+   '<p class="hint">키 이름은 런타임 키로 단순화해 적었다(실제로는 기능 비트 × 백엔드 비트의 비트셋).</p>';
+  $('#state').innerHTML=h;
+}
+
+/* ---------- 상세 ---------- */
+function showDetail(id){
+  st.selected=id;
+  $$('.node').forEach(n=>n.classList.toggle('selected',n.dataset.node===id));
+  const d=$('#detail');
+  if(!id){
+    d.innerHTML='<p class="label">상세</p><h2>박스를 클릭해 보세요</h2><p class="sub">역할, 코드 예시, 아는 것 / 모르는 것이 여기에 나온다. 재생 중에도 누를 수 있다.</p>'+
+     '<ul class="rules"><li><b>누가 커널을 고르나</b> — Dispatcher. 텐서가 가진 키 ∪ 스레드 로컬 include − exclude 에서 우선순위가 가장 높은 키.</li>'+
+     '<li><b>층은 아래만 본다</b> — Autograd 커널은 기록한 뒤 자기 키를 빼고 재디스패치한다. 백엔드 커널은 autograd를 모른다.</li>'+
+     '<li><b>상태는 어디에</b> — 그래프는 텐서의 <code>grad_fn</code> 에, gradient는 leaf 의 <code>.grad</code> 에, 모드는 스레드 로컬에.</li></ul>';
+    return;
+  }
+  const x=DETAIL[id];
+  d.innerHTML='<p class="label">상세</p><h2>'+esc(NAMES[id])+'</h2><p class="sub">'+esc(x.sub)+'</p><p>'+x.role+'</p>'+
+    '<pre><code>'+codeHtml(x.code)+'</code></pre>'+
+    '<ul class="kn"><li><b>아는 것</b> '+x.knows+'</li><li><b>모르는 것</b> '+x.unknows+'</li></ul>';
+}
+
+/* ---------- 이벤트 ---------- */
+const scBox=$('#scenario');
+Object.keys(SC).forEach(id=>{
+  const b=document.createElement('button'); b.type='button'; b.className='btn'; b.dataset.scenario=id; b.textContent=SC[id].label; b.setAttribute('aria-pressed','false');
+  b.addEventListener('click',()=>{ st.sc=id; st.fail=false; build(); });
+  scBox.appendChild(b);
+});
+$$('[data-toggle="gradmode"]').forEach(b=>b.addEventListener('click',()=>{ st.sc='nograd'; st.mode=b.dataset.value; st.fail=false; build(); }));
+$('#chk-fail').addEventListener('change',e=>{ st.fail=e.target.checked; build(); });
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{
+  st.speed=b.dataset.speed; $$('#speed [data-speed]').forEach(o=>o.setAttribute('aria-pressed',String(o===b)));
+}));
+bo.addEventListener('click',play);
+$('#btn-step').addEventListener('click',()=>{
+  if(st.playing) stop();
+  if(st.done) reset();
+  doStep();
+});
+$('#btn-reset').addEventListener('click',reset);
+$$('.node').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+let rz=null;
+addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(()=>{ drawBase(); $('#wire-active').innerHTML=''; token.hidden=true; },80); });
+
+showDetail(null);
+build();
+addEventListener('load',()=>drawBase());
+})();
+</script>
+</body>
+</html>

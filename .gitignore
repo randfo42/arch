@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+*.pyc
+
+# 로컬 가상환경, 외부 라이브러리 소스 clone
+.venv/
+trace/_src/
+
+# 제작 과정의 내부 작업물 (프롬프트, 로그, 스크린샷, 임시 파일)
+_work/

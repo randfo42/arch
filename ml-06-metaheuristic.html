@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metaheuristic 프레임워크 — 표현과 평가가 도메인마다 바뀌는 문제의 구조</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;
+  --request:#2563a8;
+  --response:#2e7d4f;
+  --event:#7a4fb0;
+  --error:#c0392b;
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;max-width:1400px;margin:0 auto;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px}
+h1 .en{font-weight:400;color:var(--muted);font-size:15px;margin-left:6px}
+.lead{margin:0;color:var(--text)}
+.ver{font-size:12px;color:var(--muted);margin:2px 0 0}
+header{margin-bottom:14px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 16px}
+.label{font-size:13px;color:var(--muted);font-weight:600;margin:0 0 6px;letter-spacing:.02em}
+.badge{display:inline-block;font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 8px;line-height:1.7;white-space:nowrap}
+.badge.strong{font-weight:700}
+#context{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:baseline;margin-bottom:12px}
+#context .why{flex:1 1 420px;margin:0;font-size:14px}
+
+/* 컨트롤 */
+.controls{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-end;margin-bottom:12px}
+.ctl{display:flex;flex-direction:column;gap:3px}
+.ctl .cap{font-size:12px;color:var(--muted);font-weight:600}
+.btns{display:flex;gap:6px}
+.btn,.seg button{font:inherit;font-size:14px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 12px;cursor:pointer;line-height:1.4}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn:disabled{opacity:.5;cursor:default}
+.seg{display:inline-flex}
+.seg button{border-radius:0;margin-left:-1px;position:relative}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#f7ebe4;color:var(--accent);font-weight:600;z-index:1}
+.check{display:flex;align-items:center;gap:6px;font-size:14px;padding:6px 0}
+.check input{accent-color:var(--accent);width:16px;height:16px;margin:0}
+.check.off{color:var(--muted)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:14px;align-items:start}
+@media (max-width:819px){.main{grid-template-columns:minmax(0,1fr)}}
+#diagram{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+#edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:1}
+#edges path{fill:none;stroke:#b9b2a2;stroke-width:1.4}
+#edges path.dash{stroke-dasharray:4 4}
+#edges path.on-request{stroke:var(--request);stroke-width:2.4}
+#edges path.on-response{stroke:var(--response);stroke-width:2.4}
+#edges path.on-event{stroke:var(--event);stroke-width:2.4}
+#edges path.on-error{stroke:var(--error);stroke-width:2.4}
+.axes{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--muted);margin-bottom:8px;position:relative}
+.axes b{color:var(--text)}
+.stage{position:relative;display:grid;grid-template-columns:minmax(112px,.78fr) minmax(244px,2fr) minmax(132px,1.02fr);column-gap:26px;row-gap:22px;align-items:start}
+.runner-row{grid-column:2;grid-row:2;display:flex;justify-content:flex-start}
+.runner-row .node{width:46%;min-width:128px;min-height:0}
+.group{border:1px dashed var(--border);background:var(--surface-2);border-radius:var(--radius);padding:8px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.group.core{background:#f4ebe3;border:1.5px solid #d8b9a5;border-style:solid}
+.group.domain{background:#e9eef4;border-color:#b9c8da}
+.ghead{display:flex;flex-direction:column;gap:2px;min-height:68px}
+.gname{font-size:12px;font-weight:700;color:var(--text);line-height:1.35}
+.gsub{font-size:11px;color:var(--muted);line-height:1.35}
+.gbadge{align-self:flex-start;font-size:11px;border-radius:6px;padding:0 6px;line-height:1.6;background:var(--surface);border:1px solid var(--border);color:var(--muted)}
+.gbadge.same{color:var(--response);border-color:var(--response);font-weight:700}
+.gbadge.swap{color:var(--accent);border-color:var(--accent);font-weight:700}
+.gbadge.warn{color:var(--error);border-color:var(--error);font-weight:700}
+.core-in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);column-gap:22px;align-items:stretch}
+.ports{display:flex;flex-direction:column;gap:14px}
+.node{font:inherit;text-align:left;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:7px 9px;cursor:pointer;color:var(--text);display:flex;flex-direction:column;gap:1px;min-height:62px;min-width:0;position:relative;z-index:2;overflow-wrap:anywhere}
+.node .nm{font-size:12.5px;font-weight:700;line-height:1.35}
+.node .sb{font-size:11px;color:var(--muted);line-height:1.35}
+.node.port{border-style:dashed;border-color:#b98b70;background:#fffaf6}
+.node.port .nm::before{content:"«port» ";font-weight:400;color:var(--muted);font-size:10.5px}
+.node.dim{opacity:.38}
+.node.warn{border-color:var(--error);border-style:dashed}
+.node.warn .sb{color:var(--error)}
+.node.selected{border:2px solid var(--accent);padding:6px 8px}
+.node.act-request{border:2px solid var(--request);background:#e8f0f9;padding:6px 8px}
+.node.act-response{border:2px solid var(--response);background:#e7f3ec;padding:6px 8px}
+.node.act-event{border:2px solid var(--event);background:#f0eaf8;padding:6px 8px}
+.node.act-error{border:2px solid var(--error);background:#fbe9e7;padding:6px 8px}
+.node.loop{justify-content:flex-start}
+.phases{list-style:none;margin:5px 0 0;padding:0;display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted);counter-reset:ph}
+.phases li{counter-increment:ph;padding:1px 5px;border-radius:5px;line-height:1.5}
+.phases li::before{content:counter(ph) ". "}
+.phases li.now{background:var(--accent);color:#fff;font-weight:700}
+.phases li.done{color:var(--text)}
+.note{position:relative;margin-top:10px;font-size:12.5px;border:1px solid var(--error);color:var(--error);background:#fdf3f1;border-radius:8px;padding:6px 10px}
+.legend{position:relative;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin-top:10px}
+.legend i{display:inline-block;width:18px;height:0;border-top:3px solid;vertical-align:middle;margin-right:5px}
+.legend i.d{border-top:2px dashed #9a927f}
+#token{position:absolute;left:0;top:0;width:14px;height:14px;border-radius:50%;margin:-7px 0 0 -7px;z-index:3;pointer-events:none;background:var(--request);border:2px solid #fff;display:none}
+
+/* 상세 */
+#detail{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 16px;min-width:0}
+#detail h2{font-size:16px;margin:0 0 2px}
+#detail .kind{font-size:12px;color:var(--muted);margin:0 0 8px}
+#detail p{margin:0 0 8px;font-size:14px}
+#detail pre,.tool pre{background:var(--code-bg);color:var(--code-text);font-family:var(--mono);font-size:12px;line-height:1.55;border-radius:8px;padding:10px 12px;margin:0 0 10px;overflow:auto;max-height:300px;white-space:pre;tab-size:4}
+#detail pre code,.tool pre code{font-family:inherit;background:none;padding:0;font-size:inherit}
+.cm{color:#9aa58b}
+.kv{font-size:13.5px;margin:0 0 4px}
+.kv b{display:inline-block;min-width:58px;color:var(--muted);font-weight:600}
+.libs{font-size:13px;border-top:1px solid var(--border);margin-top:8px;padding-top:8px}
+.libs code,.tool code,.sum code,#log code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border-radius:4px;padding:0 4px}
+.hint{color:var(--muted)}
+.rule{border-left:3px solid var(--accent);padding:2px 0 2px 10px;margin:8px 0;font-size:14px}
+
+/* 상태 */
+.below{margin-top:14px;display:grid;gap:14px}
+#state .srow{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:8px;font-size:13px}
+#state table{border-collapse:collapse;width:100%;font-size:13px}
+#state th,#state td{border-bottom:1px solid var(--border);padding:4px 8px;text-align:left;vertical-align:top}
+#state th{font-size:12px;color:var(--muted);font-weight:600}
+#state th.corecol,#state td.corecol{background:#f4ebe3}
+#state td.x,#state td.corecol{font-family:var(--mono);font-size:12.5px}
+#state tr.hl td{background:#fff3d6}
+#state tr.hl td.corecol{background:#f6dfc0}
+#state .tag{font-size:11px;background:var(--surface-2);border-radius:6px;padding:0 6px;margin-left:6px;white-space:nowrap}
+#state .meta{font-family:var(--mono);font-size:12px;background:var(--surface-2);border-radius:6px;padding:1px 8px}
+#state .meta.hl{background:#fff3d6;outline:1px solid #e0b453}
+#state .best{font-size:13px;margin-top:8px}
+#state .best code{font-family:var(--mono);font-size:12.5px}
+#state .foot{font-size:12px;color:var(--muted);margin:6px 0 0}
+#log{max-height:230px;overflow:auto;font-size:13px;display:flex;flex-direction:column;gap:2px}
+.log-line{display:grid;grid-template-columns:26px minmax(170px,240px) 1fr;gap:8px;padding:3px 6px;border-radius:6px;border-left:3px solid var(--border)}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px}
+.log-line .rt{font-weight:600;font-size:12.5px}
+.log-line .rt small{display:block;font-weight:400;color:var(--muted);font-size:11.5px}
+.log-line.request{border-left-color:var(--request)}
+.log-line.response{border-left-color:var(--response)}
+.log-line.event{border-left-color:var(--event)}
+.log-line.error{border-left-color:var(--error);background:#fdf3f1}
+.log-line.summary{border-left-color:var(--accent);background:var(--surface-2);font-weight:600}
+.log-empty{color:var(--muted);font-size:13px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:819px){.two{grid-template-columns:1fr}}
+.sum h3{font-size:15px;margin:0 0 4px}
+.sum p{margin:0;font-size:14px}
+.tool p{margin:0 0 8px;font-size:14px}
+.tool table{border-collapse:collapse;width:100%;font-size:13px;margin-bottom:10px}
+.tool th,.tool td{border-bottom:1px solid var(--border);padding:4px 8px;text-align:left;vertical-align:top}
+.tool th{font-size:12px;color:var(--muted)}
+.tool .two pre{max-height:none}
+.refs ul{margin:0;padding-left:18px;font-size:13.5px}
+a{color:var(--request)}
+@media (prefers-reduced-motion:reduce){#token{display:none!important}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Metaheuristic 프레임워크 <span class="en">탐색 루프 × 문제 도메인</span></h1>
+  <p class="lead">탐색 루프(알고리즘 코어)는 해가 무엇인지 모릅니다. 해를 만들고·바꾸고·채점하는 일은 포트 3개(Representation · Operators · Evaluator) 뒤의 도메인 어댑터가 맡습니다.</p>
+  <p class="ver">도구 대응은 DEAP 1.4.4 · pymoo 0.6.2 공식 문서 기준. GA의 "한 세대"는 자식 1개를 만들어 최악 개체와 바꾸는 steady-state 변형입니다. 다이어그램의 포트 이름과 코드는 구조를 보이기 위한 학습용 최소 프레임워크입니다.</p>
+</header>
+
+<section id="context" class="card" aria-label="적용된 패턴">
+  <span class="label" style="margin:0">적용된 패턴</span>
+  <span class="badge strong">Hexagonal (Ports &amp; Adapters)</span>
+  <span class="badge strong">Strategy</span>
+  <p class="why">코어가 정한 포트에 도메인별 어댑터를 꽂으므로 Hexagonal이고, 같은 포트를 쓰는 탐색 루프(GA·SA·PSO) 자체도 통째로 갈아 끼우므로 Strategy입니다 — 그래서 "문제"와 "알고리즘"이 서로 독립인 두 축이 됩니다.</p>
+</section>
+
+<section class="controls" aria-label="시뮬레이터 조작">
+  <div class="ctl"><span class="cap">실행</span>
+    <div class="btns">
+      <button type="button" class="btn primary" id="btn-order">한 세대 실행</button>
+      <button type="button" class="btn" id="btn-step">다음 단계</button>
+      <button type="button" class="btn" id="btn-reset">리셋</button>
+    </div>
+  </div>
+  <div class="ctl"><span class="cap">문제 도메인 (어댑터 축)</span>
+    <div class="seg" id="seg-domain">
+      <button type="button" data-toggle="domain" data-value="tsp" aria-pressed="true">TSP</button>
+      <button type="button" data-toggle="domain" data-value="knapsack" aria-pressed="false">배낭 문제</button>
+      <button type="button" data-toggle="domain" data-value="continuous" aria-pressed="false">연속 함수</button>
+    </div>
+  </div>
+  <div class="ctl"><span class="cap">알고리즘 (코어 축)</span>
+    <div class="seg" id="seg-algo">
+      <button type="button" data-toggle="algo" data-value="ga" aria-pressed="true">GA</button>
+      <button type="button" data-toggle="algo" data-value="sa" aria-pressed="false">SA</button>
+      <button type="button" data-toggle="algo" data-value="pso" aria-pressed="false">PSO</button>
+    </div>
+  </div>
+  <div class="ctl"><span class="cap">속도</span>
+    <div class="seg" id="speed">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+  </div>
+  <label class="check" id="fail-wrap"><input type="checkbox" id="chk-fail"><span id="fail-label">제약 위반 해 발생</span></label>
+</section>
+
+<div class="main">
+  <section aria-label="구조 다이어그램">
+    <div id="diagram">
+      <svg id="edges" aria-hidden="true">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#9a927f"/></marker>
+        </defs>
+        <g id="edge-lines"></g>
+      </svg>
+      <div class="axes" id="axes"></div>
+      <div class="stage">
+        <div class="group aux" style="grid-column:1;grid-row:1">
+          <div class="ghead"><span class="gname">부가 포트</span><span class="gsub">두 축 모두와 무관</span><span class="gbadge" id="gb-aux">공통</span></div>
+          <button type="button" class="node" data-node="term"><span class="nm">Termination</span><span class="sb">종료 조건 · MaxGen(1)</span></button>
+          <button type="button" class="node" data-node="logger"><span class="nm">Logger</span><span class="sb">세대별 기록</span></button>
+          <button type="button" class="node" data-node="rng"><span class="nm">RNG</span><span class="sb">난수원 · seed=1</span></button>
+        </div>
+
+        <div class="group core" style="grid-column:2;grid-row:1">
+          <div class="ghead"><span class="gname">알고리즘 코어 (탐색 루프)</span><span class="gsub">포트만 호출한다 · 해의 타입을 모른다</span><span class="gbadge" id="gb-core">—</span></div>
+          <div class="core-in">
+            <button type="button" class="node loop" data-node="loop"><span class="nm" id="nm-loop">GA 루프</span><span class="sb" id="sb-loop">개체군</span><ol class="phases" id="phases"></ol></button>
+            <div class="ports">
+              <button type="button" class="node port" data-node="p-rep"><span class="nm">Representation</span><span class="sb">생성 · 복사 · 복구</span></button>
+              <button type="button" class="node port" data-node="p-op"><span class="nm">Operators</span><span class="sb" id="sb-p-op">이웃 생성</span></button>
+              <button type="button" class="node port" data-node="p-eval"><span class="nm">Evaluator</span><span class="sb">해 → cost 숫자</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="group domain" style="grid-column:3;grid-row:1">
+          <div class="ghead"><span class="gname" id="gn-domain">문제 도메인 어댑터</span><span class="gsub">포트를 구현한다</span><span class="gbadge" id="gb-domain">—</span></div>
+          <button type="button" class="node" data-node="a-rep"><span class="nm" id="nm-a-rep"></span><span class="sb" id="sb-a-rep"></span></button>
+          <button type="button" class="node" data-node="a-op"><span class="nm" id="nm-a-op"></span><span class="sb" id="sb-a-op"></span></button>
+          <button type="button" class="node" data-node="a-eval"><span class="nm" id="nm-a-eval"></span><span class="sb" id="sb-a-eval"></span></button>
+          <button type="button" class="node" data-node="data"><span class="nm">문제 인스턴스</span><span class="sb" id="sb-data"></span></button>
+        </div>
+        <div class="runner-row">
+          <button type="button" class="node" data-node="runner"><span class="nm">Runner (조립 지점)</span><span class="sb" id="sb-runner">run(GA, TSP)</span></button>
+        </div>
+      </div>
+      <div class="note" id="compat" hidden></div>
+      <div class="legend">
+        <span><i style="border-color:var(--request)"></i>요청(호출)</span>
+        <span><i style="border-color:var(--response)"></i>응답(반환)</span>
+        <span><i style="border-color:var(--event)"></i>이벤트(기록)</span>
+        <span><i style="border-color:var(--error)"></i>실패·제약 위반</span>
+        <span><i class="d"></i>어댑터가 포트를 구현(의존 방향은 코어 쪽)</span>
+      </div>
+      <div id="token"></div>
+    </div>
+  </section>
+
+  <aside id="detail" aria-live="polite"></aside>
+</div>
+
+<div class="below">
+  <section id="state" class="card" aria-label="내부 상태"></section>
+
+  <section class="card" aria-label="단계별 로그">
+    <p class="label">단계별 로그</p>
+    <div id="log"></div>
+  </section>
+
+  <div class="two">
+    <section class="card sum">
+      <p class="label">장점</p>
+      <h3>문제 N개 × 알고리즘 M개를 N + M개의 코드로</h3>
+      <p>새 문제는 어댑터 3개(표현·연산자·평가)만 쓰면 기존 알고리즘을 전부 쓸 수 있고, 새 알고리즘은 코어 하나만 쓰면 기존 문제 전부에 돌려 볼 수 있습니다. 코어는 가짜 Evaluator로, 어댑터는 루프 없이 따로 테스트할 수 있어 "알고리즘이 틀렸나, 평가 함수가 틀렸나"를 분리해 볼 수 있습니다.</p>
+    </section>
+    <section class="card sum">
+      <p class="label">이럴 땐 오버엔지니어링</p>
+      <h3>문제도 하나, 알고리즘도 하나로 고정일 때</h3>
+      <p>풀 문제가 TSP 하나고 2-opt SA만 쓸 거라면 포트 3개는 읽을 파일만 늘립니다. 게다가 <code>evaluate(x) → float</code>라는 좁은 포트는 도메인 특화 최적화를 막습니다 — TSP의 swap은 바뀐 간선 몇 개만 다시 더하면 되는데(증분 평가, delta evaluation), 포트가 "해 전체 → 숫자"만 허용하면 매번 전체를 다시 계산해야 합니다. 이를 살리려면 <code>evaluate_delta(x, move)</code> 같은 구멍을 포트에 뚫어야 하고, 그만큼 추상화는 새어 나갑니다.</p>
+    </section>
+  </div>
+
+  <section class="card tool">
+    <p class="label">실제 도구</p>
+    <table>
+      <tr><th>이 화면의 박스</th><th>DEAP 1.4.4</th><th>pymoo 0.6.2</th></tr>
+      <tr><td>Representation</td><td><code>creator.create("Individual", list, fitness=…)</code> + <code>toolbox.register("individual" / "population", …)</code></td><td><code>Sampling</code> (<code>PermutationRandomSampling</code>, <code>BinaryRandomSampling</code>, <code>FloatRandomSampling</code>) + <code>Repair</code></td></tr>
+      <tr><td>Operators</td><td><code>toolbox.register("mate", tools.cxOrdered)</code>, <code>"mutate"</code> (<code>mutShuffleIndexes</code>, <code>mutFlipBit</code>, <code>mutGaussian</code>)</td><td><code>Crossover</code>·<code>Mutation</code> (<code>OrderCrossover</code>, <code>InversionMutation</code>, <code>TwoPointCrossover</code>, <code>BitflipMutation</code>, <code>SBX</code>, <code>PM</code>)</td></tr>
+      <tr><td>Evaluator</td><td><code>toolbox.register("evaluate", f)</code> — 튜플 반환, 방향은 <code>base.Fitness</code>의 <code>weights</code>. 패널티는 <code>tools.DeltaPenalty</code> 데코레이터</td><td><code>Problem</code> / <code>ElementwiseProblem</code>의 <code>_evaluate</code> — <code>out["F"]</code>(목적), <code>out["G"]</code>(제약, ≤ 0이면 만족). <code>Problem</code>은 <code>n_var</code>·<code>xl</code>·<code>xu</code>도 가져, 표현 정보 일부가 여기에 있다</td></tr>
+      <tr><td>알고리즘 코어</td><td><code>algorithms.eaSimple(population, toolbox, cxpb, mutpb, ngen)</code> 또는 toolbox만 호출하는 직접 쓴 루프. <code>eaSimple</code>은 세대 전체를 교체하고 <code>cxpb</code>·<code>mutpb</code> 확률로 연산자를 적용 — 이 화면의 steady-state GA(자식 1개 → 최악 개체와 교체)와 루프 모양이 다르다</td><td><code>GA(…)</code>, <code>PSO()</code> 같은 Algorithm 객체를 <code>minimize(problem, algorithm, termination, seed=1)</code>에 전달</td></tr>
+      <tr><td>부가 포트</td><td><code>ngen</code> 인자, <code>tools.Statistics</code>·<code>Logbook</code>·<code>HallOfFame</code>, 표준 <code>random</code> 모듈</td><td><code>('n_gen', 100)</code>·<code>DefaultSingleObjectiveTermination</code>, <code>Callback.notify(algorithm)</code>, <code>seed=</code></td></tr>
+    </table>
+    <div class="two">
+      <pre><code><span class="cm"># DEAP: 문자열 이름으로 toolbox에 등록 → 루프는 이름만 호출</span>
+creator.create("FitnessMin", base.Fitness, weights=(-1.0,))
+creator.create("Individual", list, fitness=creator.FitnessMin)
+toolbox = base.Toolbox()
+toolbox.register("mate", tools.cxOrdered)
+toolbox.register("mutate", tools.mutShuffleIndexes, indpb=0.05)
+toolbox.register("select", tools.selTournament, tournsize=3)
+toolbox.register("evaluate", tour_length)  <span class="cm"># (길이,) 튜플 반환</span></code></pre>
+      <pre><code><span class="cm"># pymoo: 연산자 객체를 Algorithm 생성자에 주입</span>
+algorithm = GA(pop_size=20,
+               sampling=PermutationRandomSampling(),
+               crossover=OrderCrossover(),
+               mutation=InversionMutation(),
+               eliminate_duplicates=True)
+res = minimize(problem, algorithm, termination, seed=1)
+<span class="cm"># problem 은 _evaluate 와 n_var · xl · xu(표현의 크기·범위)를 가진다</span></code></pre>
+    </div>
+    <p><b>Optuna와의 관계</b> — Optuna도 "탐색(Sampler) ↔ 평가(objective 함수)"를 나누지만, 표현(탐색 공간)을 어댑터로 미리 꽂는 대신 objective가 실행되는 도중에 <code>trial.suggest_*</code>로 정의합니다. 진화 알고리즘도 <code>NSGAIISampler</code>라는 Sampler의 하나로 들어가 있습니다. 대비: <a href="oss-13-optuna.html" target="_blank">oss-13-optuna.html</a></p>
+  </section>
+
+  <section class="card refs">
+    <p class="label">참고 출처</p>
+    <ul>
+      <li><a href="https://deap.readthedocs.io/en/master/overview.html" target="_blank" rel="noopener">DEAP 1.4.4 — Overview (creator, toolbox, 직접 쓴 진화 루프)</a></li>
+      <li><a href="https://deap.readthedocs.io/en/master/api/tools.html" target="_blank" rel="noopener">DEAP — tools API (cxOrdered, mutFlipBit, DeltaPenalty, Statistics …)</a></li>
+      <li><a href="https://deap.readthedocs.io/en/master/api/algo.html" target="_blank" rel="noopener">DEAP — algorithms API (eaSimple, varAnd)</a></li>
+      <li><a href="https://deap.readthedocs.io/en/master/tutorials/advanced/constraints.html" target="_blank" rel="noopener">DEAP — Constraint Handling (DeltaPenalty)</a></li>
+      <li><a href="https://pymoo.org/interface/problem.html" target="_blank" rel="noopener">pymoo 0.6.2 — Problem 정의 (_evaluate, out["F"], out["G"])</a> · <a href="https://pymoo.org/problems/definition.html" target="_blank" rel="noopener">Problem 인자 (n_var, xl, xu)</a></li>
+      <li><a href="https://pymoo.org/customization/permutation.html" target="_blank" rel="noopener">pymoo — Permutations (TSP: Sampling · Crossover · Mutation · Repair)</a></li>
+      <li><a href="https://pymoo.org/customization/binary.html" target="_blank" rel="noopener">pymoo — Binary Variable Problem (배낭)</a> · <a href="https://pymoo.org/constraints/index.html" target="_blank" rel="noopener">Constraint Handling</a></li>
+      <li><a href="https://pymoo.org/algorithms/soo/ga.html" target="_blank" rel="noopener">pymoo — GA</a> · <a href="https://pymoo.org/algorithms/soo/pso.html" target="_blank" rel="noopener">PSO</a> · <a href="https://pymoo.org/interface/callback.html" target="_blank" rel="noopener">Callback</a> · <a href="https://optuna.readthedocs.io/en/stable/reference/samplers/index.html" target="_blank" rel="noopener">Optuna samplers</a></li>
+    </ul>
+  </section>
+</div>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const f2=n=>(Math.abs(n)<0.005?0:n).toFixed(2);
+
+/* ───────── 문제 도메인 어댑터(이 JS 자체가 포트 구조를 따른다) ───────── */
+const D=[[0,2,9,10,7],[2,0,6,4,3],[9,6,0,8,5],[10,4,8,0,6],[7,3,5,6,0]];
+const KW=[4,3,2,5,1], KV=[10,7,4,12,2], CAP=9, PEN=10;
+const LO=-5.12, HI=5.12;
+const knap=x=>{let w=0,v=0;x.forEach((b,i)=>{if(b){w+=KW[i];v+=KV[i];}});return {w,v,over:Math.max(0,w-CAP)};};
+
+const DOMAINS={
+  tsp:{
+    label:'TSP', short:'TSP', repKind:'순열', hasVector:false,
+    repName:'PermutationRep', repSub:'순열 · list[int]',
+    opsName:'PermutationOps', opsSub:'OX 교차 · swap 변이',
+    evName:'TourLength', evSub:'경로 길이(최소화)',
+    dataSub:'도시 5개 · 거리 행렬 D',
+    failLabel:'제약 위반: 순열이 깨진 해',
+    init:[[3,1,4,0,2],[0,2,1,3,4],[1,0,3,2,4],[0,3,4,1,2]],
+    fmt:x=>'['+x.join(',')+']',
+    cost:x=>x.reduce((s,c,k)=>s+D[c][x[(k+1)%x.length]],0),
+    fc:c=>String(c),
+    explain(x){return '경로 길이 '+this.cost(x);},
+    violation:()=>null,
+    validMsg:'중복·누락 없는 순열, 그대로 반환',
+    repair(x){
+      const n=x.length, missing=[]; for(let c=0;c<n;c++) if(!x.includes(c)) missing.push(c);
+      if(!missing.length) return {x:x.slice(),changed:false};
+      const seen=new Set(), dup=[], miss0=missing.slice();
+      const y=x.map(c=>{ if(seen.has(c)){dup.push(c);return missing.shift();} seen.add(c);return c;});
+      return {x:y,changed:true,why:'도시 '+dup.join(',')+' 중복 · 도시 '+miss0.join(',')+' 누락 — 순열이 아니다',how:'중복된 자리를 빠진 도시로 교체'};
+    },
+    cross(a,b,s){ const keep=a.slice(s.i,s.j), rest=b.slice(s.j).concat(b.slice(0,s.j)).filter(c=>!keep.includes(c)), k=a.length-s.j;
+      return {x:rest.slice(k).concat(keep,rest.slice(0,k)),desc:'OX: A의 구간 ['+s.i+':'+s.j+']을 지키고 나머지는 B의 순서대로'}; },
+    badCross(a,b,s){ return {x:a.slice(0,s.cut).concat(b.slice(s.cut)),desc:'순열에 맞지 않는 1점 교차가 등록돼 있다(자리 '+s.cut+'에서 자름)'}; },
+    mutate(x,m){ const y=x.slice();
+      if(m.reset){ y[m.reset[0]]=m.reset[1]; return {x:y,desc:'순열에 맞지 않는 "임의 값 대입" 연산자가 등록돼 있다(자리 '+m.reset[0]+' ← 도시 '+m.reset[1]+')'}; }
+      const t=y[m.i]; y[m.i]=y[m.j]; y[m.j]=t; return {x:y,desc:'swap: 자리 '+m.i+' ↔ '+m.j}; },
+    discretize:'속도를 "swap 연산의 나열"로 다시 정의하고, 이동은 그 swap들을 차례로 적용하는 것으로 바꾼다',
+    failSum:'깨진 순열은 Representation.repair가 복구했고 코어·Evaluator는 그 사실을 모른다',
+    script:{
+      ga:{normal:{pairs:[[0,1],[2,3]],cx:{i:1,j:3},mut:{i:0,j:1}}, fail:{pairs:[[0,1],[2,3]],cx:{cut:2},bad:true,mut:{i:0,j:1}}},
+      sa:{start:0,T:10,u:0.35, normal:{mut:{i:0,j:1}}, fail:{mut:{reset:[1,2]}}}
+    }
+  },
+  knapsack:{
+    label:'배낭 문제', short:'배낭', repKind:'비트열', hasVector:false,
+    repName:'BitstringRep', repSub:'비트열 · list[0|1]',
+    opsName:'BitstringOps', opsSub:'1점 교차 · 비트 플립',
+    evName:'KnapsackValue', evSub:'−가치 + 용량 초과 패널티',
+    dataSub:'물건 5개 · 용량 9',
+    failLabel:'제약 위반: 배낭 용량 초과',
+    init:[[0,1,1,0,1],[1,0,1,0,0],[1,1,0,0,0],[0,0,0,1,1]],
+    fmt:x=>x.join(''),
+    cost:x=>{const k=knap(x);return -k.v+PEN*k.over;},
+    fc:c=>String(c),
+    explain(x){const k=knap(x);return k.over?('가치 '+k.v+' − 패널티 '+PEN+'×'+k.over+' = '+(k.v-PEN*k.over)+' · 무게 '+k.w+'/'+CAP+' 초과'):('가치 '+k.v+' · 무게 '+k.w+'/'+CAP);},
+    violation(x){const k=knap(x);return k.over?('무게 '+k.w+' > 용량 '+CAP+' (초과 '+k.over+') — Evaluator가 패널티 '+PEN+'×'+k.over+' = '+(PEN*k.over)+'을 더한다'):null;},
+    validMsg:'비트열은 어떤 값이든 구조상 유효, 그대로 반환(용량 제약은 Evaluator 몫)',
+    repair:x=>({x:x.slice(),changed:false}),
+    cross(a,b,s){ return {x:a.slice(0,s.cut).concat(b.slice(s.cut)),desc:'1점 교차: 앞 '+s.cut+'비트는 A, 나머지는 B'}; },
+    mutate(x,m){ const y=x.slice(); y[m.flip]^=1; return {x:y,desc:'비트 플립: 자리 '+m.flip}; },
+    discretize:'속도는 실수로 두고 sigmoid(v)를 "그 비트가 1일 확률"로 해석한다(binary PSO)',
+    failSum:'용량 초과 해는 Evaluator의 패널티로 cost가 나빠졌을 뿐, 코어는 제약이 있는지도 모른다. 대안은 Representation.repair에서 물건을 빼 용량 안으로 되돌리는 것',
+    script:{
+      ga:{normal:{pairs:[[0,1],[2,3]],cx:{cut:2},mut:{flip:3}}, fail:{pairs:[[0,1],[3,0]],cx:{cut:3},mut:{flip:4}}},
+      sa:{start:1,T:5,u:0.35, normal:{mut:{flip:1}}, fail:{mut:{flip:3}}}
+    }
+  },
+  continuous:{
+    label:'연속 함수 최적화', short:'연속 함수', repKind:'실수 벡터', hasVector:true,
+    repName:'RealVectorRep', repSub:'실수 벡터 · list[float]',
+    opsName:'RealVectorOps', opsSub:'산술 교차 · 가우시안 변이',
+    evName:'Rastrigin', evSub:'함수 값 f(x) (최소화)',
+    dataSub:'2차원 · 범위 [−5.12, 5.12]',
+    failLabel:'제약 위반: 탐색 범위 이탈',
+    init:[[0.31,-1.20],[2.10,0.95],[-0.80,0.40],[3.60,-2.70]],
+    psoInit:[[0.31,-1.20],[-0.80,0.40],[4.60,-2.70]],
+    fmt:x=>'['+x.map(f2).join(', ')+']',
+    cost:x=>10*x.length+x.reduce((s,v)=>s+v*v-10*Math.cos(2*Math.PI*v),0),
+    fc:c=>f2(c),
+    explain(x){return 'f(x) = '+f2(this.cost(x));},
+    violation:()=>null,
+    validMsg:'모든 좌표가 범위 안, 그대로 반환',
+    repair(x){
+      const y=x.map(v=>Math.min(Math.max(v,LO),HI)); const bad=x.map((v,i)=>v!==y[i]?('x'+i+' = '+f2(v)):null).filter(Boolean);
+      if(!bad.length) return {x:y,changed:false};
+      return {x:y,changed:true,why:bad.join(', ')+' — 탐색 범위 [−5.12, 5.12] 밖',how:'범위 밖 좌표를 경계값으로 자름(clip)'};
+    },
+    cross(a,b,s){ return {x:a.map((v,i)=>s.t*v+(1-s.t)*b[i]),desc:'산술 교차: t = '+s.t+' 로 두 부모를 섞음'}; },
+    mutate(x,m){ return {x:x.map((v,i)=>v+m.noise[i]),desc:'가우시안 변이(σ = '+m.sigma+'): 잡음 '+'['+m.noise.map(n=>(n>=0?'+':'')+f2(n)).join(', ')+']'}; },
+    discretize:'',
+    failSum:'범위를 벗어난 해는 Representation.repair가 경계로 잘랐고 코어·Evaluator는 그 사실을 모른다',
+    script:{
+      ga:{normal:{pairs:[[0,3],[1,2]],cx:{t:0.5},mut:{sigma:0.3,noise:[-0.18,0.10]}}, fail:{pairs:[[0,3],[1,2]],cx:{t:0.5},mut:{sigma:'2.0',noise:[4.30,-0.10]}}},
+      sa:{start:3,T:5,u:0.35, normal:{mut:{sigma:0.3,noise:[-0.55,-0.25]}}, fail:{mut:{sigma:'2.0',noise:[1.70,-0.25]}}},
+      pso:{w:0.7,c:1.5, normal:{r1:0.6,r2:0.4,v0:[[0,0],[0,0],[0,0]]}, fail:{r1:0.6,r2:0.05,v0:[[0,0],[0,0],[1.5,0.2]]}}
+    }
+  }
+};
+
+const ALGOS={
+  ga:{label:'GA', name:'GA 루프', sub:'개체군 4개', phases:['초기화','평가','선택','교차 · 변이','복구 · 재평가','교체','종료 확인'], pop:'개체군'},
+  sa:{label:'SA', name:'SA 루프', sub:'해 1개 · 온도 T', phases:['초기 해','평가','이웃 이동','복구 · 재평가','수락 판정(T)','냉각','종료 확인'], pop:'현재 해 1개'},
+  pso:{label:'PSO', name:'PSO 루프', sub:'입자 3개 · 속도 v', phases:['입자 초기화','평가','속도 갱신','위치 이동','복구 · 재평가','pbest · gbest','종료 확인'], pop:'입자 떼'}
+};
+
+/* ───────── 상태 ───────── */
+let domain='tsp', algo='ga', lastChanged=null;
+let steps=[], summary='', idx=0, timer=null, playing=false, selected=null;
+const SPEED={slow:1400,normal:800,fast:400}; let speed='normal';
+const chk=$('#chk-fail');
+const incompatible=()=>algo==='pso' && !DOMAINS[domain].hasVector;
+const failOn=()=>chk.checked && !chk.disabled;
+
+/* ───────── 단계 생성: 코어 로직은 d(도메인 어댑터)의 메서드만 호출한다 ───────── */
+function build(){
+  const d=DOMAINS[domain], fail=failOn(), st=[];
+  const cur={rows:[],meta:[],best:null};
+  const P=(from,to,kind,text,o)=>{ st.push(Object.assign({from,to,kind,text},o||{},{state:JSON.parse(JSON.stringify(cur))})); cur.rows.forEach(r=>{r.hl=false;}); cur.meta.forEach(m=>{m.hl=false;}); };
+  const row=(n,x,ev)=>({n,x:d.fmt(x),cost:ev?d.fc(d.cost(x)):'—',note:ev?d.explain(x):'미평가',tag:'',hl:true});
+  const setMeta=(k,v)=>{const m=cur.meta.find(m=>m.k===k); if(m){m.v=v;m.hl=true;} else cur.meta.push({k,v,hl:true});};
+  const setBest=(x)=>{cur.best={x:d.fmt(x),cost:d.fc(d.cost(x)),note:d.explain(x)};};
+  const A=ALGOS[algo];
+  let sum='';
+
+  // 공통 조각: 복구, 평가
+  function repairStep(x,who,phase,onFix){
+    const r=d.repair(x);
+    if(!r.changed){ P('loop','a-rep','request','rep.repair('+who+') — '+d.validMsg,{via:'p-rep',phase}); return x; }
+    P('loop','a-rep','error','rep.repair('+who+') — 제약 위반 감지: '+r.why,{via:'p-rep',phase});
+    onFix(r.x);
+    P('a-rep','loop','response','복구된 해 '+d.fmt(r.x)+' 반환 — '+r.how+'. 코어는 무엇이 고쳐졌는지 모른다',{via:'p-rep',phase});
+    return r.x;
+  }
+  function evalStep(x,who,phase,onDone){
+    P('loop','a-eval','request','ev.evaluate('+who+' = '+d.fmt(x)+')',{via:'p-eval',phase});
+    onDone();
+    const v=d.violation(x);
+    if(v) P('a-eval','loop','error','제약 위반: '+v+' → cost '+d.fc(d.cost(x))+' 반환',{via:'p-eval',phase});
+    else P('a-eval','loop','response','cost '+d.fc(d.cost(x))+' 반환 ('+d.explain(x)+')',{via:'p-eval',phase});
+  }
+  function finish(bestX,phaseEnd){
+    P('loop','term','request','term.should_stop(gen=1, best_cost='+d.fc(d.cost(bestX))+')',{phase:phaseEnd});
+    P('term','loop','response','True — MaxGen(1) 도달. 종료 조건은 숫자만 보고 해의 내용은 보지 않는다',{phase:phaseEnd});
+    P('loop','runner','response','최고 해 반환: '+d.fmt(bestX)+' (cost '+d.fc(d.cost(bestX))+')',{phase:99});
+  }
+
+  P('runner','loop','request','run('+A.label+', '+d.label+') — 코어는 포트 구현체(rep, ops, ev)와 부가 포트(term, log, rng)를 인자로 받는다. 어떤 문제인지는 모른다',{phase:-1});
+
+  if(algo==='ga'){
+    const sc=d.script.ga[fail?'fail':'normal'];
+    const pop=d.init.map(x=>x.slice());
+    cur.meta=[{k:'세대',v:'0'},{k:'개체군 크기',v:'4'}];
+    cur.rows=pop.map((x,i)=>row('P'+i,x,false));
+    P('loop','a-rep','request','rep.random(rng) × 4 — 초기 개체군. '+d.repKind+' 4개가 돌아오지만 코어에게는 속을 모르는 값이다',{via:'p-rep',phase:0});
+    P('loop','a-eval','request','ev.evaluate(x) × 4 — 해를 그대로 넘겨 채점을 맡긴다',{via:'p-eval',phase:1});
+    cur.rows=pop.map((x,i)=>row('P'+i,x,true));
+    let bi=0; pop.forEach((x,i)=>{ if(d.cost(x)<d.cost(pop[bi])) bi=i; }); setBest(pop[bi]);
+    P('a-eval','loop','response','cost 4개 반환: '+pop.map(x=>d.fc(d.cost(x))).join(', ')+' — 코어가 보는 것은 이 숫자뿐(작을수록 좋음)',{via:'p-eval',phase:1});
+    const pick=p=>d.cost(pop[p[0]])<=d.cost(pop[p[1]])?p[0]:p[1];
+    const a=pick(sc.pairs[0]), b=pick(sc.pairs[1]);
+    cur.rows[a].tag='부모 A'; cur.rows[a].hl=true; cur.rows[b].tag='부모 B'; cur.rows[b].hl=true;
+    P('loop','rng','request','선택(코어 내부 로직): rng로 후보를 뽑아 토너먼트 — (P'+sc.pairs[0].join(' vs P')+') → P'+a+', (P'+sc.pairs[1].join(' vs P')+') → P'+b+'. cost 비교만 한다',{phase:2});
+    const cr=(sc.bad&&d.badCross)?d.badCross(pop[a],pop[b],sc.cx):d.cross(pop[a],pop[b],sc.cx);
+    let child=cr.x;
+    cur.rows.push(row('자식',child,false));
+    P('loop','a-op',sc.bad?'error':'request','ops.crossover(P'+a+', P'+b+') → '+d.fmt(child)+' · '+cr.desc,{via:'p-op',phase:3});
+    const mu=d.mutate(child,sc.mut); child=mu.x;
+    cur.rows[4]=row('자식',child,false);
+    P('loop','a-op','request','ops.mutate(자식) → '+d.fmt(child)+' · '+mu.desc,{via:'p-op',phase:3});
+    child=repairStep(child,'자식',4,x=>{cur.rows[4]=row('자식',x,false);cur.rows[4].tag='복구됨';});
+    evalStep(child,'자식',4,()=>{const t=cur.rows[4].tag;cur.rows[4]=row('자식',child,true);cur.rows[4].tag=t;});
+    let wi=0; pop.forEach((x,i)=>{ if(d.cost(x)>d.cost(pop[wi])) wi=i; });
+    const cc=d.cost(child), wc=d.cost(pop[wi]);
+    cur.rows.forEach(r=>{ if(r.tag.indexOf('부모')===0) r.tag=''; });
+    let rep;
+    if(cc<wc){ pop[wi]=child; cur.rows[wi]=row('P'+wi,child,true); cur.rows[wi].tag='← 자식'; cur.rows.pop(); rep='자식 cost '+d.fc(cc)+' < 최악 P'+wi+' cost '+d.fc(wc)+' → P'+wi+' 자리에 넣는다'; }
+    else { cur.rows[4].tag='탈락'; cur.rows[4].hl=true; rep='자식 cost '+d.fc(cc)+' ≥ 최악 P'+wi+' cost '+d.fc(wc)+' → 버린다'; }
+    bi=0; pop.forEach((x,i)=>{ if(d.cost(x)<d.cost(pop[bi])) bi=i; }); setBest(pop[bi]); setMeta('세대','1');
+    P('loop','logger','event','교체(코어 내부 로직): '+rep+'. log.record(gen=1, best_cost='+d.fc(d.cost(pop[bi]))+')',{phase:5});
+    finish(pop[bi],6);
+    sum='결과: GA 한 스텝 완료(steady-state 변형 — 자식 1개를 만들어 최악 개체와 교체) · 최고 해 '+d.fmt(pop[bi])+' ('+d.explain(pop[bi])+')'+(cc<wc?' · 자식이 개체군에 들어갔다':' · 자식은 탈락')+(fail?' · '+d.failSum:' · 코어 코드에는 "'+d.repKind+'"이라는 단어가 한 번도 나오지 않았다');
+  }
+  else if(algo==='sa'){
+    const S=d.script.sa, sc=S[fail?'fail':'normal'];
+    let x=d.init[S.start].slice(); const T=S.T;
+    cur.meta=[{k:'반복',v:'0'},{k:'온도 T',v:f2(T)}];
+    cur.rows=[row('현재 해',x,false)];
+    P('loop','a-rep','request','rep.random(rng) — 초기 해 1개. '+d.repKind+'이 돌아오지만 코어에게는 속을 모르는 값이다',{via:'p-rep',phase:0});
+    P('loop','a-eval','request','ev.evaluate(현재 해 = '+d.fmt(x)+')',{via:'p-eval',phase:1});
+    cur.rows=[row('현재 해',x,true)]; setBest(x);
+    P('a-eval','loop','response','cost '+d.fc(d.cost(x))+' 반환 ('+d.explain(x)+') — 코어가 보는 것은 이 숫자뿐',{via:'p-eval',phase:1});
+    const mu=d.mutate(x,sc.mut); let cand=mu.x;
+    cur.rows.push(row('후보 해',cand,false));
+    P('loop','a-op',sc.mut.reset?'error':'request','ops.mutate(rep.copy(현재 해)) → '+d.fmt(cand)+' · '+mu.desc+' — SA의 "이웃 이동"은 GA의 변이와 같은 포트 메서드',{via:'p-op',phase:2});
+    cand=repairStep(cand,'후보 해',3,y=>{cur.rows[1]=row('후보 해',y,false);cur.rows[1].tag='복구됨';});
+    evalStep(cand,'후보 해',3,()=>{const t=cur.rows[1].tag;cur.rows[1]=row('후보 해',cand,true);cur.rows[1].tag=t;});
+    const c0=d.cost(x), c1=d.cost(cand), delta=c1-c0, p=Math.exp(-delta/T);
+    let acc, why;
+    if(delta<=0){ acc=true; why='Δ = '+d.fc(delta)+' ≤ 0 (나빠지지 않음) → 무조건 수락'; }
+    else { acc=S.u<p; why='Δ = +'+d.fc(delta)+' (나빠짐) → exp(−Δ/T) = '+f2(p)+', 난수 u = '+S.u+(acc?' < '+f2(p)+' → 나쁜 해인데도 수락':' ≥ '+f2(p)+' → 거절'); }
+    const best=(c1<c0&&acc)?cand:x;
+    if(acc){ x=cand; cur.rows=[row('현재 해',x,true)]; cur.rows[0].tag='← 후보 수락'; } else { cur.rows[1].tag='거절'; cur.rows[1].hl=true; }
+    P('loop','rng','request','수락 판정(코어 내부 로직): '+why+'. 온도와 cost 숫자만 쓴다',{phase:4});
+    setMeta('온도 T',f2(T*0.9)); setMeta('반복','1'); setBest(best);
+    P('loop','logger','event','냉각(코어 내부 로직): T ← 0.9 × '+f2(T)+' = '+f2(T*0.9)+'. log.record(gen=1, best_cost='+d.fc(d.cost(best))+')',{phase:5});
+    finish(best,6);
+    sum='결과: SA 한 번의 이동 완료 · 후보 '+(acc?'수락':'거절')+' · 현재 해 '+d.fmt(x)+' ('+d.explain(x)+') · 지금까지 최고 cost '+d.fc(d.cost(best))+(fail?' · '+d.failSum:' · 도메인 어댑터는 GA 때와 한 글자도 다르지 않다');
+  }
+  else { // PSO
+    const vec=d.hasVector;
+    const xs=(vec?d.psoInit:d.init.slice(0,3)).map(x=>x.slice());
+    cur.meta=[{k:'반복',v:'0'},{k:'입자 수',v:'3'},{k:'w, c1, c2',v:'0.7, 1.5, 1.5'}];
+    cur.rows=xs.map((x,i)=>row('입자 '+i,x,false));
+    P('loop','a-rep','request','rep.random(rng) × 3 — 입자의 초기 위치. 속도 v는 포트가 아니라 코어가 직접 들고 있는 상태다',{via:'p-rep',phase:0});
+    P('loop','a-eval','request','ev.evaluate(x) × 3',{via:'p-eval',phase:1});
+    let g=0; xs.forEach((x,i)=>{ if(d.cost(x)<d.cost(xs[g])) g=i; });
+    cur.rows=xs.map((x,i)=>{const r=row('입자 '+i,x,true); if(i===g) r.tag='gbest'; return r;}); setBest(xs[g]);
+    P('a-eval','loop','response','cost 3개 반환: '+xs.map(x=>d.fc(d.cost(x))).join(', ')+' → pbest = 자기 자신, gbest = 입자 '+g,{via:'p-eval',phase:1});
+    if(!vec){
+      P('loop','rng','request','r1 = 0.60, r2 = 0.40 — 속도 갱신에 쓸 난수',{phase:2});
+      P('loop','a-op','error','ops.difference(pbest, x) 호출 — 속도 갱신식 v ← w·v + c1·r1·(pbest − x) + c2·r2·(gbest − x)에는 해끼리의 "뺄셈"이 필요한데, '+d.repKind+'에는 그런 연산이 없다',{via:'p-op',phase:2});
+      P('a-op','loop','error','AttributeError — '+d.opsName+'에는 difference 메서드가 없다(crossover · mutate만 구현). 이 표현에는 별도의 이산화 연산자가 필요: '+d.discretize,{via:'p-op',phase:2});
+      P('loop','runner','error','실행 중단 — 포트 3개만으로는 PSO × '+d.repKind+' 조합을 돌릴 수 없다',{phase:99});
+      sum='결과: 실행 불가 · PSO는 "해의 차이 · 속도"라는 연속 공간의 구조를 요구한다. '+d.repKind+'에서는 Operators 어댑터에 difference · move를 새로 쓰는 것만으로는 부족할 수 있다. 코어가 속도 v에 스칼라곱·덧셈(w·v + c1·r1·diff)을 직접 하므로, 속도가 실수 벡터가 아니게 되면(예: swap의 나열) scale · add도 포트로 빼거나 코어를 고쳐야 한다 — "어댑터 불변"뿐 아니라 "코어는 해의 타입을 모른다"도 PSO에서는 깨진다. 알고리즘 축과 표현 축은 완전히 독립이 아니다';
+    } else {
+      const S=d.script.pso, sc=S[fail?'fail':'normal'];
+      const vs=sc.v0.map(v=>v.slice()), pb=xs.map(x=>x.slice()), gx=xs[g].slice();
+      const fv=v=>'['+v.map(n=>(n>=0?'+':'')+f2(n)).join(', ')+']';
+      const noteV=i=>'v = '+fv(vs[i])+' · pbest cost '+d.fc(d.cost(pb[i]));
+      cur.rows.forEach((r,i)=>{r.note=noteV(i);r.hl=false;});
+      P('loop','rng','request','r1 = '+f2(sc.r1)+', r2 = '+f2(sc.r2)+' — 속도 갱신에 쓸 난수(단순화: 모든 입자에 같은 값)',{phase:2});
+      xs.forEach((x,i)=>{ vs[i]=vs[i].map((v,k)=>S.w*v+S.c*sc.r1*(pb[i][k]-x[k])+S.c*sc.r2*(gx[k]-x[k])); });
+      cur.rows.forEach((r,i)=>{r.note=noteV(i);r.hl=true;});
+      P('loop','a-op','request','ops.difference(pbest, x), ops.difference(gbest, x) × 3 — 해끼리의 "차이"를 받아 코어가 v ← w·v + c1·r1·(pbest − x) + c2·r2·(gbest − x) 계산. 실수 벡터라서 가능한 연산',{via:'p-op',phase:2});
+      xs.forEach((x,i)=>{ xs[i]=x.map((v,k)=>v+vs[i][k]); });
+      cur.rows=xs.map((x,i)=>{const r=row('입자 '+i,x,false); r.note=noteV(i); return r;});
+      P('loop','a-op','request','ops.move(x, v) × 3 → 새 위치 '+xs.map(d.fmt).join(', '),{via:'p-op',phase:3});
+      const bad=xs.map((x,i)=>d.repair(x).changed?i:-1).filter(i=>i>=0);
+      if(!bad.length) P('loop','a-rep','request','rep.repair(x) × 3 — '+d.validMsg,{via:'p-rep',phase:4});
+      else { const i=bad[0], r=d.repair(xs[i]);
+        P('loop','a-rep','error','rep.repair(입자 '+i+') — 제약 위반 감지: '+r.why,{via:'p-rep',phase:4});
+        xs[i]=r.x; cur.rows[i]=row('입자 '+i,xs[i],false); cur.rows[i].note=noteV(i); cur.rows[i].tag='복구됨';
+        P('a-rep','loop','response','복구된 위치 '+d.fmt(r.x)+' 반환 — '+r.how+'. 코어는 무엇이 고쳐졌는지 모른다',{via:'p-rep',phase:4}); }
+      P('loop','a-eval','request','ev.evaluate(x) × 3 — 새 위치를 채점',{via:'p-eval',phase:4});
+      cur.rows.forEach((r,i)=>{r.cost=d.fc(d.cost(xs[i]));r.hl=true;});
+      P('a-eval','loop','response','cost 3개 반환: '+xs.map(x=>d.fc(d.cost(x))).join(', '),{via:'p-eval',phase:4});
+      const improved=[]; xs.forEach((x,i)=>{ if(d.cost(x)<d.cost(pb[i])){ pb[i]=x.slice(); improved.push(i);} });
+      let gb=gx; pb.forEach(x=>{ if(d.cost(x)<d.cost(gb)) gb=x; });
+      cur.rows.forEach((r,i)=>{ r.note=noteV(i); r.tag=(pb[i]===gb||(d.cost(pb[i])===d.cost(gb)))?'gbest':(r.tag==='복구됨'?'복구됨':''); r.hl=improved.includes(i); });
+      setBest(gb); setMeta('반복','1');
+      P('loop','logger','event','pbest · gbest 갱신(코어 내부 로직): '+(improved.length?'입자 '+improved.join(', ')+'의 pbest 개선':'개선된 입자 없음')+' · gbest cost '+d.fc(d.cost(gb))+'. log.record(gen=1, …)',{phase:5});
+      finish(gb,6);
+      sum='결과: PSO 한 번의 갱신 완료 · gbest '+d.fmt(gb)+' ('+d.explain(gb)+')'+(fail?' · '+d.failSum:' · Representation · Evaluator 어댑터는 GA · SA 때와 같고, Operators에는 difference · move 두 메서드가 더 필요했다');
+    }
+  }
+  steps=st; summary=sum;
+}
+
+/* ───────── 상세 패널 내용 ───────── */
+const py=s=>esc(s).replace(/(#[^\n]*)/g,'<span class="cm">$1</span>');
+const CODE={
+  runner:()=>{
+    const d=DOMAINS[domain];
+    const prob={tsp:['PermutationRep(n=5)','PermutationOps()','TourLength(D)'],knapsack:['BitstringRep(n=5)','BitstringOps()','KnapsackValue(w, v, cap=9)'],continuous:['RealVectorRep(2, -5.12, 5.12)','RealVectorOps()','Rastrigin()']}[domain];
+    const al={ga:'GA(pop_size=4)',sa:'SA(T0='+(d.script.sa.T)+', alpha=0.9)',pso:'PSO(n=3, w=0.7, c1=1.5, c2=1.5)'}[algo];
+    return '# 문제 축: 도메인 어댑터 3개\nrep, ops, ev = '+prob[0]+', \\\n    '+prob[1]+', '+prob[2]+'\n# 알고리즘 축: 코어 하나\nalgo = '+al+'\n# 두 축은 여기서만 만난다(조립 지점)\nbest = run(algo, rep, ops, ev, term=MaxGen(1),\n           log=ConsoleLog(), rng=random.Random(1))';
+  },
+  loop:()=>({
+    ga:'def step(self, pop, rep, ops, ev, rng):      # steady-state GA: 자식 1개\n    a, b = self.tournament(pop, rng)         # 코어 내부: cost만 비교\n    child = ops.crossover(a.x, b.x, rng)\n    child = ops.mutate(child, rng)\n    child = rep.repair(child)                # 구조가 깨졌으면 복구\n    cost = ev.evaluate(child)\n    worst = max(pop, key=lambda s: s.cost)\n    if cost < worst.cost:                    # 교체\n        worst.x, worst.cost = child, cost',
+    sa:'def step(self, cur, rep, ops, ev, rng):      # SA 한 번의 이동\n    cand = rep.repair(ops.mutate(rep.copy(cur.x), rng))\n    cost = ev.evaluate(cand)\n    delta = cost - cur.cost\n    # 나빠져도 확률적으로 수락 — 온도 T가 높을수록 잘 받는다\n    if delta <= 0 or rng.random() < math.exp(-delta / self.T):\n        cur.x, cur.cost = cand, cost\n    self.T *= self.alpha                     # 냉각',
+    pso:'def step(self, swarm, gbest, rep, ops, ev, rng):   # PSO 한 번의 갱신\n    for p in swarm:\n        r1, r2 = rng.random(), rng.random()\n        # 해끼리의 "차이"가 필요 — 순열·비트열에는 없는 연산\n        p.v = (self.w * p.v     # 코어가 v에 직접 *, + → v는 실수 벡터라고 가정\n               + self.c1 * r1 * ops.difference(p.best_x, p.x)\n               + self.c2 * r2 * ops.difference(gbest.x, p.x))\n        p.x = rep.repair(ops.move(p.x, p.v))\n        p.cost = ev.evaluate(p.x)'
+  })[algo],
+  'p-rep':()=>'S = TypeVar("S")              # 해의 타입 — 코어는 끝까지 모른다\n\nclass Representation(Protocol[S]):\n    def random(self, rng) -> S: ...       # 해 하나 생성\n    def copy(self, x: S) -> S: ...\n    # 구조가 깨진 해를 유효한 해로 되돌린다(아니면 그대로)\n    def repair(self, x: S) -> S: ...\n    def decode(self, x: S) -> str: ...    # 로그용 문자열',
+  'p-op':()=>'class Operators(Protocol[S]):\n    def crossover(self, a: S, b: S, rng) -> S: ...   # GA\n    def mutate(self, x: S, rng) -> S: ...            # GA 변이 = SA 이웃 이동\n\n# PSO만 추가로 요구하는 능력 — 모든 표현이 줄 수는 없다\nclass VectorOperators(Operators[S], Protocol):\n    def difference(self, a: S, b: S) -> "Velocity": ...\n    def move(self, x: S, v: "Velocity") -> S: ...',
+  'p-eval':()=>'class Evaluator(Protocol[S]):\n    # 해 → 숫자 하나. 작을수록 좋다(최대화 문제는 부호 반전).\n    # 제약 위반을 패널티로 섞을지는 구현체가 정한다\n    def evaluate(self, x: S) -> float: ...\n\n# 코어가 해에 대해 할 수 있는 일은 이 숫자의 비교뿐\ndef better(a: float, b: float) -> bool:\n    return a < b',
+  term:()=>'class Termination(Protocol):\n    def should_stop(self, gen: int, best_cost: float) -> bool: ...\n\nclass MaxGen:                       # 구현 예: 세대 수 제한\n    def __init__(self, n): self.n = n\n    def should_stop(self, gen, best_cost):\n        # 해가 무엇인지 볼 필요가 없다 — 숫자 두 개면 충분\n        return gen >= self.n',
+  logger:()=>'class Logger(Protocol):\n    def record(self, gen: int, best_cost: float, text: str) -> None: ...\n\nclass ConsoleLog:                   # 구현 예\n    def record(self, gen, best_cost, text):\n        # text 는 rep.decode(best) 의 결과 — 로거도 표현을 모른다\n        print(f"gen={gen} best={best_cost:.2f} {text}")',
+  rng:()=>'import random\n\nrng = random.Random(1)        # 시드 고정 → 같은 실행을 재현\n# 코어는 rng 를 받아 포트에 넘겨준다\nx = rep.random(rng)\ny = ops.mutate(x, rng)        # 어댑터가 전역 random 을 쓰지 않게\nu = rng.random()              # 코어 자신도 선택·수락 판정에 사용',
+  'a-rep':()=>({
+    tsp:'class PermutationRep:                 # Representation 포트 구현\n    def __init__(self, n): self.n = n\n    def random(self, rng):\n        return rng.sample(range(self.n), self.n)\n    def copy(self, x): return x[:]\n    def repair(self, x):              # 중복 도시를 빠진 도시로 교체\n        missing = [c for c in range(self.n) if c not in x]\n        seen = set()\n        return [c if c not in seen and not seen.add(c)\n                else missing.pop(0) for c in x]',
+    knapsack:'class BitstringRep:                   # Representation 포트 구현\n    def __init__(self, n): self.n = n\n    def random(self, rng):\n        return [rng.randint(0, 1) for _ in range(self.n)]\n    def copy(self, x): return x[:]\n    def repair(self, x):\n        # 어떤 비트열이든 구조상 유효 → 할 일이 없다.\n        # 용량 제약은 Evaluator(패널티)가 맡는다\n        return x',
+    continuous:'class RealVectorRep:                  # Representation 포트 구현\n    def __init__(self, n, lo, hi):\n        self.n, self.lo, self.hi = n, lo, hi\n    def random(self, rng):\n        return [rng.uniform(self.lo, self.hi) for _ in range(self.n)]\n    def copy(self, x): return x[:]\n    def repair(self, x):              # 범위 밖 좌표를 경계로 자른다\n        return [min(max(xi, self.lo), self.hi) for xi in x]'
+  })[domain],
+  'a-op':()=>({
+    tsp:'class PermutationOps:                 # Operators 포트 구현\n    def crossover(self, a, b, rng):   # 순서 교차(OX)\n        i, j = sorted(rng.sample(range(len(a)), 2))\n        keep = a[i:j]\n        rest = [c for c in b[j:] + b[:j] if c not in keep]\n        k = len(a) - j                # 구간 뒤쪽부터 채운다\n        return rest[k:] + keep + rest[:k]\n    def mutate(self, x, rng):         # swap 변이\n        i, j = rng.sample(range(len(x)), 2)\n        x[i], x[j] = x[j], x[i]; return x',
+    knapsack:'class BitstringOps:                   # Operators 포트 구현\n    def crossover(self, a, b, rng):   # 1점 교차\n        k = rng.randrange(1, len(a))\n        return a[:k] + b[k:]\n    def mutate(self, x, rng):         # 비트 플립(한 비트)\n        k = rng.randrange(len(x))\n        x[k] ^= 1\n        return x',
+    continuous:'class RealVectorOps:                  # Operators 포트 구현\n    def crossover(self, a, b, rng):   # 산술 교차\n        t = rng.random()\n        return [t * ai + (1 - t) * bi for ai, bi in zip(a, b)]\n    def mutate(self, x, rng, sigma=0.3):      # 가우시안 변이\n        return [xi + rng.gauss(0, sigma) for xi in x]\n    # PSO가 요구하는 두 연산 — 실수 벡터에서는 뺄셈·덧셈 그대로\n    def difference(self, a, b): return np.subtract(a, b)\n    def move(self, x, v): return list(np.add(x, v))'
+  })[domain],
+  'a-eval':()=>({
+    tsp:'class TourLength:                     # Evaluator 포트 구현\n    def __init__(self, D): self.D = D # 거리 행렬\n    def evaluate(self, tour):\n        n = len(tour)\n        # 마지막 도시에서 출발 도시로 돌아오는 구간까지 더한다\n        return sum(self.D[tour[k]][tour[(k + 1) % n]]\n                   for k in range(n))',
+    knapsack:'class KnapsackValue:                  # Evaluator 포트 구현\n    def __init__(self, w, v, cap, penalty=10):\n        self.w, self.v, self.cap, self.penalty = w, v, cap, penalty\n    def evaluate(self, x):\n        weight = sum(wi for wi, b in zip(self.w, x) if b)\n        value = sum(vi for vi, b in zip(self.v, x) if b)\n        over = max(0, weight - self.cap)      # 용량 초과분\n        # 최대화 → 부호 반전, 위반은 패널티로 나쁘게\n        return -value + self.penalty * over',
+    continuous:'class Rastrigin:                      # Evaluator 포트 구현\n    def evaluate(self, x):\n        # 지역 최솟값이 많은 시험 함수. 최솟값은 원점에서 0\n        return 10 * len(x) + sum(\n            xi * xi - 10 * math.cos(2 * math.pi * xi)\n            for xi in x)'
+  })[domain],
+  data:()=>({
+    tsp:'# 도시 5개의 대칭 거리 행렬 — 이 화면의 고정 예시 데이터\nD = [[ 0,  2,  9, 10,  7],\n     [ 2,  0,  6,  4,  3],\n     [ 9,  6,  0,  8,  5],\n     [10,  4,  8,  0,  6],\n     [ 7,  3,  5,  6,  0]]\n# 어댑터만 D를 안다. 코어에는 전달되지 않는다\nev = TourLength(D)',
+    knapsack:'# 물건 5개 — 이 화면의 고정 예시 데이터\nweights = [4, 3, 2, 5, 1]\nvalues = [10, 7, 4, 12, 2]\ncapacity = 9\n# 예: 10110 → 무게 4 + 2 + 5 = 11 > 9 (용량 초과)\nev = KnapsackValue(weights, values, capacity, penalty=10)',
+    continuous:'# 2차원 Rastrigin 함수와 탐색 범위 — 이 화면의 고정 예시 데이터\nn_var = 2\nlo, hi = -5.12, 5.12\nrep = RealVectorRep(n_var, lo, hi)\nev = Rastrigin()\n# 최적해는 x = [0, 0], f(x) = 0'
+  })[domain]
+};
+const INFO={
+  runner:{name:()=>'Runner (조립 지점)',kind:'바깥 · 두 축을 조립',
+    role:()=>'문제 축(어댑터 3개)과 알고리즘 축(코어 하나)을 골라 <code>run()</code>에 넘기는 유일한 곳입니다. 도메인이나 알고리즘을 바꿀 때 고치는 코드는 여기의 한두 줄뿐입니다. 지금 조합: <b>'+ALGOS[algo].label+' × '+DOMAINS[domain].label+'</b>.',
+    knows:'어떤 구현체를 쓸지(구체 클래스 이름)', unknown:'탐색이 어떻게 진행되는지, 해가 어떻게 채점되는지',
+    lib:'DEAP: toolbox에 등록한 뒤 <code>algorithms.eaSimple(pop, toolbox, …)</code> 호출부 · pymoo: <code>minimize(problem, algorithm, termination, seed=1)</code>'},
+  loop:{name:()=>ALGOS[algo].name+' (알고리즘 코어)',kind:'코어 · Strategy로 교체되는 부분',
+    role:()=>({ga:'개체군을 들고 선택 → 교차 → 변이 → 재평가 → 교체를 반복합니다. 선택과 교체는 cost 숫자만 비교하는 코어 내부 로직이고, 해를 만들거나 바꾸는 일은 전부 포트 호출입니다. 이 화면의 "한 세대"는 자식 1개를 만들어 최악 개체와 바꾸는 <b>steady-state 변형</b>입니다.',sa:'해 하나를 들고 이웃으로 옮겨 가며, 나빠지는 이동도 온도 T에 따라 확률적으로 받아들입니다. 수락 판정과 냉각은 코어 내부 로직이고, 이웃을 만드는 일은 <code>ops.mutate</code> 포트 호출입니다.',pso:'입자마다 위치 x와 속도 v, 자기 최고(pbest)를 들고, 떼 전체의 최고(gbest) 쪽으로 끌려가게 합니다. 속도 갱신식에 해끼리의 뺄셈이 들어가므로 <code>difference</code> · <code>move</code>라는 추가 포트 메서드를 요구합니다. <b>이 코어는 GA · SA와 달리 해의 타입에서 완전히 자유롭지 않습니다.</b> <code>self.w * p.v + …</code>에서 속도에 스칼라곱·덧셈을 직접 하므로 "속도는 실수 벡터"라는 가정이 코어 안에 들어 있습니다. 순열처럼 속도를 swap의 나열로 정의하면 어댑터를 새로 써도 이 식이 성립하지 않아, <code>scale</code> · <code>add</code>도 포트로 빼거나 코어를 고쳐야 합니다.'})[algo]+(lastChanged==='domain'?' <b>도메인을 바꿨지만 이 코드는 변경 없음.</b>':''),
+    knows:'포트 3개의 메서드 이름, cost 숫자의 크기 비교, 자기 하이퍼파라미터', unknown:'해가 순열인지 비트열인지 실수 벡터인지, cost가 무엇을 뜻하는지',
+    lib:'DEAP: <code>algorithms.eaSimple</code> · <code>eaMuPlusLambda</code> 등, 또는 직접 쓴 루프 · pymoo: <code>GA</code>, <code>PSO</code> 같은 Algorithm 클래스. 루프 모양은 다릅니다 — <code>eaSimple</code>은 세대마다 개체군 전체를 선택하고 <code>cxpb</code> · <code>mutpb</code> 확률로 교차·변이해 통째로 교체하고, pymoo <code>GA</code>도 세대마다 자식 여러 개를 만들어 생존 선택을 합니다. 이 화면의 GA는 자식 1개만 만드는 steady-state 변형입니다.'},
+  'p-rep':{name:()=>'Representation 포트',kind:'코어가 정한 인터페이스',
+    role:()=>'해를 만들고(random), 복사하고(copy), 구조가 깨졌으면 고치는(repair) 약속입니다. 타입 변수 <code>S</code> 덕분에 코어는 "뭔지 모르는 해"를 그대로 들고 다니기만 합니다. 순열의 중복이나 범위 이탈 같은 <b>구조적 유효성</b>은 여기서 책임집니다.',
+    knows:'메서드 시그니처', unknown:'구현체가 몇 개이고 무엇인지',
+    lib:'DEAP: <code>creator.create("Individual", …)</code>로 타입을, <code>toolbox.register("individual", …)</code>로 생성 방법을 등록 · pymoo: <code>Sampling</code>, <code>Repair</code>'},
+  'p-op':{name:()=>'Operators 포트',kind:'코어가 정한 인터페이스',
+    role:()=>'현재 해에서 새 해(이웃)를 만드는 약속입니다. GA의 교차·변이와 SA의 이웃 이동은 같은 메서드로 충분하지만, PSO는 해끼리의 차이(<code>difference</code>)와 이동(<code>move</code>)을 더 요구합니다. '+(incompatible()?'<b>지금 조합('+DOMAINS[domain].repKind+' × PSO)에서는 어댑터가 이 두 메서드를 구현하지 않아 실행할 수 없습니다.</b>':'알고리즘마다 요구하는 메서드가 다르다는 점이 이 추상화의 한계입니다.'),
+    knows:'메서드 시그니처', unknown:'교차가 OX인지 1점인지, 변이가 swap인지 가우시안인지',
+    lib:'DEAP: toolbox의 <code>"mate"</code>, <code>"mutate"</code> 별칭 · pymoo: <code>Crossover</code>, <code>Mutation</code> 객체'},
+  'p-eval':{name:()=>'Evaluator 포트',kind:'코어가 정한 인터페이스',
+    role:()=>'해 하나를 숫자 하나(cost)로 바꾸는 약속입니다. 최대화 문제는 부호를 뒤집고, 문제 제약(배낭 용량 등)의 위반은 패널티로 섞어 "나쁜 숫자"로 돌려줍니다. 코어는 이 숫자의 크기 비교만 합니다.',
+    knows:'메서드 시그니처, "작을수록 좋다"는 규칙', unknown:'숫자가 거리인지 가치인지 함수 값인지, 패널티가 섞였는지',
+    lib:'DEAP: <code>toolbox.register("evaluate", f)</code> — 튜플 반환, 방향은 <code>weights=(-1.0,)</code> · pymoo: <code>Problem._evaluate</code>의 <code>out["F"]</code>, <code>out["G"]</code>'},
+  term:{name:()=>'Termination (종료 조건)',kind:'부가 포트 + 구현',
+    role:()=>'루프를 언제 멈출지 정합니다. 세대 번호와 최고 cost만 받으므로 문제 도메인과도, 알고리즘과도 무관합니다. 이 화면은 한 세대만 보여 주려고 <code>MaxGen(1)</code>을 꽂았습니다.',
+    knows:'세대 번호, 최고 cost', unknown:'해의 내용, 어떤 알고리즘이 돌고 있는지',
+    lib:'DEAP: <code>eaSimple</code>의 <code>ngen</code> 인자 · pymoo: <code>(\'n_gen\', 100)</code>, <code>DefaultSingleObjectiveTermination(period=200, …)</code>'},
+  logger:{name:()=>'Logger (기록)',kind:'부가 포트 + 구현',
+    role:()=>'세대마다 최고 cost와 사람이 읽을 문자열을 받아 남깁니다. 해를 문자열로 바꾸는 일은 Representation의 <code>decode</code>가 하므로 로거도 표현을 모릅니다. 코어는 결과를 기다리지 않고 알리기만 합니다.',
+    knows:'세대 번호, 숫자, 문자열', unknown:'해의 타입, 탐색 방법',
+    lib:'DEAP: <code>tools.Statistics</code>, <code>Logbook</code>, <code>HallOfFame</code> · pymoo: <code>Callback.notify(algorithm)</code>, <code>verbose=True</code>'},
+  rng:{name:()=>'RNG (난수원)',kind:'부가 포트 + 구현',
+    role:()=>'무작위 선택을 한 곳에서 공급합니다. 코어가 받아서 어댑터에 넘겨주므로 시드 하나로 실행 전체를 재현할 수 있습니다. 이 화면의 난수는 설명을 위해 고정한 값입니다.',
+    knows:'시드', unknown:'난수가 어디에 쓰이는지',
+    lib:'DEAP: 문서 예제는 표준 <code>random</code> 모듈을 직접 사용 · pymoo: <code>minimize(…, seed=1)</code>'},
+  'a-rep':{name:()=>DOMAINS[domain].repName,kind:'도메인 어댑터 · Representation 구현',
+    role:()=>({tsp:'해를 도시 번호의 <b>순열</b>로 표현합니다. 모든 도시가 정확히 한 번씩 나와야 하므로, 중복·누락이 생긴 해는 repair가 빠진 도시로 채워 되돌립니다.',knapsack:'해를 "물건 i를 넣는가"의 <b>비트열</b>로 표현합니다. 어떤 비트열이든 구조상 유효하므로 repair는 할 일이 없고, 용량 초과는 Evaluator의 패널티에 맡깁니다(대안: 여기서 물건을 빼는 repair).',continuous:'해를 <b>실수 벡터</b>로 표현합니다. 탐색 범위를 벗어난 좌표는 repair가 경계값으로 자릅니다.'})[domain]+(lastChanged==='algo'?' <b>알고리즘을 바꿨지만 이 코드는 변경 없음.</b>':''),
+    knows:'해의 자료 구조와 유효 조건', unknown:'누가 호출하는지(GA인지 SA인지), cost가 어떻게 계산되는지',
+    lib:({tsp:'DEAP: <code>creator.create("Individual", list, …)</code> · pymoo: <code>PermutationRandomSampling</code> + <code>Repair</code> 하위 클래스',knapsack:'DEAP: <code>creator.create("Individual", list, …)</code> · pymoo: <code>BinaryRandomSampling</code>',continuous:'DEAP: <code>toolbox.register("attribute", random.random)</code> + <code>tools.initRepeat</code> · pymoo: <code>FloatRandomSampling</code>, <code>Problem(xl=…, xu=…)</code>'})},
+  'a-op':{name:()=>DOMAINS[domain].opsName,kind:'도메인 어댑터 · Operators 구현',
+    role:()=>({tsp:'순열을 순열로 유지하는 연산자입니다. 순서 교차(OX)는 한 부모의 구간을 지키고 나머지를 다른 부모의 순서대로 채우며, swap은 두 자리를 맞바꿉니다. 1점 교차 같은 일반 연산자를 그대로 쓰면 도시가 중복됩니다.',knapsack:'비트열용 연산자입니다. 1점 교차는 앞쪽은 한 부모, 뒤쪽은 다른 부모에서 가져오고, 비트 플립은 한 비트를 뒤집습니다. 결과가 용량을 넘을 수 있지만 그것은 이 어댑터의 관심사가 아닙니다.',continuous:'실수 벡터용 연산자입니다. 산술 교차는 두 부모를 가중 평균하고, 가우시안 변이는 잡음을 더합니다. 뺄셈·덧셈이 자연스러워 PSO가 요구하는 <code>difference</code> · <code>move</code>도 바로 구현됩니다.'})[domain]+(incompatible()?' <b>PSO가 요구하는 difference · move가 없습니다. 필요한 이산화: '+DOMAINS[domain].discretize+'.</b>':(lastChanged==='algo'&&algo!=='pso'?' <b>알고리즘을 바꿨지만 이 코드는 변경 없음.</b>':'')),
+    knows:'이 표현에서 "가까운 해"가 무엇인지', unknown:'만든 해가 좋은지 나쁜지, 누가 호출하는지',
+    lib:({tsp:'DEAP: <code>tools.cxOrdered</code>, <code>tools.mutShuffleIndexes</code> · pymoo: <code>OrderCrossover</code>, <code>InversionMutation</code>',knapsack:'DEAP: <code>tools.cxOnePoint</code>, <code>tools.mutFlipBit</code> · pymoo: <code>TwoPointCrossover</code>, <code>BitflipMutation</code>',continuous:'DEAP: <code>tools.cxSimulatedBinary</code>, <code>tools.cxBlend</code>, <code>tools.mutGaussian</code> · pymoo: <code>SBX</code>, <code>PM</code>(GA의 기본값)'})},
+  'a-eval':{name:()=>DOMAINS[domain].evName,kind:'도메인 어댑터 · Evaluator 구현',
+    role:()=>({tsp:'순열을 받아 닫힌 경로의 총 길이를 돌려줍니다. 길이는 작을수록 좋으므로 그대로 cost가 됩니다.',knapsack:'비트열을 받아 가치 합을 구하고, 최대화 문제이므로 부호를 뒤집어 cost로 만듭니다. 무게가 용량을 넘으면 초과분 × 패널티 계수를 더해 나쁜 해로 보이게 합니다.',continuous:'실수 벡터를 받아 함수 값을 돌려줍니다. 실무에서는 이 자리에 시뮬레이터나 모델 학습·검증이 들어가 가장 비싼 단계가 됩니다.'})[domain]+(lastChanged==='algo'?' <b>알고리즘을 바꿨지만 이 코드는 변경 없음.</b>':''),
+    knows:'문제 데이터와 목적 함수, 제약', unknown:'해가 어떻게 만들어졌는지, 이 숫자가 선택에 쓰이는지 수락 판정에 쓰이는지',
+    lib:({tsp:'DEAP: <code>toolbox.register("evaluate", f)</code> · pymoo: <code>Problem</code>(문서 예제는 <code>create_random_tsp_problem</code>)',knapsack:'DEAP: <code>tools.DeltaPenalty(feasible, delta, distance)</code> 데코레이터 · pymoo: <code>out["G"]</code>에 제약 값을 쓰면 알고리즘이 처리(문서 예제는 <code>create_random_knapsack_problem</code>)',continuous:'DEAP: <code>toolbox.register("evaluate", f)</code> · pymoo: <code>ElementwiseProblem._evaluate</code>(문서 예제는 <code>Rastrigin()</code>)'})},
+  data:{name:()=>'문제 인스턴스',kind:'도메인 데이터',
+    role:()=>'풀려는 문제 하나의 실제 데이터입니다. Evaluator(와 필요하면 Representation)만 이 데이터를 참조하고, 코어에는 전달되지 않습니다. 같은 어댑터에 데이터만 바꾸면 다른 인스턴스를 풉니다.',
+    knows:'숫자 데이터', unknown:'전부 — 수동적인 데이터',
+    lib:'pymoo: <code>Problem</code> 객체가 데이터와 평가(<code>_evaluate</code>)뿐 아니라 <code>n_var</code> · <code>xl</code> · <code>xu</code>(변수 개수·범위)도 함께 가짐 — 표현 정보의 일부가 Problem 쪽에 있어 이 화면의 3포트 분리와 경계가 다르다 · DEAP: evaluate 함수가 참조하는 일반 Python 객체'}
+};
+function renderDetail(){
+  const el=$('#detail');
+  if(!selected){
+    el.innerHTML='<p class="label">상세</p><p class="hint">박스를 클릭해 보세요. 역할과 코드, 그 요소가 아는 것 / 모르는 것이 여기에 나옵니다.</p>'+
+      '<p class="rule"><b>규칙 1.</b> 코어는 포트 3개의 메서드만 호출한다. 해의 타입(순열·비트열·실수 벡터)은 코어 코드 어디에도 나오지 않는다.</p>'+
+      '<p class="rule"><b>규칙 2.</b> 도메인을 바꾸면 오른쪽 어댑터만, 알고리즘을 바꾸면 가운데 루프만 바뀐다. 위의 두 토글을 번갈아 눌러 "변경 없음" 표시가 어디에 붙는지 보세요.</p>'+
+      '<p class="rule"><b>한계.</b> PSO × TSP(또는 배낭)를 골라 보세요. 두 축이 완전히 독립은 아니라는 것이 드러납니다. PSO 코어는 속도에 스칼라곱·덧셈을 직접 하므로 규칙 1(코어는 해의 타입을 모른다)도 PSO에서는 온전히 지켜지지 않습니다.</p>';
+    return;
+  }
+  const n=INFO[selected], lib=typeof n.lib==='string'?n.lib:n.lib[domain];
+  el.innerHTML='<h2>'+esc(n.name())+'</h2><p class="kind">'+esc(n.kind)+'</p><p>'+n.role()+'</p>'+
+    '<pre><code>'+py(CODE[selected]())+'</code></pre>'+
+    '<p class="kv"><b>아는 것</b> '+esc(n.knows)+'</p><p class="kv"><b>모르는 것</b> '+esc(n.unknown)+'</p>'+
+    '<p class="libs"><b>실제 도구에서</b> — '+lib+'</p>';
+}
+
+/* ───────── 다이어그램 ───────── */
+const EDGES=[['runner','loop'],['loop','term'],['loop','logger'],['loop','rng'],['loop','p-rep'],['loop','p-op'],['loop','p-eval'],
+  ['a-rep','p-rep','dash'],['a-op','p-op','dash'],['a-eval','p-eval','dash'],['a-eval','data']];
+const nodeEl=id=>$('.node[data-node="'+id+'"]');
+function rectOf(id){ const r=nodeEl(id).getBoundingClientRect(), b=$('#diagram').getBoundingClientRect(); return {x:r.left-b.left,y:r.top-b.top,w:r.width,h:r.height,cx:r.left-b.left+r.width/2,cy:r.top-b.top+r.height/2}; }
+function anchor(a,b){ // 두 박스 사이의 경계점
+  let x1,y1,x2,y2;
+  if(a.x+a.w<=b.x){ x1=a.x+a.w; x2=b.x; y1=Math.min(Math.max(b.cy,a.y+12),a.y+a.h-12); y2=Math.min(Math.max(y1,b.y+12),b.y+b.h-12); }
+  else if(b.x+b.w<=a.x){ x1=a.x; x2=b.x+b.w; y1=Math.min(Math.max(b.cy,a.y+12),a.y+a.h-12); y2=Math.min(Math.max(y1,b.y+12),b.y+b.h-12); }
+  else if(a.y+a.h<=b.y){ y1=a.y+a.h; y2=b.y; x1=x2=Math.min(Math.max(a.cx,b.x+14),b.x+b.w-14); x1=Math.min(Math.max(x1,a.x+14),a.x+a.w-14); x2=x1; }
+  else { y1=a.y; y2=b.y+b.h; x1=x2=Math.min(Math.max(a.cx,b.x+14),b.x+b.w-14); }
+  return [x1,y1,x2,y2];
+}
+function drawEdges(){
+  const g=$('#edge-lines'); g.innerHTML='';
+  EDGES.forEach(e=>{
+    const [x1,y1,x2,y2]=anchor(rectOf(e[0]),rectOf(e[1]));
+    const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d','M'+x1.toFixed(1)+','+y1.toFixed(1)+' L'+x2.toFixed(1)+','+y2.toFixed(1));
+    p.setAttribute('marker-end','url(#arr)'); p.dataset.e=e[0]+'|'+e[1]; if(e[2]) p.setAttribute('class','dash');
+    g.appendChild(p);
+  });
+  paintEdges();
+}
+let activeEdges=null; // 다시 그려도 강조가 유지되도록 기억
+function paintEdges(){ if(!activeEdges) return; activeEdges.pairs.forEach(p=>{const e=edgeFor(p[0],p[1]); if(e) e.classList.add('on-'+activeEdges.kind);}); }
+function edgeFor(a,b){ return $('#edge-lines path[data-e="'+a+'|'+b+'"]')||$('#edge-lines path[data-e="'+b+'|'+a+'"]'); }
+function clearActive(){
+  activeEdges=null;
+  $$('.node').forEach(n=>n.classList.remove('act-request','act-response','act-event','act-error'));
+  $$('#edge-lines path').forEach(p=>p.classList.remove('on-request','on-response','on-event','on-error'));
+}
+function renderStatic(){
+  const d=DOMAINS[domain], A=ALGOS[algo], inc=incompatible();
+  $$('[data-toggle="domain"]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.value===domain)));
+  $$('[data-toggle="algo"]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.value===algo)));
+  $('#nm-loop').textContent=A.name; $('#sb-loop').textContent=A.sub;
+  $('#phases').innerHTML=A.phases.map(p=>'<li>'+esc(p)+'</li>').join('');
+  $('#sb-p-op').textContent=algo==='pso'?'+ difference · move':(algo==='sa'?'이웃 이동(mutate)':'crossover · mutate');
+  $('#gn-domain').textContent='도메인 어댑터 — '+d.short;
+  $('#nm-a-rep').textContent=d.repName; $('#sb-a-rep').textContent=d.repSub;
+  $('#nm-a-op').textContent=d.opsName; $('#sb-a-op').textContent=inc?'difference · move 없음 → 이산화 연산자 필요':(algo==='sa'?d.opsSub.split(' · ')[1]+'(이웃 이동)':(algo==='pso'?'difference · move 구현':d.opsSub));
+  $('#nm-a-eval').textContent=d.evName; $('#sb-a-eval').textContent=d.evSub;
+  $('#sb-data').textContent=d.dataSub;
+  $('#sb-runner').textContent='run('+A.label+', '+d.short+')';
+  nodeEl('a-op').classList.toggle('warn',inc); nodeEl('p-op').classList.toggle('warn',inc);
+  ['term','logger'].forEach(id=>nodeEl(id).classList.toggle('dim',inc));
+  const gb=(id,cls,txt)=>{const e=$(id); e.className='gbadge'+(cls?' '+cls:''); e.textContent=txt;};
+  if(lastChanged==='domain'){ gb('#gb-core','same','변경 없음 (코드 diff 0줄)'); gb('#gb-domain',inc?'warn':'swap',inc?'교체됨 · 연산자 추가 필요':'어댑터 3개 교체됨'); gb('#gb-aux','same','변경 없음'); }
+  else if(lastChanged==='algo'){ gb('#gb-core','swap','루프 교체됨'); gb('#gb-aux','same','변경 없음');
+    if(inc) gb('#gb-domain','warn','연산자 추가 필요'); else gb('#gb-domain','same','변경 없음'); }
+  else { gb('#gb-core','','토글을 바꿔 보세요'); gb('#gb-domain',inc?'warn':'',inc?'연산자 추가 필요':'토글을 바꿔 보세요'); gb('#gb-aux','','공통'); }
+  $('#axes').innerHTML='<span>문제 축: <b>'+esc(d.label)+'</b> ('+esc(d.repKind)+')</span><span>알고리즘 축: <b>'+A.label+'</b> ('+esc(A.pop)+')</span><span>3 도메인 × 3 알고리즘 = 9 조합을 어댑터 3벌 + 루프 3개로</span>';
+  const c=$('#compat');
+  if(inc){ c.hidden=false; c.innerHTML='<b>포트 추상화의 한계</b> — PSO의 속도 갱신은 해끼리의 뺄셈·덧셈을 전제합니다. '+esc(d.repKind)+' 표현에는 그런 연산이 없어 '+esc(d.opsName)+'를 그대로 쓸 수 없고, 별도의 이산화 연산자가 필요합니다: '+esc(d.discretize)+'. <b>어댑터만 새로 쓴다고 끝나지 않습니다.</b> PSO 코어는 <code>self.w * p.v + c1*r1*diff</code>처럼 속도에 스칼라곱·덧셈을 직접 하므로 "속도는 실수 벡터"라고 이미 가정하고 있습니다. 속도를 실수로 남기는 binary PSO는 이 식이 그대로 서지만, 속도를 swap의 나열로 바꾸면 식 자체가 성립하지 않아 <code>scale</code> · <code>add</code>까지 포트로 빼거나 코어를 고쳐야 합니다. 즉 PSO에서는 "알고리즘을 바꿔도 어댑터 불변"과 "코어는 해의 타입을 모른다"가 둘 다 깨집니다 — 알고리즘과 표현은 완전히 독립이 아닙니다.'; }
+  else c.hidden=true;
+  chk.disabled=inc; if(inc) chk.checked=false;
+  $('#fail-wrap').classList.toggle('off',inc);
+  $('#fail-label').textContent=inc?'제약 위반 (이 조합은 실행 자체가 불가)':d.failLabel;
+  $('#btn-order').textContent=algo==='ga'?'한 세대 실행':(algo==='sa'?'한 번 이동 실행':'한 번 갱신 실행');
+  requestAnimationFrame(drawEdges);
+}
+
+/* ───────── 상태 패널 · 로그 ───────── */
+function renderState(s){
+  const d=DOMAINS[domain], A=ALGOS[algo], el=$('#state');
+  let h='<p class="label">내부 상태 — '+esc(A.pop)+'의 실제 표현</p><div class="srow"><span class="badge">표현: '+esc(d.repSub)+'</span><span class="badge">평가: '+esc(d.evSub)+'</span>';
+  if(s) s.meta.forEach(m=>{h+='<span class="meta'+(m.hl?' hl':'')+'">'+esc(m.k)+' = '+esc(m.v)+'</span>';});
+  h+='</div>';
+  if(!s||!s.rows.length){ h+='<p class="hint" style="margin:0;font-size:13px">아직 해가 없습니다. 실행하면 '+esc(d.repKind)+' 해가 만들어지고 단계마다 값이 바뀝니다. 예: <code style="font-family:var(--mono)">'+esc(d.fmt(d.init[0]))+'</code></p>'; }
+  else{
+    h+='<table><tr><th>이름</th><th>해 (도메인 어댑터만 해석)</th><th class="corecol">cost (코어가 보는 숫자)</th><th>도메인 쪽 의미</th></tr>';
+    s.rows.forEach(r=>{h+='<tr class="'+(r.hl?'hl':'')+'"><td>'+esc(r.n)+(r.tag?'<span class="tag">'+esc(r.tag)+'</span>':'')+'</td><td class="x">'+esc(r.x)+'</td><td class="corecol">'+esc(r.cost)+'</td><td>'+esc(r.note)+'</td></tr>';});
+    h+='</table>';
+    h+='<p class="best">'+(s.best?'지금까지 최고 해: <code>'+esc(s.best.x)+'</code> · cost <code>'+esc(s.best.cost)+'</code> · '+esc(s.best.note):'지금까지 최고 해: 아직 평가 전')+'</p>';
+  }
+  h+='<p class="foot">색칠된 열만 코어가 읽습니다. 노란 줄은 방금 바뀐 값입니다.</p>';
+  el.innerHTML=h;
+}
+const NAMES=()=>{const d=DOMAINS[domain];return {runner:'Runner',loop:ALGOS[algo].name,'p-rep':'Representation','p-op':'Operators','p-eval':'Evaluator',term:'Termination',logger:'Logger',rng:'RNG','a-rep':d.repName,'a-op':d.opsName,'a-eval':d.evName,data:'문제 인스턴스'};};
+function addLog(no,route,text,kind,via){
+  const log=$('#log'); const em=log.querySelector('.log-empty'); if(em) em.remove();
+  const l=document.createElement('div'); l.className='log-line '+kind;
+  l.innerHTML='<span class="no">'+esc(no)+'</span><span class="rt">'+esc(route)+(via?'<small>'+esc(via)+'</small>':'')+'</span><span>'+esc(text)+'</span>';
+  log.appendChild(l); log.scrollTop=log.scrollHeight;
+}
+
+/* ───────── 재생 ───────── */
+const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let tokSeq=0;
+function moveToken(s,dur){
+  const t=$('#token'); if(reduced){t.style.display='none';return;}
+  const pts=[rectOf(s.from)]; if(s.via) pts.push(rectOf(s.via)); pts.push(rectOf(s.to));
+  t.style.background='var(--'+s.kind+')'; t.style.transition='none'; t.style.display='block';
+  t.style.transform='translate('+pts[0].cx+'px,'+pts[0].cy+'px)';
+  const leg=dur/(pts.length-1);
+  const my=++tokSeq;
+  pts.slice(1).forEach((p,i)=>{ setTimeout(()=>{ if(my!==tokSeq) return; t.style.transition='transform '+(leg-20)+'ms ease-in-out'; t.style.transform='translate('+p.cx+'px,'+p.cy+'px)'; },20+i*leg); });
+  setTimeout(()=>{ if(my===tokSeq) t.style.display='none'; },dur+120);
+}
+function setPhase(ph){
+  $$('#phases li').forEach((li,i)=>{ li.classList.toggle('now',i===ph); li.classList.toggle('done',ph===99||i<ph); });
+}
+function doStep(){
+  if(idx>=steps.length) return false;
+  const s=steps[idx], nm=NAMES(); idx++;
+  clearActive();
+  [s.from,s.via,s.to].forEach(id=>{ if(id) nodeEl(id).classList.add('act-'+s.kind); });
+  activeEdges={kind:s.kind,pairs:s.via?[[s.from,s.via],[s.via,s.to]]:[[s.from,s.to]]}; paintEdges();
+  moveToken(s,Math.min(SPEED[speed]*0.7,600));
+  setPhase(s.phase);
+  addLog(idx,nm[s.from]+' → '+nm[s.to],s.text,s.kind,s.via?nm[s.via]+' 포트를 거쳐':'');
+  renderState(s.state);
+  if(idx>=steps.length){ addLog('■','결과 요약',summary,'summary'); return false; }
+  return true;
+}
+function stopTimer(){ if(timer){clearTimeout(timer);timer=null;} playing=false; $('#btn-order').disabled=false; }
+function reset(){
+  stopTimer(); idx=0; build(); clearActive(); setPhase(-1);
+  tokSeq++; $('#token').style.display='none';
+  $('#log').innerHTML='<div class="log-empty">실행 버튼을 누르면 단계가 여기에 쌓입니다.</div>';
+  renderState(null);
+}
+function play(){
+  reset(); playing=true; $('#btn-order').disabled=true;
+  const tick=()=>{ const more=doStep(); if(more&&playing){ timer=setTimeout(tick,SPEED[speed]); } else { timer=null; playing=false; $('#btn-order').disabled=false; } };
+  tick();
+}
+$('#btn-order').addEventListener('click',play);
+$('#btn-step').addEventListener('click',()=>{
+  if(playing){ stopTimer(); return; }
+  if(idx>=steps.length) reset();
+  doStep();
+});
+$('#btn-reset').addEventListener('click',reset);
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{ speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b))); }));
+chk.addEventListener('change',reset);
+$$('[data-toggle]').forEach(b=>b.addEventListener('click',()=>{
+  const k=b.dataset.toggle, v=b.dataset.value;
+  if(k==='domain'){ if(domain!==v) lastChanged='domain'; domain=v; } else { if(algo!==v) lastChanged='algo'; algo=v; }
+  renderStatic(); reset(); renderDetail();
+}));
+$$('.node').forEach(n=>n.addEventListener('click',()=>{
+  selected=n.dataset.node; $$('.node').forEach(x=>x.classList.toggle('selected',x===n)); renderDetail();
+}));
+window.addEventListener('resize',drawEdges);
+if(window.ResizeObserver) new ResizeObserver(drawEdges).observe($('#diagram'));
+
+renderStatic(); reset(); renderDetail();
+})();
+</script>
+</body>
+</html>

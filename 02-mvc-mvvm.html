@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MVC / MVVM 아키텍처 — 커피 주문 앱 시뮬레이터</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --request-bg:#e8f0f9; --response-bg:#e7f3ec; --event-bg:#f0eaf7; --error-bg:#f9e9e7;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  padding:20px; background:var(--bg); color:var(--text);
+  font-family:var(--font); font-size:15px; line-height:1.6;
+  overflow-x:hidden;
+}
+h1{font-size:22px; font-weight:700; margin:0 0 2px; line-height:1.35}
+h1 .en{font-weight:500; color:var(--muted); font-size:16px; margin-left:6px}
+.lead{margin:0 0 14px; color:var(--muted)}
+.label{
+  font-size:13px; font-weight:600; color:var(--muted);
+  letter-spacing:.06em; text-transform:uppercase; margin:0;
+}
+.panel{
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--radius); padding:14px;
+}
+
+/* ---------- 컨트롤 바 ---------- */
+.controls{
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px;
+  margin-bottom:14px; padding:10px 14px;
+}
+.ctl{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.ctl > .ctl-name{font-size:13px; color:var(--muted); font-weight:600}
+fieldset.ctl{border:0; margin:0; padding:0; min-width:0}
+fieldset.ctl legend{float:left; padding:0; margin-right:8px; font-size:13px; color:var(--muted); font-weight:600}
+.seg{display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg label{position:relative; cursor:pointer; font-size:13.5px}
+.seg input{position:absolute; opacity:0; inset:0; margin:0; cursor:pointer}
+.seg span{display:block; padding:5px 11px; border-left:1px solid var(--border); white-space:nowrap}
+.seg label:first-child span{border-left:0}
+.seg input:checked + span{background:var(--surface-2); font-weight:700; color:var(--accent)}
+.seg input:focus-visible + span{outline:2px solid var(--accent); outline-offset:-2px}
+.seg.mode input:checked + span{background:var(--accent); color:#fff}
+.seg.mode input:focus-visible + span{outline:2px solid var(--text); outline-offset:-3px}
+button.btn{
+  font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer;
+  border:1px solid var(--border); background:var(--surface); color:var(--text);
+}
+button.btn:hover:not(:disabled){border-color:var(--muted)}
+button.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:700}
+button.btn.primary:hover:not(:disabled){background:#9c4724; border-color:#9c4724}
+button.btn:disabled{opacity:.5; cursor:default}
+button:focus-visible, select:focus-visible, .node:focus-visible, input[type=checkbox]:focus-visible{
+  outline:2px solid var(--accent); outline-offset:2px;
+}
+select{font:inherit; font-size:14px; padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--text)}
+.check{display:inline-flex; align-items:center; gap:6px; font-size:14px; cursor:pointer}
+.check input{width:16px; height:16px; accent-color:var(--error); margin:0}
+.divider{width:1px; align-self:stretch; background:var(--border)}
+
+/* ---------- 본문 2단 ---------- */
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:14px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+.panel-head{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 14px; margin-bottom:8px}
+.legend{display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--muted)}
+.legend i{display:inline-block; width:18px; height:0; border-top:3px solid; vertical-align:middle; margin-right:5px; border-radius:2px}
+.legend .l-request i{border-color:var(--request)}
+.legend .l-response i{border-color:var(--response)}
+.legend .l-event i{border-color:var(--event); border-top-style:dashed}
+.legend .l-error i{border-color:var(--error)}
+
+/* ---------- 다이어그램 ---------- */
+#diagram{position:relative}
+.stage{
+  position:relative; display:flex; align-items:center; justify-content:space-between;
+  gap:clamp(64px, 13%, 130px); padding:10px 4px 18px;
+}
+.group{
+  position:relative; flex:1 1 0; min-width:0;
+  display:flex; flex-direction:column; gap:92px;
+  background:var(--surface-2); border:1px dashed var(--border); border-radius:var(--radius);
+  padding:32px 12px 14px;
+}
+.group-label{position:absolute; top:7px; left:12px; right:8px; font-size:12px; color:var(--muted); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.node{
+  position:relative; z-index:2; display:block; width:100%; text-align:left;
+  font:inherit; color:var(--text); cursor:pointer;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px 14px; margin:0;
+  transition:background-color .15s, border-color .15s;
+}
+.node.user{flex:0 0 84px; width:84px; padding:10px 8px; text-align:center}
+.node:hover{border-color:var(--muted)}
+.node .n-name{display:block; font-weight:700; font-size:15px; line-height:1.3}
+.node .n-sub{display:block; font-size:12px; color:var(--muted); line-height:1.4; margin-top:2px}
+.node.active{border-width:2px; padding:9px 13px}
+.node.user.active, .node.user.selected{padding:9px 7px}
+.node.active.k-request{border-color:var(--request); background:var(--request-bg)}
+.node.active.k-response{border-color:var(--response); background:var(--response-bg)}
+.node.active.k-event{border-color:var(--event); background:var(--event-bg)}
+.node.active.k-error{border-color:var(--error); background:var(--error-bg)}
+.node.selected{border:2px solid var(--accent); padding:9px 13px}
+.node.selected.active{outline:2px solid var(--accent); outline-offset:2px}
+#edges{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; overflow:visible}
+#edges text{font-family:var(--font); font-size:11px; fill:var(--muted)}
+#token{
+  position:absolute; z-index:3; left:0; top:0; transform:translate(-50%,-50%);
+  padding:2px 9px; border-radius:999px; font-size:11.5px; font-weight:700; color:#fff;
+  white-space:nowrap; pointer-events:none; display:none; line-height:1.5;
+  border:2px solid var(--surface);
+}
+#token.k-request{background:var(--request)}
+#token.k-response{background:var(--response)}
+#token.k-event{background:var(--event)}
+#token.k-error{background:var(--error)}
+
+/* 화면 미리보기 */
+.screen-row{display:flex; align-items:center; gap:12px; margin-top:6px; padding-top:10px; border-top:1px solid var(--border); flex-wrap:wrap}
+.screen-cap{font-size:12px; color:var(--muted); flex:0 0 auto; max-width:150px; line-height:1.45}
+.screen{
+  flex:1 1 240px; min-width:0; display:flex; align-items:center; justify-content:space-between; gap:10px;
+  border:1px solid var(--border); border-radius:8px; padding:8px 12px; background:var(--bg);
+  border-left-width:4px; font-size:13.5px;
+}
+.screen .s-title{font-weight:700}
+.screen .s-sub{color:var(--muted); font-size:12.5px}
+.screen .s-btn{flex:0 0 auto; font-size:12px; padding:3px 10px; border-radius:6px; background:var(--accent); color:#fff; font-weight:700}
+.screen .s-btn.off{background:var(--border); color:var(--muted)}
+.screen.t-loading{border-left-color:var(--event)}
+.screen.t-done{border-left-color:var(--response)}
+.screen.t-done .s-title{color:var(--response)}
+.screen.t-error{border-left-color:var(--error)}
+.screen.t-error .s-title{color:var(--error)}
+
+/* ---------- 상세 패널 ---------- */
+#detail h2{font-size:17px; margin:2px 0 2px; line-height:1.35}
+#detail .d-sub{color:var(--muted); font-size:13px; margin:0 0 10px}
+#detail h3{font-size:13px; color:var(--muted); letter-spacing:.04em; margin:14px 0 4px; font-weight:600}
+#detail p{margin:0 0 8px}
+#detail ul{margin:0; padding-left:18px}
+#detail li{margin-bottom:3px}
+.hint{border:1px dashed var(--border); border-radius:8px; padding:8px 12px; background:var(--bg); font-weight:600}
+.rule{border-left:3px solid var(--accent); padding:2px 0 2px 10px; margin:8px 0}
+pre{
+  margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px;
+  padding:10px 12px; overflow-x:auto; font-family:var(--mono); font-size:12.5px; line-height:1.55;
+}
+pre code{font-family:inherit; white-space:pre}
+.tk-k{color:#e0a36a} .tk-s{color:#a6c98a} .tk-c{color:#8d94a5; font-style:italic}
+.know{display:grid; grid-template-columns:auto 1fr; gap:4px 10px; margin-top:12px; font-size:13.5px}
+.know dt{font-weight:700; white-space:nowrap}
+.know dt.yes{color:var(--response)} .know dt.no{color:var(--error)}
+.know dd{margin:0}
+table.cmp{width:100%; border-collapse:collapse; font-size:13px; margin-top:4px}
+table.cmp th, table.cmp td{border:1px solid var(--border); padding:5px 8px; text-align:left; vertical-align:top; line-height:1.45}
+table.cmp thead th{background:var(--surface-2); font-size:12.5px}
+table.cmp th[scope=row]{font-weight:600; color:var(--muted); width:27%; background:var(--bg)}
+table.cmp .cur{background:#fbf1ec}
+table.cmp thead .cur{color:var(--accent)}
+
+/* ---------- 로그 ---------- */
+.log-wrap{margin-top:14px}
+#log{max-height:232px; overflow-y:auto; margin-top:6px; font-size:13.5px}
+.log-empty{color:var(--muted); padding:4px 0}
+.log-line{display:grid; grid-template-columns:28px minmax(150px, 200px) 1fr; gap:10px; padding:4px 0; border-top:1px solid var(--surface-2); align-items:baseline}
+.log-line:first-child{border-top:0}
+.log-no, .log-route{font-family:var(--mono); font-size:12.5px; font-weight:600}
+.log-line.k-request .log-no, .log-line.k-request .log-route{color:var(--request)}
+.log-line.k-response .log-no, .log-line.k-response .log-route{color:var(--response)}
+.log-line.k-event .log-no, .log-line.k-event .log-route{color:var(--event)}
+.log-line.k-error .log-no, .log-line.k-error .log-route{color:var(--error)}
+.log-line.result{font-weight:700; border-top:1px solid var(--border)}
+.tag{display:inline-block; font-size:11px; font-weight:700; border:1px solid currentColor; border-radius:4px; padding:0 5px; margin-right:6px; line-height:1.5; color:var(--event)}
+.log-line.k-error .tag{color:var(--error)}
+
+/* ---------- 요약 ---------- */
+.summary{display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px; margin-top:14px}
+@media (max-width:819px){ .summary{grid-template-columns:minmax(0,1fr)} }
+.card h2{font-size:16px; margin:4px 0 6px; line-height:1.4}
+.card p{margin:0}
+.card .label.good{color:var(--response)}
+.card .label.bad{color:var(--error)}
+.status{font-size:12.5px; color:var(--muted); font-family:var(--mono)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>MVC / MVVM 아키텍처 <span class="en">Model–View–Controller / Model–View–ViewModel</span></h1>
+  <p class="lead">화면(View)과 주문·결제 로직(Model)을 떼어 놓고, 그 사이를 Controller 또는 ViewModel 이 이어 주는 구조입니다.</p>
+</header>
+
+<section class="panel controls" aria-label="시뮬레이터 조작">
+  <fieldset class="ctl">
+    <legend>패턴</legend>
+    <div class="seg mode">
+      <label><input type="radio" name="mode" value="mvc" checked><span>MVC</span></label>
+      <label><input type="radio" name="mode" value="mvvm"><span>MVVM</span></label>
+    </div>
+  </fieldset>
+  <div class="divider" aria-hidden="true"></div>
+  <fieldset class="ctl">
+    <legend>메뉴</legend>
+    <div class="seg">
+      <label><input type="radio" name="menu" value="americano" checked><span>아메리카노 4,500원</span></label>
+      <label><input type="radio" name="menu" value="latte"><span>카페라떼 5,000원</span></label>
+      <label><input type="radio" name="menu" value="vanilla"><span>바닐라라떼 5,500원</span></label>
+    </div>
+  </fieldset>
+  <div class="ctl">
+    <button type="button" class="btn primary" id="btn-order">주문하기</button>
+    <button type="button" class="btn" id="btn-step">다음 단계</button>
+    <button type="button" class="btn" id="btn-reset">리셋</button>
+  </div>
+  <div class="ctl">
+    <label class="ctl-name" for="sel-speed">속도</label>
+    <select id="sel-speed">
+      <option value="1400">느리게</option>
+      <option value="800" selected>보통</option>
+      <option value="400">빠르게</option>
+    </select>
+  </div>
+  <label class="check"><input type="checkbox" id="chk-fail">결제 실패 시뮬레이션</label>
+</section>
+
+<div class="main">
+  <section class="panel" aria-label="다이어그램">
+    <div class="panel-head">
+      <p class="label"><span id="diagram-title">구조 — MVC</span> <span class="status" id="status"></span></p>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div id="diagram">
+      <div class="stage" id="stage"></div>
+      <svg id="edges" aria-hidden="true"></svg>
+      <div id="token" aria-hidden="true"></div>
+    </div>
+    <div class="screen-row">
+      <div class="screen-cap">View 가 지금 그리고 있는 화면</div>
+      <div class="screen" id="screen" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <aside class="panel" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="panel log-wrap" aria-label="단계별 로그">
+  <p class="label">단계별 로그</p>
+  <div id="log"></div>
+</section>
+
+<section class="summary" aria-label="요약">
+  <article class="panel card">
+    <p class="label good">장점</p>
+    <h2>화면을 바꿔도 주문·결제 로직은 그대로다</h2>
+    <p>주문 완료 화면의 디자인을 갈아엎거나 키오스크용 화면을 하나 더 만들어도, Order 와 결제 로직(Model)은 한 줄도 고치지 않습니다. 반대로 결제 규칙이 바뀌어도 View 는 그대로입니다. Model 은 화면 없이도 돌아가므로 "4,500원 결제가 거절되면 PAYMENT_FAILED 가 되는가"를 화면을 띄우지 않고 테스트할 수 있습니다.</p>
+  </article>
+  <article class="panel card">
+    <p class="label bad">이럴 땐 오버엔지니어링</p>
+    <h2>버튼 하나짜리 정적 화면에 ViewModel 과 바인딩을 다 얹을 때</h2>
+    <p>"오늘의 커피: 아메리카노" 문구와 주문하기 버튼 하나뿐인 안내 화면이라면, 바뀌는 상태가 거의 없습니다. 여기에 View·ViewModel·Model 파일과 바인딩 설정까지 만들면 화면보다 구조가 더 커집니다. 이런 화면은 클릭 핸들러 함수 하나로 충분하고, 상태와 화면이 늘어날 때 나누어도 늦지 않습니다.</p>
+  </article>
+</section>
+
+<script>
+(function(){
+'use strict';
+
+/* ================= 도메인 ================= */
+var MENUS = {
+  americano:{name:'아메리카노', price:4500},
+  latte:{name:'카페라떼', price:5000},
+  vanilla:{name:'바닐라라떼', price:5500}
+};
+function won(n){ return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '원'; }
+var FAIL_REASON = '잔액 부족';
+
+/* ================= 다이어그램 정의 ================= */
+var DIAGRAMS = {
+  mvc:{
+    title:'구조 — MVC',
+    nodes:{
+      user:{name:'사용자', sub:'메뉴 선택 · 주문'},
+      view:{name:'View', sub:'Model 을 읽어 화면을 그림'},
+      controller:{name:'Controller', sub:'입력 해석 · View 선택'},
+      model:{name:'Model', sub:'Order · 결제 로직 · 저장'}
+    },
+    groups:[
+      {label:'화면 담당', nodes:['view','controller']},
+      {label:'업무 로직 담당', nodes:['model']}
+    ],
+    edges:[
+      {a:'user', b:'controller', label:'입력', arrows:'end'},
+      {a:'controller', b:'view', label:'View 선택', arrows:'end'},
+      {a:'controller', b:'model', label:'갱신·결과', arrows:'both'},
+      {a:'view', b:'model', label:'읽기', arrows:'end'},
+      {a:'view', b:'user', label:'표시', arrows:'end'}
+    ],
+    legend:['request','response','error']
+  },
+  mvvm:{
+    title:'구조 — MVVM',
+    nodes:{
+      user:{name:'사용자', sub:'메뉴 선택 · 주문'},
+      view:{name:'View', sub:'상태를 보여 주기만 함'},
+      viewmodel:{name:'ViewModel', sub:'화면 상태 · 커맨드'},
+      model:{name:'Model', sub:'Order · 결제 로직 · 저장'}
+    },
+    groups:[
+      {label:'화면 담당', nodes:['view','viewmodel']},
+      {label:'업무 로직 담당', nodes:['model']}
+    ],
+    edges:[
+      {a:'user', b:'view', label:'입력·표시', arrows:'both'},
+      {a:'view', b:'viewmodel', label:'데이터 바인딩', binding:true},
+      {a:'viewmodel', b:'model', label:'호출·결과', arrows:'both'}
+    ],
+    legend:['request','response','event','error']
+  }
+};
+var LEGEND_TEXT = {request:'요청', response:'응답', event:'이벤트 (바인딩 자동 반영, 점선)', error:'실패'};
+var COLORS = {base:'#a39d8f', request:'#2563a8', response:'#2e7d4f', event:'#7a4fb0', error:'#c0392b'};
+
+/* ================= 상세 패널 내용 ================= */
+var MODEL_CODE = [
+"class OrderService {   // Model: 화면을 전혀 모른다",
+"  placeOrder(menuId: string): OrderResult {",
+"    const order = Order.create(Menu.find(menuId));",
+"    const paid = this.gateway.pay(order.amount); // PaymentGateway",
+"    order.status = paid ? 'PAID' : 'PAYMENT_FAILED';",
+"    this.repository.save(order);               // OrderRepository",
+"    return { ok: paid, order };  // 실패도 값으로 돌려준다",
+"  }",
+"}"
+].join('\n');
+
+var DETAILS = {
+  mvc:{
+    user:{
+      title:'사용자', sub:'앱 바깥의 사람',
+      role:['메뉴를 고르고 주문하기를 누릅니다.','눈으로 보는 것은 View 가 그린 화면이지만, 누른 결과(요청)는 Controller 로 갑니다.'],
+      code:[
+"<!-- 사용자가 보는 것은 View 가 만든 HTML 이다 -->",
+"<form method=\"post\" action=\"/orders\">",
+"  <input type=\"radio\" name=\"menu\" value=\"americano\" />",
+"  <button>주문하기</button>",
+"</form>",
+"<!-- 제출하면 요청은 OrderController 로 간다 -->"
+].join('\n'),
+      knows:'화면에 보이는 메뉴와 버튼', unknown:'Controller, Model 이 있다는 사실'
+    },
+    view:{
+      title:'View', sub:'화면 그리기 담당 (예: OrderCompleteView, OrderErrorView)',
+      role:['Controller 가 골라서 넘겨준 Model 의 상태를 읽어 화면을 만듭니다.','계산이나 결제 같은 판단은 하지 않습니다. 받은 값을 보여 주기만 합니다.','Model 이 바뀌면 Controller 가 다시 그리게 해야 화면이 바뀝니다.'],
+      code:[
+"// View: 받은 Model 을 읽어 그리기만 한다",
+"class OrderCompleteView {",
+"  render(order: Order): string {",
+"    return `<h2>주문 완료</h2>",
+"      <p>${order.id} · ${order.menu.name}</p>",
+"      <p>${order.amount}원 결제됨</p>`;",
+"  }",
+"}",
+"// 실패 화면은 OrderErrorView 가 따로 맡는다"
+].join('\n'),
+      knows:'Model 의 모양 (order.id, order.status 같은 읽을 값)', unknown:'결제가 어떻게 처리되는지, 누가 자신을 골랐는지'
+    },
+    controller:{
+      title:'Controller', sub:'입력 창구 (OrderController)',
+      role:['사용자 입력을 가장 먼저 받아 "무슨 요청인지" 해석합니다.','Model 에 일을 시키고, 돌아온 결과를 보고 어떤 View 를 보여 줄지 고릅니다.','로직은 직접 하지 않고 Model 에 넘깁니다. 얇을수록 좋습니다.'],
+      code:[
+"class OrderController {",
+"  constructor(private orders: OrderService) {}",
+"  // 입력을 해석 → Model 에 요청 → 보여 줄 View 선택",
+"  post(req: Request): string {",
+"    const result = this.orders.placeOrder(req.body.menu);",
+"    if (result.ok) return new OrderCompleteView().render(result.order);",
+"    return new OrderErrorView().render(result.order); // 오류 View 선택",
+"  }",
+"}"
+].join('\n'),
+      knows:'Model 과 View 둘 다 (둘을 이어 주는 역할)', unknown:'결제 내부 절차, 화면의 세부 모양'
+    },
+    model:{
+      title:'Model', sub:'Order · OrderService · PaymentGateway · OrderRepository',
+      role:['주문 생성, 금액 계산, 결제, 저장 같은 업무 로직과 데이터를 가집니다.','결제가 실패해도 화면을 띄우지 않고 결과만 돌려줍니다.','화면이 웹이든 키오스크든 똑같이 동작합니다.'],
+      code:MODEL_CODE,
+      knows:'주문과 결제 규칙', unknown:'View 와 Controller (누가 부르는지, 어떻게 보이는지)'
+    }
+  },
+  mvvm:{
+    user:{
+      title:'사용자', sub:'앱 바깥의 사람',
+      role:['View 하고만 만납니다. 입력도 View 에 하고, 결과도 View 에서 봅니다.','메뉴를 바꾸면 양방향 바인딩으로 ViewModel 의 값이 바로 바뀝니다.'],
+      code:[
+"<!-- 사용자는 View 만 만난다 -->",
+"<!-- 라디오 선택 → vm.selectedMenu 가 바로 바뀜 (양방향) -->",
+"<input type=\"radio\" v-model=\"vm.selectedMenu\" value=\"latte\" />",
+"",
+"<!-- 클릭 → vm.placeOrder() 커맨드 실행 -->",
+"<button @click=\"vm.placeOrder()\">주문하기</button>"
+].join('\n'),
+      knows:'화면에 보이는 메뉴와 버튼', unknown:'ViewModel, Model 이 있다는 사실'
+    },
+    view:{
+      title:'View', sub:'화면 선언 (템플릿)',
+      role:['"이 글자는 vm.statusText, 이 버튼은 vm.placeOrder()" 처럼 연결만 선언합니다.','값이 바뀌면 바인딩이 화면을 알아서 고칩니다. 화면을 고치는 코드를 직접 쓰지 않습니다.','로직이 없어서 디자인만 바꾸기 쉽습니다.'],
+      code:[
+"<!-- View: 연결만 선언한다. 값은 바인딩이 채운다 -->",
+"<p>{{ vm.statusText }}</p>",
+"<p class=\"error\" v-if=\"vm.error\">{{ vm.error }}</p>",
+"",
+"<button :disabled=\"vm.loading\"",
+"        @click=\"vm.placeOrder()\">",
+"  주문하기",
+"</button>"
+].join('\n'),
+      knows:'ViewModel 이 내놓는 상태와 커맨드 이름', unknown:'Model, 결제가 어떻게 처리되는지'
+    },
+    viewmodel:{
+      title:'ViewModel', sub:'화면 상태와 커맨드 (OrderViewModel)',
+      role:['화면에 필요한 상태(loading, statusText, error)와 동작(placeOrder)을 가집니다.','Model 을 호출하고, 결과에 맞춰 자기 상태만 바꿉니다.','View 를 호출하는 코드가 한 줄도 없습니다. 그래서 화면 없이 테스트할 수 있습니다.'],
+      code:[
+"class OrderViewModel {",
+"  selectedMenu = 'americano';  // View 와 양방향 바인딩",
+"  loading = false; statusText = ''; error = '';",
+"  constructor(private orders: OrderService) {}",
+"  placeOrder() {               // View 를 부르는 코드가 없다",
+"    this.loading = true;",
+"    const r = this.orders.placeOrder(this.selectedMenu);",
+"    this.loading = false;",
+"    if (r.ok) this.statusText = `주문 완료 ${r.order.id}`;",
+"    else this.error = '결제 실패: ' + r.order.failReason;",
+"  }",
+"}"
+].join('\n'),
+      knows:'Model, 그리고 화면에 보여 줄 상태', unknown:'View (어떤 화면이 자신을 보고 있는지)'
+    },
+    model:{
+      title:'Model', sub:'Order · OrderService · PaymentGateway · OrderRepository',
+      role:['MVC 의 Model 과 똑같습니다. 주문 생성, 결제, 저장을 맡습니다.','결제가 실패해도 화면을 건드리지 않고 결과만 돌려줍니다.','바뀐 것은 Model 이 아니라 "화면과 이어 주는 방식"뿐입니다.'],
+      code:MODEL_CODE,
+      knows:'주문과 결제 규칙', unknown:'ViewModel 과 View (누가 부르는지, 어떻게 보이는지)'
+    }
+  }
+};
+
+var RULES = {
+  mvc:[
+    '입력은 Controller 가 받습니다. Controller 가 Model 에 일을 시키고, 결과를 보고 보여 줄 View 를 고릅니다.',
+    'Model 은 View 도 Controller 도 모릅니다. 아는 방향은 항상 화면 쪽 → Model 입니다.'
+  ],
+  mvvm:[
+    'View 와 ViewModel 은 데이터 바인딩(값이 바뀌면 화면이 자동으로 따라 바뀌는 연결)으로 이어집니다.',
+    'ViewModel 은 View 를 모릅니다. 자기 상태만 바꾸면 화면은 바인딩이 고칩니다.'
+  ]
+};
+
+/* ================= 상태 ================= */
+var S = {mode:'mvc', steps:[], idx:0, auto:false, timer:null, flight:null,
+         started:false, done:false, orderSeq:1000, last:null, selected:null, activeEdge:null};
+
+var $ = function(id){ return document.getElementById(id); };
+var stage = $('stage'), svg = $('edges'), diagram = $('diagram'), token = $('token');
+var logEl = $('log'), detail = $('detail'), screenEl = $('screen');
+var btnOrder = $('btn-order'), btnStep = $('btn-step'), btnReset = $('btn-reset');
+var chkFail = $('chk-fail'), selSpeed = $('sel-speed'), statusEl = $('status');
+var reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : {matches:false};
+var SVGNS = 'http://www.w3.org/2000/svg';
+
+function currentMenu(){
+  var r = document.querySelector('input[name="menu"]:checked');
+  return MENUS[r ? r.value : 'americano'];
+}
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function nodeName(id){ return DIAGRAMS[S.mode].nodes[id].name; }
+function nodeEl(id){ return stage.querySelector('.node[data-node="'+id+'"]'); }
+
+/* ================= 코드 색칠 ================= */
+var KW = 'class|constructor|private|public|const|let|return|if|else|new|this|string|number|boolean|true|false|function|async|await|interface';
+var HL = new RegExp('(&lt;!--[\\s\\S]*?--&gt;|\\/\\/[^\\n]*)|(\'[^\'\\n]*\'|"[^"\\n]*"|`[^`]*`)|\\b(' + KW + ')\\b', 'g');
+function highlight(src){
+  return esc(src).replace(HL, function(m, c, s, k){
+    if (c) return '<span class="tk-c">' + c + '</span>';
+    if (s) return '<span class="tk-s">' + s + '</span>';
+    return '<span class="tk-k">' + k + '</span>';
+  });
+}
+
+/* ================= 흐름(단계 배열) ================= */
+function buildSteps(mode, menu, orderId, fail){
+  var m = menu.name, p = won(menu.price);
+  var idle = {tone:'idle'};
+  var done = {tone:'done', title:'주문 완료 ' + orderId, sub:m + ' · ' + p + ' 결제됨'};
+  var err = {tone:'error', title:'결제 실패: ' + FAIL_REASON, sub:m + ' · ' + p + ' · 다시 시도해 주세요'};
+  var s = [];
+  function add(from, to, kind, tok, text, extra){
+    var st = {from:from, to:to, kind:kind, token:tok, text:text};
+    if (extra) for (var k in extra) st[k] = extra[k];
+    s.push(st);
+  }
+  var created = 'Model 내부: Order 생성 (' + orderId + ' · ' + m + ' · ' + p + ' · 상태 CREATED)';
+  var payOk = 'Model 내부: PaymentGateway 가 ' + p + ' 결제 승인 → 상태 PAID, OrderRepository 에 저장';
+  var payNo = 'Model 내부: PaymentGateway 가 ' + p + ' 결제를 거절 (' + FAIL_REASON + ') → 상태 PAYMENT_FAILED 로 기록';
+
+  if (mode === 'mvc'){
+    add('user','controller','request','주문 요청', "'주문하기' 클릭 → POST /orders { menu: " + m + ' }. 화면에서 눌렀지만 요청을 받는 곳은 Controller 입니다.');
+    add('controller','model','request', m, "입력을 해석해 Model 에 일을 시킵니다: OrderService.placeOrder('" + m + "')");
+    add('model','model','request', orderId, created);
+    if (!fail){
+      add('model','model','response', p + ' 승인', payOk);
+      add('model','controller','response','PAID', '결과 반환: { ok: true, order: ' + orderId + ' }. Model 은 어떤 화면이 뜰지 모릅니다.');
+      add('controller','view','request','View 선택', '성공 결과를 보고 View 를 고릅니다: OrderCompleteView.render(order)');
+      add('view','model','request','상태 읽기', 'View 가 넘겨받은 Model 의 상태를 읽습니다: order.id, order.menu, order.amount, order.status');
+      add('model','view','response', p + ' · PAID', '읽은 값: ' + orderId + ' · ' + m + ' · ' + p + ' · PAID');
+      add('view','user','response','주문 완료', "Model 상태로 새로 그린 '주문 완료' 화면을 사용자에게 보여 줍니다.", {screen:done});
+    } else {
+      add('model','model','error', '결제 거절', payNo);
+      add('model','controller','error','실패', '실패 결과 반환: { ok: false, 사유: ' + FAIL_REASON + ' }. Model 은 오류 화면을 직접 띄우지 않습니다.');
+      add('controller','view','error','오류 View', '실패 결과를 보고 Controller 가 오류 View 를 고릅니다: OrderErrorView.render(order)');
+      add('view','model','request','상태 읽기', '오류 View 가 Model 의 상태를 읽습니다: order.status, order.failReason');
+      add('model','view','error','FAILED', '읽은 값: PAYMENT_FAILED · ' + FAIL_REASON);
+      add('view','user','error','결제 실패', "'결제 실패: " + FAIL_REASON + "' 오류 화면을 사용자에게 보여 줍니다.", {screen:err});
+    }
+  } else {
+    add('user','view','request','클릭', "'주문하기' 클릭. 고른 메뉴(" + m + ')는 양방향 바인딩으로 이미 vm.selectedMenu 에 들어 있습니다.');
+    add('view','viewmodel','request','placeOrder()', '커맨드 바인딩: 클릭이 vm.placeOrder() 호출로 전달됩니다. View 에는 로직이 없습니다.', {binding:true});
+    add('viewmodel','viewmodel','request','loading=true', 'ViewModel 이 자기 상태만 바꿉니다: loading = true');
+    add('viewmodel','view','event','loading', "바인딩이 변경을 감지해 View 가 자동 갱신됩니다 (버튼 비활성, '주문 중…'). ViewModel 은 View 를 부르지 않았습니다.",
+        {binding:true, screen:{tone:'loading', title:'주문 중…', sub:m + ' · ' + p}});
+    add('viewmodel','model','request', m, "Model 에 일을 시킵니다: OrderService.placeOrder('" + m + "')");
+    add('model','model','request', orderId, created);
+    if (!fail){
+      add('model','model','response', p + ' 승인', payOk);
+      add('model','viewmodel','response','PAID', '결과 반환: { ok: true, order: ' + orderId + ' }');
+      add('viewmodel','viewmodel','response','상태 변경', "ViewModel 상태 변경: statusText = '주문 완료 " + orderId + "', loading = false");
+      add('viewmodel','view','event','statusText', '바인딩이 statusText 변경을 View 에 자동 반영합니다. 화면을 고치는 코드는 어디에도 없습니다.', {binding:true, screen:done});
+      add('view','user','response','주문 완료', "사용자 화면에 '주문 완료 " + orderId + "' 가 보입니다.");
+    } else {
+      add('model','model','error','결제 거절', payNo);
+      add('model','viewmodel','error','실패', '실패 결과 반환: { ok: false, 사유: ' + FAIL_REASON + ' }. Model 은 화면을 건드리지 않습니다.');
+      add('viewmodel','viewmodel','error','error 상태', "ViewModel 상태 변경: error = '결제 실패: " + FAIL_REASON + "', loading = false");
+      add('viewmodel','view','error','error', '바인딩이 error 상태를 View 에 자동 반영합니다 (오류 문구 표시, 버튼 다시 활성).', {binding:true, screen:err});
+      add('view','user','error','결제 실패', "사용자 화면에 '결제 실패: " + FAIL_REASON + "' 가 보입니다. 같은 화면에서 다시 주문할 수 있습니다.");
+    }
+  }
+  var result = fail
+    ? {kind:'error', text:'실패 — 사유: ' + FAIL_REASON + '. 최종 상태: Order ' + orderId + ' = PAYMENT_FAILED (' + m + ' ' + p + ' 미결제), 화면에는 오류 상태 표시'}
+    : {kind:'response', text:'성공 — 주문번호 ' + orderId + ' · ' + m + ' · ' + p + ' 결제 완료'};
+  return {steps:s, result:result, idle:idle};
+}
+
+/* ================= 다이어그램 그리기 ================= */
+function makeNode(id, def){
+  var b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'node' + (id === 'user' ? ' user' : '');
+  b.setAttribute('data-node', id);
+  b.setAttribute('aria-label', def.name + ' — ' + def.sub + ' (눌러서 설명 보기)');
+  b.innerHTML = '<span class="n-name">' + esc(def.name) + '</span><span class="n-sub">' + esc(def.sub) + '</span>';
+  return b;
+}
+function buildDiagram(){
+  var d = DIAGRAMS[S.mode];
+  stage.innerHTML = '';
+  stage.appendChild(makeNode('user', d.nodes.user));
+  d.groups.forEach(function(g){
+    var box = document.createElement('div');
+    box.className = 'group';
+    var lab = document.createElement('div');
+    lab.className = 'group-label'; lab.textContent = g.label;
+    box.appendChild(lab);
+    g.nodes.forEach(function(id){ box.appendChild(makeNode(id, d.nodes[id])); });
+    stage.appendChild(box);
+  });
+  $('diagram-title').textContent = d.title;
+  $('legend').innerHTML = d.legend.map(function(k){
+    return '<span class="l-' + k + '"><i></i>' + LEGEND_TEXT[k] + '</span>';
+  }).join('');
+  drawEdges();
+}
+
+function rectOf(id){
+  var el = nodeEl(id); if (!el) return null;
+  var r = el.getBoundingClientRect(), o = diagram.getBoundingClientRect();
+  return {x:r.left - o.left, y:r.top - o.top, w:r.width, h:r.height,
+          cx:r.left - o.left + r.width/2, cy:r.top - o.top + r.height/2};
+}
+function clip(r, tx, ty, pad){
+  var dx = tx - r.cx, dy = ty - r.cy;
+  var sx = dx === 0 ? Infinity : (r.w/2 + pad) / Math.abs(dx);
+  var sy = dy === 0 ? Infinity : (r.h/2 + pad) / Math.abs(dy);
+  var k = Math.min(sx, sy);
+  return {x:r.cx + dx*k, y:r.cy + dy*k};
+}
+function findEdge(a, b){
+  var es = DIAGRAMS[S.mode].edges;
+  for (var i = 0; i < es.length; i++){
+    if ((es[i].a === a && es[i].b === b) || (es[i].a === b && es[i].b === a)) return es[i];
+  }
+  return null;
+}
+/* from → to 로 가는 선분 좌표. 바인딩 선은 방향마다 옆으로 살짝 비켜 그린다 */
+function segment(from, to){
+  var A = rectOf(from), B = rectOf(to);
+  if (!A || !B) return null;
+  if (from === to){ var sy = A.y + A.h + 13; return {x1:A.cx, y1:sy, x2:A.cx, y2:sy, self:true}; }
+  var p1 = clip(A, B.cx, B.cy, 4), p2 = clip(B, A.cx, A.cy, 5);
+  var e = findEdge(from, to);
+  if (e && e.binding){
+    var dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.sqrt(dx*dx + dy*dy) || 1;
+    var ox = -dy/len * 7, oy = dx/len * 7;
+    p1 = {x:p1.x + ox, y:p1.y + oy}; p2 = {x:p2.x + ox, y:p2.y + oy};
+  }
+  return {x1:p1.x, y1:p1.y, x2:p2.x, y2:p2.y};
+}
+function svgEl(name, attrs){
+  var el = document.createElementNS(SVGNS, name);
+  for (var k in attrs) el.setAttribute(k, attrs[k]);
+  return el;
+}
+function markerDefs(){
+  var defs = svgEl('defs', {});
+  Object.keys(COLORS).forEach(function(k){
+    ['e','s'].forEach(function(side){
+      var m = svgEl('marker', {id:'arr-' + k + '-' + side, viewBox:'0 0 10 10', refX: side === 'e' ? '9' : '1', refY:'5',
+        markerWidth:'8', markerHeight:'8', orient:'auto', markerUnits:'userSpaceOnUse'});
+      m.appendChild(svgEl('path', {d: side === 'e' ? 'M0,0.8 L10,5 L0,9.2 Z' : 'M10,0.8 L0,5 L10,9.2 Z', fill:COLORS[k]}));
+      defs.appendChild(m);
+    });
+  });
+  return defs;
+}
+function drawEdges(){
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  svg.appendChild(markerDefs());
+  var act = S.activeEdge;
+  var labels = [];
+  DIAGRAMS[S.mode].edges.forEach(function(e){
+    var dirs = e.binding ? [[e.a, e.b], [e.b, e.a]] : [[e.a, e.b]];
+    dirs.forEach(function(d){
+      var g = segment(d[0], d[1]); if (!g) return;
+      var isAct = false, color = e.binding ? 'event' : 'base';
+      if (act){
+        if (e.binding) isAct = act.from === d[0] && act.to === d[1];
+        else isAct = (act.from === e.a && act.to === e.b) || (act.from === e.b && act.to === e.a);
+        if (isAct) color = act.kind;
+      }
+      var attrs = {x1:g.x1, y1:g.y1, x2:g.x2, y2:g.y2, stroke:COLORS[color], fill:'none',
+                   'stroke-width': isAct ? 2.6 : 1.5, 'stroke-linecap':'round'};
+      if (e.binding){ attrs['stroke-dasharray'] = '6 5'; if (!isAct) attrs['stroke-opacity'] = '0.7'; }
+      attrs['marker-end'] = 'url(#arr-' + color + '-e)';
+      if (e.arrows === 'both') attrs['marker-start'] = 'url(#arr-' + color + '-s)';
+      svg.appendChild(svgEl('line', attrs));
+    });
+    /* 라벨: 선 가운데에 흰 알약 */
+    var A = rectOf(e.a), B = rectOf(e.b); if (!A || !B) return;
+    var p1 = clip(A, B.cx, B.cy, 4), p2 = clip(B, A.cx, A.cy, 5);
+    labels.push({x:(p1.x + p2.x)/2, y:(p1.y + p2.y)/2, text:e.label, binding:!!e.binding});
+  });
+  labels.forEach(function(l){
+    var t = svgEl('text', {x:l.x, y:l.y, 'text-anchor':'middle', 'dominant-baseline':'central'});
+    t.textContent = l.text;
+    if (l.binding){ t.setAttribute('fill', COLORS.event); t.setAttribute('font-weight', '700'); }
+    svg.appendChild(t);
+    var w = 0;
+    try { w = t.getComputedTextLength(); } catch (err) { w = 0; }
+    if (!w) w = l.text.length * 10;
+    var rect = svgEl('rect', {x:l.x - w/2 - 6, y:l.y - 9.5, width:w + 12, height:19, rx:9.5,
+      fill:'#ffffff', stroke: l.binding ? COLORS.event : '#d9d4c7', 'stroke-width':1});
+    svg.insertBefore(rect, t);
+  });
+}
+
+/* ================= 화면 미리보기 ================= */
+function renderScreen(sc){
+  var menu = S.started && S.run ? S.run.menu : currentMenu();
+  var tone = sc ? sc.tone : 'idle';
+  var title, sub, btnOff = false, btnText = '주문하기';
+  if (tone === 'idle'){ title = '주문 화면'; sub = '선택: ' + menu.name + ' · ' + won(menu.price); }
+  else { title = sc.title; sub = sc.sub; }
+  if (tone === 'loading') btnOff = true;
+  if (tone === 'done'){ btnText = '완료'; btnOff = true; }
+  if (tone === 'error') btnText = '다시 주문';
+  screenEl.className = 'screen t-' + tone;
+  screenEl.innerHTML = '<div><div class="s-title">' + esc(title) + '</div><div class="s-sub">' + esc(sub) + '</div></div>' +
+    '<span class="s-btn' + (btnOff ? ' off' : '') + '">' + btnText + '</span>';
+}
+
+/* ================= 상세 패널 ================= */
+function renderDetailIntro(){
+  var mvc = S.mode === 'mvc';
+  var c1 = mvc ? ' class="cur"' : '', c2 = mvc ? '' : ' class="cur"';
+  detail.innerHTML =
+    '<p class="label">상세 — ' + (mvc ? 'MVC' : 'MVVM') + '</p>' +
+    '<p class="hint" style="margin-top:8px">박스를 클릭해 보세요. 그 요소의 역할과 코드가 여기에 나옵니다.</p>' +
+    '<h3>핵심 규칙</h3>' +
+    RULES[S.mode].map(function(r){ return '<p class="rule">' + esc(r) + '</p>'; }).join('') +
+    '<h3>MVC 와 MVVM, 무엇이 다른가</h3>' +
+    '<table class="cmp"><thead><tr><th></th><th' + c1 + '>MVC</th><th' + c2 + '>MVVM</th></tr></thead><tbody>' +
+    '<tr><th scope="row">입력을 받는 곳</th><td' + c1 + '>Controller</td><td' + c2 + '>View (바인딩으로 ViewModel 에 전달)</td></tr>' +
+    '<tr><th scope="row">화면이 바뀌는 방법</th><td' + c1 + '>Controller 가 View 를 골라 다시 그리게 한다</td><td' + c2 + '>ViewModel 상태가 바뀌면 바인딩이 자동으로 고친다</td></tr>' +
+    '<tr><th scope="row">가운데 요소가 View 를 아는가</th><td' + c1 + '>안다 (Controller → View)</td><td' + c2 + '>모른다 (ViewModel 은 상태만 가짐)</td></tr>' +
+    '</tbody></table>' +
+    '<p style="margin-top:10px;color:var(--muted);font-size:13.5px">한 줄 요약: MVC 는 "Controller 가 시켜서" 화면이 바뀌고, MVVM 은 "상태가 바뀌어서" 화면이 따라 바뀝니다. Model 은 두 패턴에서 똑같습니다. 위의 패턴 토글로 바꿔 가며 비교해 보세요.</p>';
+}
+function renderDetail(id){
+  var d = DETAILS[S.mode][id];
+  if (!d){ renderDetailIntro(); return; }
+  detail.innerHTML =
+    '<p class="label">상세 — ' + (S.mode === 'mvc' ? 'MVC' : 'MVVM') + '</p>' +
+    '<h2>' + esc(d.title) + '</h2>' +
+    '<p class="d-sub">' + esc(d.sub) + '</p>' +
+    '<h3>역할 (책임)</h3><ul>' + d.role.map(function(r){ return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' +
+    '<h3>핵심 코드 예시</h3><pre><code>' + highlight(d.code) + '</code></pre>' +
+    '<dl class="know"><dt class="yes">아는 것</dt><dd>' + esc(d.knows) + '</dd>' +
+    '<dt class="no">모르는 것</dt><dd>' + esc(d.unknown) + '</dd></dl>';
+}
+function selectNode(id){
+  S.selected = id;
+  stage.querySelectorAll('.node').forEach(function(n){
+    n.classList.toggle('selected', n.getAttribute('data-node') === id);
+  });
+  renderDetail(id);
+}
+
+/* ================= 재생 엔진 ================= */
+function speed(){ return parseInt(selSpeed.value, 10) || 800; }
+function clearActive(){
+  stage.querySelectorAll('.node.active').forEach(function(n){
+    n.classList.remove('active','k-request','k-response','k-event','k-error');
+  });
+}
+function placeToken(x, y, st, ms){
+  token.style.transition = 'none';
+  if (ms){ void token.offsetWidth; token.style.transition = 'left ' + ms + 'ms ease-in-out, top ' + ms + 'ms ease-in-out'; }
+  token.style.left = x + 'px'; token.style.top = y + 'px';
+  if (st){ token.className = 'k-' + st.kind; token.textContent = st.token; token.style.display = 'block'; }
+}
+function addLog(n, st){
+  var empty = logEl.querySelector('.log-empty'); if (empty) empty.remove();
+  var line = document.createElement('div');
+  line.className = 'log-line k-' + st.kind;
+  var route = st.from === st.to ? nodeName(st.from) + ' ↻ 내부 처리' : nodeName(st.from) + ' → ' + nodeName(st.to);
+  var tag = st.binding ? '<span class="tag">바인딩</span>' : '';
+  line.innerHTML = '<span class="log-no">' + (n < 10 ? '0' + n : n) + '</span>' +
+    '<span class="log-route">' + esc(route) + '</span>' +
+    '<span class="log-text">' + tag + esc(st.text) + '</span>';
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function addResult(r){
+  var line = document.createElement('div');
+  line.className = 'log-line result k-' + r.kind;
+  line.innerHTML = '<span class="log-no">' + (r.kind === 'error' ? '✕' : '✓') + '</span>' +
+    '<span class="log-route">결과</span><span class="log-text">' + esc(r.text) + '</span>';
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function updateUi(){
+  btnOrder.disabled = S.auto;
+  btnStep.disabled = S.done;
+  if (!S.started) statusEl.textContent = '';
+  else statusEl.textContent = '· 단계 ' + S.idx + ' / ' + S.steps.length +
+    (S.done ? ' · 완료' : (S.auto ? ' · 재생 중' : ' · 수동'));
+}
+function hardReset(){
+  clearTimeout(S.timer); S.timer = null;
+  if (S.flight){ S.flight.cancel(); S.flight = null; }
+  S.steps = []; S.idx = 0; S.auto = false; S.started = false; S.done = false;
+  S.last = null; S.activeEdge = null; S.run = null;
+  clearActive();
+  token.style.display = 'none';
+  logEl.innerHTML = '<div class="log-empty">\'주문하기\'를 누르면 요청이 지나가는 순서가 여기에 한 줄씩 쌓입니다. \'다음 단계\'로 한 단계씩 볼 수도 있습니다.</div>';
+  renderScreen(null);
+  drawEdges();
+  updateUi();
+}
+function begin(){
+  hardReset();
+  S.orderSeq += 1;
+  var menu = currentMenu();
+  var built = buildSteps(S.mode, menu, 'ORD-' + S.orderSeq, chkFail.checked);
+  S.steps = built.steps; S.run = {menu:menu, result:built.result};
+  S.started = true;
+  renderScreen(null);
+}
+function complete(){
+  S.auto = false; S.done = true;
+  addResult(S.run.result);
+}
+function runStep(){
+  if (!S.started || S.idx >= S.steps.length) return;
+  var st = S.steps[S.idx], n = S.idx + 1;
+  S.idx += 1;
+  clearActive();
+  S.activeEdge = st.from === st.to ? null : {from:st.from, to:st.to, kind:st.kind};
+  drawEdges();
+  var g = segment(st.from, st.to);
+  var total = speed();
+  var dur = (g.self || reduceMotion.matches) ? 0 : Math.round(total * 0.6);
+  var finished = false, t = null;
+  function finish(){
+    if (finished) return; finished = true;
+    clearTimeout(t); S.flight = null;
+    var g2 = segment(st.from, st.to);
+    placeToken(g2.x2, g2.y2, st, 0);
+    if (!g2.self) token.style.display = 'none';  /* 도착하면 박스 강조가 이어받는다 */
+    var el = nodeEl(st.to);
+    if (el) el.classList.add('active', 'k-' + st.kind);
+    addLog(n, st);
+    if (st.screen) renderScreen(st.screen);
+    S.last = st;
+    if (S.idx >= S.steps.length) complete();
+    else if (S.auto) S.timer = setTimeout(runStep, Math.max(60, total - dur));
+    updateUi();
+  }
+  S.flight = {finish:finish, cancel:function(){ finished = true; clearTimeout(t); }};
+  placeToken(g.x1, g.y1, st, 0);
+  if (dur === 0){ finish(); }
+  else {
+    placeToken(g.x2, g.y2, null, dur);
+    t = setTimeout(finish, dur + 20);
+    updateUi();
+  }
+}
+function redraw(){
+  drawEdges();
+  if (S.flight){ S.flight.finish(); return; }
+  if (S.last && S.last.from === S.last.to){
+    var g = segment(S.last.from, S.last.to);
+    if (g) placeToken(g.x2, g.y2, null, 0);
+  }
+}
+
+/* ================= 이벤트 연결 ================= */
+btnOrder.addEventListener('click', function(){
+  begin(); S.auto = true; updateUi(); runStep();
+});
+btnStep.addEventListener('click', function(){
+  if (S.done) return;
+  if (!S.started){ begin(); runStep(); return; }
+  if (S.auto){               /* 자동 재생 중: 일시정지 후 수동 모드 */
+    S.auto = false; clearTimeout(S.timer); S.timer = null;
+    if (S.flight) S.flight.finish(); else runStep();
+    updateUi(); return;
+  }
+  if (S.flight) S.flight.finish();
+  runStep();
+});
+btnReset.addEventListener('click', hardReset);
+
+stage.addEventListener('click', function(ev){
+  var n = ev.target.closest ? ev.target.closest('.node') : null;
+  if (n) selectNode(n.getAttribute('data-node'));
+});
+document.querySelectorAll('input[name="mode"]').forEach(function(r){
+  r.addEventListener('change', function(){
+    if (!r.checked) return;
+    S.mode = r.value; S.selected = null;
+    hardReset();
+    buildDiagram();
+    renderDetailIntro();
+  });
+});
+document.querySelectorAll('input[name="menu"]').forEach(function(r){
+  r.addEventListener('change', function(){ if (!S.started) renderScreen(null); });
+});
+
+var rz = null;
+window.addEventListener('resize', function(){
+  clearTimeout(rz); rz = setTimeout(redraw, 60);
+});
+if (window.ResizeObserver){
+  new ResizeObserver(function(){ clearTimeout(rz); rz = setTimeout(redraw, 30); }).observe(stage);
+}
+window.addEventListener('load', redraw);
+
+/* ================= 시작 ================= */
+buildDiagram();
+renderDetailIntro();
+hardReset();
+})();
+</script>
+</body>
+</html>

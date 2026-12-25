@@ -1,0 +1,1048 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyTorch DataLoader 내부 구조 — torch.utils.data</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+html,body{margin:0}
+body{background:var(--bg); color:var(--text); font-family:var(--font); font-size:15px; line-height:1.6; padding:20px; overflow-x:hidden}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.35}
+.lead{margin:0 0 2px; color:var(--muted); max-width:980px}
+.ver{margin:0 0 14px; color:var(--muted); font-size:12.5px}
+.label{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.04em; margin:0 0 8px}
+code{font-family:var(--mono); font-size:.9em; background:var(--surface-2); padding:1px 4px; border-radius:4px; overflow-wrap:anywhere}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; margin-bottom:14px}
+.badge{display:inline-block; font-size:12px; background:var(--surface-2); border-radius:6px; padding:1px 7px; white-space:nowrap}
+.tag{display:inline-block; font-size:11px; border:1px solid var(--border); border-radius:5px; padding:0 5px; color:var(--muted); margin-left:4px; white-space:nowrap; vertical-align:1px}
+.tag.off{border-color:var(--response); color:var(--response)}
+.tag.int{border-color:var(--event); color:var(--event)}
+
+/* 설계 철학 */
+.principles{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px}
+.principle{border:1px solid var(--border); border-radius:8px; padding:9px 11px; font-size:13.5px; line-height:1.55}
+.principle b{display:block; font-size:14px; margin-bottom:2px}
+.principle .src{display:block; margin-top:5px; font-size:12px; color:var(--muted)}
+.principle.on{border-color:var(--accent); background:#fbf2ec}
+@media (max-width:1000px){.principles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* 컨트롤 */
+.controls{display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px}
+.grp{display:flex; align-items:center; gap:6px; min-width:0}
+.grp > span.t{font-size:13px; color:var(--muted); font-weight:600; white-space:nowrap}
+.seg{display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg button{font:inherit; font-size:13.5px; padding:5px 11px; border:0; background:var(--surface); color:var(--text); cursor:pointer; white-space:nowrap}
+.seg button + button{border-left:1px solid var(--border)}
+.seg button[aria-pressed="true"]{background:#fbf2ec; color:var(--accent); font-weight:600; box-shadow:inset 0 0 0 1.5px var(--accent)}
+.seg button:first-child[aria-pressed="true"]{border-radius:7px 0 0 7px}
+.seg button:last-child[aria-pressed="true"]{border-radius:0 7px 7px 0}
+.btn{font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer; background:var(--surface); color:var(--text); border:1px solid var(--border)}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.chk{display:inline-flex; align-items:center; gap:6px; font-size:13.5px; cursor:pointer}
+.chk input{accent-color:var(--accent); width:15px; height:15px; margin:0}
+.chk.dis{color:var(--muted); cursor:not-allowed}
+.scn{display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:12px; margin-top:12px; align-items:start}
+pre{margin:0; background:var(--code-bg); color:var(--code-text); font-family:var(--mono); font-size:12.3px; line-height:1.55; padding:10px 12px; border-radius:8px; overflow:auto; max-width:100%; tab-size:4}
+pre code{background:none; padding:0; font-size:inherit; overflow-wrap:normal}
+#scenario-principle{font-size:13.5px; line-height:1.55}
+#scenario-principle .badge{margin:0 4px 4px 0; background:#fbf2ec; color:var(--accent); border:1px solid #e6c3b1}
+#scenario-principle p{margin:4px 0 0; color:var(--text)}
+@media (max-width:820px){.scn{grid-template-columns:1fr}}
+
+/* 본문 2단 */
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:14px; align-items:start; margin-bottom:14px}
+@media (max-width:820px){.main{grid-template-columns:1fr}}
+#diagram{position:relative; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px}
+#edges{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1}
+.group{position:relative; border:1px solid var(--border); border-radius:8px; padding:26px 12px 12px; margin-bottom:22px}
+.group:last-of-type{margin-bottom:8px}
+.group .gname{position:absolute; left:10px; top:4px; font-size:12px; font-weight:600; color:var(--muted); z-index:2}
+.g-fetch .gname{left:84px}
+.gchip{position:relative; z-index:2; align-self:center; justify-self:center; text-align:center; font-size:12px; font-weight:600; color:#6d5a8c; background:#f4f0f8; padding:4px 6px; line-height:1.4}
+.g-bound{padding-top:12px}
+.g-main{background:#f3f6fa; border-color:#c9d6e6}
+.g-bound{background:repeating-linear-gradient(0deg,#f4f0f8,#f4f0f8); border:1.5px dashed #a98fcb}
+.g-fetch{background:#f4f8f3; border-color:#c7dbc9}
+.g-fetch.inworker{background:#faf4ec; border:1.5px solid #d6a98e}
+.group.off{border-color:#d9cfe6}
+.group.off .gchip{color:#9a94a6}
+.row{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:26px 24px}
+.row.inner{margin:0 30px}
+.row.bar{grid-template-columns:1fr; margin-top:26px}
+.node{position:relative; z-index:2; font:inherit; text-align:left; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:8px 10px; cursor:pointer; min-width:0; color:var(--text); border-width:1px; outline-offset:2px}
+.node b{display:block; font-size:13.5px; line-height:1.3; overflow-wrap:anywhere}
+.node small{display:block; font-size:11.5px; color:var(--muted); line-height:1.35; margin-top:2px; overflow-wrap:anywhere}
+.node.mono b{font-family:var(--mono); font-size:12.5px}
+.node.dim{opacity:.38}
+.node.selected{box-shadow:0 0 0 2px var(--accent); border-color:var(--accent)}
+.node.act-request{border-color:var(--request); box-shadow:0 0 0 1px var(--request); background:#e9f0f8}
+.node.act-response{border-color:var(--response); box-shadow:0 0 0 1px var(--response); background:#e9f4ed}
+.node.act-event{border-color:var(--event); box-shadow:0 0 0 1px var(--event); background:#f1ebf8}
+.node.act-error{border-color:var(--error); box-shadow:0 0 0 1px var(--error); background:#fbeceb}
+.node.selected.act-request,.node.selected.act-response,.node.selected.act-event,.node.selected.act-error{box-shadow:0 0 0 2px var(--accent)}
+.spacer{min-height:1px}
+#token{position:absolute; width:14px; height:14px; border-radius:50%; margin:-7px 0 0 -7px; z-index:3; pointer-events:none; opacity:0; background:var(--request); border:2px solid #fff}
+.legend{display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px 14px; font-size:12px; color:var(--muted)}
+.legend i{display:inline-block; width:18px; height:0; border-top:3px solid; vertical-align:middle; margin-right:5px}
+
+/* 상세 */
+#detail{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; font-size:13.8px; min-width:0}
+#detail h2{font-size:16px; margin:0 0 2px; overflow-wrap:anywhere}
+#detail .sub{color:var(--muted); font-size:12.5px; margin:0 0 8px}
+#detail p{margin:0 0 9px}
+#detail pre{margin:0 0 10px; font-size:11.8px}
+#detail .kv{margin:0; font-size:13px}
+#detail .kv b{color:var(--muted); font-weight:600; margin-right:4px}
+#detail ul{margin:0 0 8px; padding-left:18px}
+
+/* 상태 */
+#state .cells{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px}
+@media (max-width:900px){#state .cells{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.cell{border:1px solid var(--border); border-radius:8px; padding:6px 10px; min-width:0}
+.cell .k{font-size:12px; color:var(--muted); font-weight:600}
+.cell .v{font-family:var(--mono); font-size:12.5px; line-height:1.5; overflow-wrap:anywhere; min-height:19px}
+.cell.changed{border-color:var(--accent); background:#fbf2ec}
+.cell.bad .v{color:var(--error); font-weight:600}
+.cell.bad.changed{border-color:var(--error); background:#fbeceb}
+#state .where{font-size:13px; margin:0 0 8px}
+
+/* 로그 */
+#log{max-height:230px; overflow:auto; font-size:13.3px; line-height:1.55}
+.log-line{display:grid; grid-template-columns:26px 190px minmax(0,1fr); gap:8px; padding:4px 0; border-bottom:1px solid var(--surface-2)}
+.log-line .n{color:var(--muted); text-align:right; font-family:var(--mono); font-size:12px; padding-top:1px}
+.log-line .ft{font-family:var(--mono); font-size:11.8px; padding-top:2px; overflow-wrap:anywhere}
+.log-line.request .ft{color:var(--request)} .log-line.response .ft{color:var(--response)}
+.log-line.event .ft{color:var(--event)} .log-line.error .ft{color:var(--error)}
+.log-line.error .tx{color:var(--error)}
+.log-line.result{grid-template-columns:26px minmax(0,1fr); font-weight:600; border-bottom:0}
+.log-line.result.bad{color:var(--error)}
+.log-empty{color:var(--muted); font-size:13.5px}
+@media (max-width:700px){.log-line{grid-template-columns:22px minmax(0,1fr)} .log-line .ft{grid-column:2} .log-line .tx{grid-column:2}}
+
+.two{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px}
+@media (max-width:820px){.two{grid-template-columns:1fr}}
+.two .card{margin-bottom:14px}
+.card h3{font-size:14.5px; margin:0 0 4px}
+.card p{margin:0 0 6px; font-size:14px}
+.card p:last-child{margin-bottom:0}
+.sources{margin:0; padding-left:18px; font-size:13.5px}
+.sources a, .card a{color:var(--request); overflow-wrap:anywhere}
+@media (prefers-reduced-motion: reduce){#token{display:none}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>PyTorch DataLoader — <span style="font-weight:600">torch.utils.data 의 내부 구조</span></h1>
+  <p class="lead">Dataset · Sampler · collate_fn 이라는 평범한 파이썬 부품을 DataLoader 가 한 줄로 엮고, 워커 프로세스와 pin_memory 는 그 뒤에서 켜고 끄는 스위치로만 존재한다.</p>
+  <p class="ver">PyTorch 2.16.0 기준 (2026-12-17 릴리스, 소스 태그 <code>v2.16.0</code>). 로그에 나오는 출력·에러 문구는 2.16.0 을 직접 실행해 확인한 것이다(pin_memory 동작만 소스로 확인).</p>
+</header>
+
+<section class="card" id="context" aria-label="설계 철학">
+  <p class="label">설계 철학 — 시나리오를 고르면 그 시나리오가 보여 주는 원칙에 테두리가 켜진다</p>
+  <div class="principles">
+    <div class="principle" data-p="protocol">
+      <b>평범한 파이썬 규약 <span class="tag off">공식 문서의 사실</span> <span class="tag int">원칙 이름은 해석</span></b>
+      map-style dataset 은 <code>__getitem__</code>·<code>__len__</code> 규약만 구현하면 되고(상속 불필요), Sampler 는 인덱스를 내는 iterable 이다. 예외로 iterable-style 은 <code>IterableDataset</code> 을 상속하고 <code>__iter__</code> 를 구현해야 한다 — DataLoader 가 <code>isinstance</code> 로 종류를 가른다.
+      <span class="src">출처: torch.utils.data 문서 "Dataset Types", "Data Loading Order and Sampler" · <code>dataloader.py</code> 의 <code>isinstance(dataset, IterableDataset)</code> · 문서에 적힌 사실이지만 설계 원칙으로 명명된 것은 아니다. 이름을 붙이고 "Python First" 와 이은 것은 해석</span>
+    </div>
+    <div class="principle" data-p="simple">
+      <b>Simple over Easy <span class="tag off">공식</span></b>
+      쉽게 쓰이는 API 보다 단순하고 명시적인 building block 을 드러낸다. 자동으로 알아서 해 주지 않고, 부품을 사용자가 직접 끼운다.
+      <span class="src">출처: PyTorch Design Philosophy, Principle 2 · DataLoader 에 적용한 읽기(자동 샤딩 없음, 부품 교체)는 해석</span>
+    </div>
+    <div class="principle" data-p="usability">
+      <b>Usability over Performance — 성능은 뒤에서 <span class="tag off">공식</span><span class="tag int">+해석</span></b>
+      기본값은 단일 프로세스다. 멀티 프로세스 로딩은 <code>num_workers</code>, 메모리 고정은 <code>pin_memory</code> 인자 하나로 켠다.
+      <span class="src">출처: 원칙 이름은 Design Philosophy, Principle 1(공식) · 사실은 data 문서 "Single- and Multi-process Data Loading" · Design Philosophy 는 DataLoader·<code>num_workers</code> 를 언급하지 않으므로, 이 원칙을 DataLoader 에 적용한 것과 "성능은 뒤에서" 라는 표현은 해석</span>
+    </div>
+    <div class="principle" data-p="assembler">
+      <b>DataLoader 는 조립자 <span class="tag int">해석</span></b>
+      부품은 서로를 모른다. 같은 fetcher 코드가 메인 프로세스에서도 워커 안에서도 돌고, DataLoader 는 어디서 돌릴지만 정한다.
+      <span class="src">근거: <code>_utils/fetch.py</code> 머리말 "shared in both single- and multi-processing data loading", 문서의 등가 코드</span>
+    </div>
+  </div>
+</section>
+
+<section class="card" aria-label="컨트롤">
+  <div class="controls">
+    <div class="grp"><span class="t">시나리오</span>
+      <div class="seg" id="scenario">
+        <button type="button" data-scenario="single" aria-pressed="true">1 단일 프로세스</button>
+        <button type="button" data-scenario="swap" aria-pressed="false">2 부품 교체</button>
+        <button type="button" data-scenario="workers" aria-pressed="false">3 멀티 워커</button>
+        <button type="button" data-scenario="iterable" aria-pressed="false">4 IterableDataset</button>
+      </div>
+    </div>
+    <div class="grp">
+      <button type="button" class="btn primary" id="btn-order">for 루프 실행</button>
+      <button type="button" class="btn" id="btn-step">다음 단계</button>
+      <button type="button" class="btn" id="btn-reset">리셋</button>
+    </div>
+    <div class="grp"><span class="t">속도</span>
+      <div class="seg" id="speed">
+        <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+        <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+        <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+      </div>
+    </div>
+    <label class="chk dis" id="lbl-fail"><input type="checkbox" id="chk-fail" disabled> 워커 안에서 예외 발생</label>
+    <div class="grp" id="grp-shard" hidden><span class="t">워커별 샤딩</span>
+      <div class="seg">
+        <button type="button" data-toggle="shard" data-value="off" aria-pressed="true">안 함 (그대로)</button>
+        <button type="button" data-toggle="shard" data-value="on" aria-pressed="false">get_worker_info() 로 나눔</button>
+      </div>
+    </div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"><pre><code></code></pre></div>
+    <div id="scenario-principle"></div>
+  </div>
+</section>
+
+<div class="main">
+  <section id="diagram" aria-label="구조 다이어그램">
+    <svg id="edges" aria-hidden="true">
+      <defs>
+        <marker id="mk-request" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2563a8"/></marker>
+        <marker id="mk-response" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2e7d4f"/></marker>
+        <marker id="mk-event" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7a4fb0"/></marker>
+        <marker id="mk-error" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0392b"/></marker>
+      </defs>
+      <g id="edge-lines"></g>
+    </svg>
+
+    <div class="group g-main" id="g-main">
+      <span class="gname">메인 프로세스 — 학습 루프가 도는 곳</span>
+      <div class="row">
+        <button type="button" class="node" data-node="loop"><b>학습 루프</b><small>for batch in loader</small></button>
+        <button type="button" class="node" data-node="loader"><b>DataLoader</b><small>부품을 받아 엮는 조립자</small></button>
+        <button type="button" class="node" data-node="sampler"><b>Sampler</b><small id="sub-sampler">__iter__ → 인덱스 하나씩</small></button>
+        <button type="button" class="node" data-node="pin"><b>pin_memory 스레드</b><small>page-locked 메모리로 옮김</small></button>
+        <button type="button" class="node" data-node="iter"><b>DataLoaderIter</b><small id="sub-iter">__next__ → 배치 하나</small></button>
+        <button type="button" class="node" data-node="bsampler"><b>BatchSampler</b><small>인덱스를 batch_size 개씩 묶음</small></button>
+      </div>
+    </div>
+
+    <div class="group g-bound" id="g-bound">
+      <div class="row">
+        <button type="button" class="node mono" data-node="resultq"><b>worker_result_queue</b><small>공용 1개 · (idx, 배치)가 올라옴</small></button>
+        <div class="gchip" id="gname-bound">프로세스 경계</div>
+        <button type="button" class="node mono" data-node="indexq"><b>index_queue</b><small>워커마다 1개 · (idx, 인덱스 묶음)</small></button>
+      </div>
+    </div>
+
+    <div class="group g-fetch" id="g-fetch">
+      <span class="gname" id="gname-fetch">fetch 부품</span>
+      <div class="row inner">
+        <button type="button" class="node" data-node="dataset"><b id="name-dataset">Dataset</b><small id="sub-dataset">__getitem__ · __len__</small></button>
+        <button type="button" class="node mono" data-node="fetcher"><b>_DatasetFetcher</b><small>dataset 을 읽고 collate 호출</small></button>
+        <button type="button" class="node" data-node="collate"><b>collate_fn</b><small>샘플 list → 배치 하나</small></button>
+      </div>
+      <div class="row bar">
+        <button type="button" class="node mono" data-node="worker"><b>_worker_loop</b><small>워커 프로세스마다 하나: index_queue.get → fetcher.fetch → data_queue.put 반복</small></button>
+      </div>
+    </div>
+
+    <div class="legend" aria-label="범례">
+      <span><i style="border-color:var(--request)"></i>요청(호출)</span>
+      <span><i style="border-color:var(--response)"></i>응답(반환)</span>
+      <span><i style="border-color:var(--event)"></i>큐·비동기</span>
+      <span><i style="border-color:var(--error)"></i>실패</span>
+    </div>
+    <div id="token"></div>
+  </section>
+
+  <aside id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="card" id="state" aria-label="내부 상태">
+  <p class="label">내부 상태 — 단계마다 바뀌는 값 (방금 바뀐 칸은 강조)</p>
+  <p class="where" id="state-where"></p>
+  <div class="cells" id="state-cells"></div>
+</section>
+
+<section class="card" aria-label="단계별 로그">
+  <p class="label">단계별 로그</p>
+  <div id="log"><div class="log-empty">「for 루프 실행」 또는 「다음 단계」를 누르면 여기에 한 줄씩 쌓인다.</div></div>
+</section>
+
+<div class="two">
+  <section class="card">
+    <p class="label">장점</p>
+    <h3>문제가 생긴 부품 하나만 바꾸면 된다</h3>
+    <p>가변 길이 샘플은 <code>collate_fn</code> 만, 읽는 순서는 <code>sampler</code> 만 바꾸면 되고 나머지 부품은 그 사실을 모른다. 부품이 대부분 클래스 상속이 아니라 <code>__getitem__</code>·<code>__iter__</code> 같은 규약으로 맞물리기 때문이다(예외: iterable-style dataset 은 <code>IterableDataset</code> 상속이 필수다. DataLoader 가 <code>isinstance</code> 로 구분한다). 워커를 켜도 같은 fetcher 가 돌므로, 문제가 생기면 <code>num_workers=0</code> 으로 내려 평범한 파이썬 traceback 으로 디버깅할 수 있다.</p>
+  </section>
+  <section class="card">
+    <p class="label">이 철학의 대가</p>
+    <h3>프로세스 경계는 사용자가 알아야 한다</h3>
+    <p>워커를 켜는 순간 dataset·<code>collate_fn</code> 은 워커로 건너가야 하고(spawn·forkserver 에서는 pickle 가능해야 한다), 문서가 경고하듯 메모리는 워커 수만큼 불어날 수 있다. IterableDataset 은 라이브러리가 나눠 주지 않으므로 샤딩을 빠뜨리면 에러 없이 데이터가 중복된다. 단순한 부품을 그대로 드러낸 만큼, 그 사이의 틈은 사용자의 몫이다.</p>
+  </section>
+</div>
+
+<section class="card">
+  <p class="label">철학이 다른 라이브러리</p>
+  <p><b>Ray — 소수의 범용 프리미티브.</b> DataLoader 는 "배치 읽기" 한 가지 일을 위해 전용 워커 루프와 전용 큐(<code>index_queue</code> / <code>worker_result_queue</code>)를 직접 만든다. Ray 는 반대로 Task(함수)·Actor(상태를 가진 워커)·Object 라는 범용 단위를 주고, 결과는 전용 큐가 아니라 object ref 와 노드별 shared-memory object store 로 오간다. 같은 "파이썬 그대로" 를 출발점으로 삼되, 한쪽은 한 가지 일에 맞춘 기계를, 다른 쪽은 무엇이든 얹는 바닥을 만든다. → <a href="oss-14-ray.html" target="_blank">oss-14-ray.html</a></p>
+  <p style="font-size:13px; color:var(--muted)">PyTorch 의 나머지 세 편: <a href="oss-04-pytorch-autograd.html" target="_blank">04 dispatcher·autograd</a> · <a href="oss-05-pytorch-functional-vs-module.html" target="_blank">05 함수형 vs 클래스</a> · <a href="oss-06-pytorch-nn-module.html" target="_blank">06 Module 트리</a></p>
+</section>
+
+<section class="card">
+  <p class="label">참고 출처 (모두 v2.16.0 에서 확인)</p>
+  <ul class="sources">
+    <li><a href="https://docs.pytorch.org/docs/stable/data.html" target="_blank" rel="noopener">torch.utils.data 공식 문서</a> — Dataset Types, Sampler, collate_fn, 멀티 프로세스 로딩, Memory Pinning</li>
+    <li><a href="https://docs.pytorch.org/docs/stable/community/design.html" target="_blank" rel="noopener">PyTorch Design Philosophy</a> — Usability over Performance / Simple Over Easy / Python First</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/dataloader.py" target="_blank" rel="noopener">torch/utils/data/dataloader.py</a> — DataLoader, _SingleProcessDataLoaderIter, _MultiProcessingDataLoaderIter</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/_utils/worker.py" target="_blank" rel="noopener">_utils/worker.py</a> — _worker_loop, get_worker_info, _IterableDatasetStopIteration</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/_utils/fetch.py" target="_blank" rel="noopener">_utils/fetch.py</a> — _MapDatasetFetcher, _IterableDatasetFetcher</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/_utils/collate.py" target="_blank" rel="noopener">_utils/collate.py</a> · <a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/_utils/pin_memory.py" target="_blank" rel="noopener">_utils/pin_memory.py</a> — default_collate, _pin_memory_loop</li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/sampler.py" target="_blank" rel="noopener">sampler.py</a> · <a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/data/dataset.py" target="_blank" rel="noopener">dataset.py</a> — SequentialSampler, BatchSampler, Dataset, IterableDataset(샤딩 예제)</li>
+    <li><a href="https://docs.ray.io/en/latest/ray-core/key-concepts.html" target="_blank" rel="noopener">Ray Core Key Concepts</a> — Tasks, Actors, Objects (대비 카드)</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const fmt=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>');
+const NAMES={loop:'학습 루프',loader:'DataLoader',sampler:'Sampler',pin:'pin_memory 스레드',iter:'DataLoaderIter',bsampler:'BatchSampler',resultq:'worker_result_queue',indexq:'index_queue',dataset:'Dataset',fetcher:'_DatasetFetcher',collate:'collate_fn',worker:'_worker_loop'};
+const SPEED={slow:1400,normal:800,fast:400};
+const PRIN={protocol:'평범한 파이썬 규약',simple:'Simple over Easy',usability:'Usability over Performance — 성능은 뒤에서',assembler:'DataLoader 는 조립자'};
+
+let cur='single', fail=false, shard='off', speed='normal';
+let steps=[], conf=null, idx=0, timer=null, mode='idle', selected=null, stateVals={};
+
+/* ------------------------------------------------------------------ 시나리오 */
+function S(from,to,kind,text,state){return {from,to,kind,text,state};}
+
+function buildSingle(){
+  return {
+    code:
+`class Toy:                                 # Dataset 을 상속하지 않아도 된다
+    def __len__(self): return 6
+    def __getitem__(self, i): return torch.full((3,), float(i)), i
+loader = DataLoader(Toy(), batch_size=2)   # num_workers=0 (기본값)
+for x, y in loader: ...`,
+    principles:['protocol','assembler'],
+    note:'Toy 는 `__len__` 과 `__getitem__` 만 가진 보통 클래스다. 전체 경로가 문서의 등가 코드 한 줄 — `for indices in batch_sampler: yield collate_fn([dataset[i] for i in indices])` — 그대로이고, DataLoader 는 그 한 줄을 엮는 역할만 한다.',
+    where:'fetch 부품(Dataset · fetcher · collate_fn)이 **메인 프로세스 안**에서 돈다. 큐도 워커도 만들어지지 않는다.',
+    fetchLabel:'fetch 부품 — 메인 프로세스 안에서 실행',
+    boundLabel:'프로세스 경계|num_workers=0 이라 없음',
+    rows:[['sidx','Sampler 가 낸 인덱스'],['bidx','BatchSampler 가 낸 묶음'],['samples','fetcher 가 모은 샘플 list'],['batch','collate 결과 (배치)'],['mem','배치가 놓인 메모리'],['got','루프가 받은 배치']],
+    init:{sidx:'—',bidx:'—',samples:'—',batch:'—',mem:'—',got:'0개'},
+    steps:[
+      S('loop','loader','request','`DataLoader(Toy(), batch_size=2)` — 생성자가 비어 있는 자리를 기본 부품으로 채운다: `SequentialSampler(dataset)`, `BatchSampler(sampler, 2, drop_last=False)`, `default_collate`. 아직 데이터는 하나도 읽지 않았다.'),
+      S('loader','iter','request','for 문이 `iter(loader)` 를 부른다. `num_workers=0` 이므로 `_SingleProcessDataLoaderIter` 가 만들어지고, 이 객체가 `iter(batch_sampler)` 와 `_MapDatasetFetcher(dataset, collate_fn)` 를 쥔다.'),
+      S('loop','iter','request','`next()` → `_next_data()`'),
+      S('iter','bsampler','request','`_next_index()` = `next(sampler_iter)` — 다음 인덱스 묶음을 달라'),
+      S('bsampler','sampler','request','`itertools.islice(sampler_iter, 2)` — 안쪽 sampler 에서 2개를 꺼낸다'),
+      S('sampler','bsampler','response','`0`, `1` — `iter(range(len(dataset)))` 가 낸 값. Sampler 는 `len(dataset)` 만 알 뿐 샘플 내용은 모른다.',{sidx:'0, 1'}),
+      S('bsampler','iter','response','`[0, 1]`',{bidx:'[0, 1]'}),
+      S('iter','fetcher','request','`self._dataset_fetcher.fetch([0, 1])`'),
+      S('fetcher','dataset','request','`[dataset[idx] for idx in [0, 1]]` — 평범한 `__getitem__` 호출 두 번'),
+      S('dataset','fetcher','response','샘플 2개: `(tensor[3], 0)`, `(tensor[3], 1)`',{samples:'[(x[3], 0), (x[3], 1)]'}),
+      S('fetcher','collate','request','`collate_fn(samples)` — 샘플 list 를 배치 하나로 만들어 달라'),
+      S('collate','fetcher','response','`default_collate`: 필드별로 묶는다. x 끼리 `torch.stack` → `[2, 3]`, 파이썬 int 라벨끼리 → `tensor([0, 1])`',{batch:'x: [2, 3]   y: tensor([0, 1])',mem:'일반 메모리 (is_shared() == False)'}),
+      S('fetcher','iter','response','배치 반환. `pin_memory=False` 라 그대로 통과한다.'),
+      S('iter','loop','response','첫 배치: `x.shape == [2, 3]`, `y == tensor([0, 1])`',{got:'1개'}),
+      S('loop','iter','request','`next()` 두 번 더 — 같은 경로로 `[2, 3]`, `[4, 5]` 를 읽는다',{sidx:'2, 3 → 4, 5',bidx:'[2, 3] → [4, 5]',samples:'(같은 경로 반복)',batch:'x: [2, 3]   y: tensor([4, 5])',got:'3개'}),
+      S('iter','loop','response','네 번째 `next()`: sampler 가 소진되어 `StopIteration` → for 문 종료')
+    ],
+    summary:'결과: 배치 3개(x [2, 3]). 모든 호출이 한 프로세스 안의 평범한 파이썬 호출이었다 — Sampler → BatchSampler → dataset[i] → collate_fn.'
+  };
+}
+
+function buildSwap(){
+  return {
+    code:
+`loader = DataLoader(Var(), batch_size=2)                   # ① 기본 부품 → 실패
+loader = DataLoader(Var(), batch_size=2, collate_fn=pad)   # ② collate_fn 만 교체
+loader = DataLoader(Var(), batch_size=2, collate_fn=pad,
+                    sampler=ByLen(Var()))                   # ③ Sampler 도 교체`,
+    principles:['simple','protocol'],
+    note:'샘플 길이가 3·5·2·4·3·5 로 제각각인 dataset. DataLoader 는 길이를 알아서 맞춰 주지 않고 그대로 실패한다(쉬운 길 대신 명시적인 길). 고치는 방법은 문제가 난 부품 하나를 평범한 함수·클래스로 갈아 끼우는 것이다.',
+    where:'단일 프로세스. ①→②→③ 으로 DataLoader 를 세 번 만들며 **부품 한 개씩만** 바꾼다.',
+    fetchLabel:'fetch 부품 — 메인 프로세스 안에서 실행',
+    boundLabel:'프로세스 경계|num_workers=0 이라 없음',
+    rows:[['collate','collate_fn 자리'],['sampler','sampler 자리'],['order','인덱스 순서'],['lens','이번 배치의 샘플 길이'],['shape','배치 shape'],['pad','패딩한 칸 수']],
+    init:{collate:'default_collate (기본값)',sampler:'SequentialSampler (기본값)',order:'0, 1, 2, 3, 4, 5',lens:'—',shape:'—',pad:'—'},
+    steps:[
+      S('loop','loader','request','① `DataLoader(Var(), batch_size=2)` — 부품은 전부 기본값'),
+      S('loop','iter','request','`next()`'),
+      S('iter','bsampler','request','`_next_index()`'),
+      S('bsampler','iter','response','`[0, 1]`'),
+      S('iter','fetcher','request','`fetch([0, 1])`'),
+      S('fetcher','dataset','request','`dataset[0]`, `dataset[1]`'),
+      S('dataset','fetcher','response','길이 3 텐서와 길이 5 텐서',{lens:'3, 5'}),
+      S('fetcher','collate','request','`default_collate(samples)` → 내부에서 `torch.stack(batch, 0)`'),
+      S('collate','fetcher','error','`RuntimeError: stack expects each tensor to be equal size, but got [3] at entry 0 and [5] at entry 1`',{shape:'!실패 — 길이가 달라 stack 불가'}),
+      S('fetcher','iter','error','예외가 그대로 올라간다 (잡거나 고쳐 주는 층이 없다)'),
+      S('iter','loop','error','같은 프로세스라 평범한 파이썬 traceback 이 for 문까지 도착. 고칠 곳은 collate 한 군데다.'),
+      S('loop','loader','request','② `collate_fn=pad` 만 바꿔 다시 만든다. Dataset·Sampler·BatchSampler 는 손대지 않는다.',{collate:'pad (사용자 함수)',lens:'—',shape:'—'}),
+      S('loop','iter','request','`next()` → 인덱스 `[0, 1]` 까지는 ①과 같다'),
+      S('iter','fetcher','request','`fetch([0, 1])` — 같은 샘플(길이 3, 5)',{lens:'3, 5'}),
+      S('fetcher','collate','request','이번에는 `pad(samples)` = `pad_sequence(batch, batch_first=True)`'),
+      S('collate','fetcher','response','`[2, 5]` — 짧은 쪽에 0 을 2칸 채웠다',{shape:'[2, 5]',pad:'2칸'}),
+      S('iter','loop','response','에폭 전체: `[2, 5]`, `[2, 4]`, `[2, 5]`. 동작은 하지만 패딩이 모두 6칸(2+2+2)',{lens:'(3,5) (2,4) (3,5)',shape:'[2,5] · [2,4] · [2,5]',pad:'6칸'}),
+      S('loop','loader','request','③ `sampler=ByLen(Var())` 도 끼운다 — `__iter__` 로 길이순 인덱스를 내는 보통 클래스(Sampler 상속 없음). `shuffle=True` 와는 함께 줄 수 없다.',{sampler:'ByLen (사용자 클래스)',order:'2, 0, 4, 3, 1, 5 (길이순)',lens:'—',shape:'—',pad:'—'}),
+      S('loop','iter','request','`next()`'),
+      S('iter','bsampler','request','`_next_index()` — BatchSampler 는 그대로다'),
+      S('bsampler','sampler','request','`islice(sampler_iter, 2)` — 안쪽 sampler 만 ByLen 으로 바뀌었다'),
+      S('sampler','bsampler','response','`2`, `0` — 길이 2 와 길이 3 인 샘플의 인덱스'),
+      S('bsampler','iter','response','`[2, 0]`'),
+      S('iter','fetcher','request','`fetch([2, 0])` — fetcher·dataset 은 순서가 바뀐 줄도 모른다',{lens:'2, 3'}),
+      S('fetcher','collate','request','`pad(samples)`'),
+      S('collate','fetcher','response','`[2, 3]` — 패딩 1칸',{shape:'[2, 3]',pad:'1칸'}),
+      S('iter','loop','response','에폭 전체: `[2, 3]`, `[2, 4]`, `[2, 5]` — 패딩 6칸 → 2칸',{lens:'(2,3) (3,4) (5,5)',shape:'[2,3] · [2,4] · [2,5]',pad:'2칸'})
+    ],
+    summary:'결과: 기본 부품은 RuntimeError → collate_fn 하나를 바꿔 해결(패딩 6칸) → sampler 하나를 더 바꿔 패딩 2칸. DataLoader 본체와 나머지 부품은 한 줄도 바뀌지 않았다.'
+  };
+}
+
+function buildWorkers(){
+  const F=fail;
+  const st=[
+    S('loop','loader','request','`DataLoader(Toy(), batch_size=2, num_workers=2, pin_memory=True)` — Toy·Sampler·collate_fn 코드는 시나리오 1과 한 글자도 다르지 않다. 인자 두 개만 늘었다.'),
+    S('loader','iter','request','`iter(loader)`: `num_workers > 0` 이므로 `_MultiProcessingDataLoaderIter` 가 만들어진다'),
+    S('iter','worker','event','워커 프로세스 2개 시작(daemon). dataset·collate_fn 이 워커로 건너간다(fork 면 주소 공간 복제, spawn·forkserver 면 pickle). 워커마다 index_queue 1개, 결과 큐는 공용 1개. 각 워커가 자기 `_MapDatasetFetcher` 를 만든다.'),
+    S('iter','pin','event','`pin_memory=True` → 메인 프로세스에 `_pin_memory_loop` 스레드 시작. 입구는 worker_result_queue, 출구는 메인이 읽는 `queue.Queue`. (이 시나리오는 CUDA 환경을 가정한다. 가속기가 없거나 가속기가 MPS(Mac)이면 경고만 내고 pin 을 끄므로 이 스레드도, 뒤의 pinned 메모리 단계도 생기지 않는다)'),
+    S('iter','bsampler','request','`_reset()`: `prefetch_factor(2) × num_workers(2) = 4` 번 `_try_put_index()`. Sampler 는 여전히 메인 프로세스에서 돈다.'),
+    S('bsampler','iter','response','`[0, 1]`, `[2, 3]`, `[4, 5]` — 묶음이 3개뿐이라 네 번째 시도는 아무것도 보내지 않고 끝난다'),
+    S('iter','indexq','event','`(0, [0,1])`→worker 0, `(1, [2,3])`→worker 1, `(2, [4,5])`→worker 0 (돌아가며 배정). 학습 루프는 아직 `next()` 를 부르지도 않았다 — 미리 읽기.',{idx:'3 / 0',task:'{0: (w0,), 1: (w1,), 2: (w0,)}',q0:'(0,[0,1])  (2,[4,5])',q1:'(1,[2,3])'}),
+    S('loop','iter','request','`next()` → `_next_data()`: `_task_info[0]` 에 아직 데이터가 없으니 `_get_data()` 로 큐를 기다린다'),
+    S('indexq','worker','event','두 워커가 각자 `index_queue.get()` — worker 0 은 `(0, [0,1])`, worker 1 은 `(1, [2,3])`',{q0:'(2,[4,5])',q1:'비어 있음'}),
+    S('worker','fetcher','request','`fetcher.fetch(index)` — 시나리오 1과 같은 fetcher 클래스, 실행 위치만 워커 프로세스다'),
+    S('fetcher','dataset','request','worker 0: `dataset[0]`, `dataset[1]` / worker 1: `dataset[2]`, `dataset[3]` (각자 가진 dataset 복제본)')
+  ];
+  if(F){
+    st.push(
+      S('dataset','fetcher','error','worker 1 쪽: `dataset[3]` 이 `ValueError("corrupt sample 3")` 를 던진다 (worker 0 은 정상)'),
+      S('fetcher','worker','error','`_worker_loop` 의 `except Exception` 이 잡아 `ExceptionWrapper(where="in DataLoader worker process 1")` 로 포장한다 — 예외 타입과 traceback 문자열을 담은 값. 워커는 죽지 않고 루프를 계속 돈다.'),
+      S('worker','resultq','event','worker 1: `data_queue.put((1, ExceptionWrapper))` — 예외가 "결과" 로서 큐를 건넌다',{rq:'!(1, ExceptionWrapper)'}),
+      S('resultq','pin','event','pin 스레드: ExceptionWrapper 는 pin 하지 않고 그대로 넘긴다',{rq:'비어 있음'}),
+      S('pin','iter','error','`(1, ExceptionWrapper)` 도착. `idx 1 ≠ _rcvd_idx 0` → 아직 차례가 아니므로 `_task_info[1]` 에 보관만 한다(`in_order=True` 기본값)',{task:'!{0: (w0,), 1: (w1, ExceptionWrapper), 2: (w0,)}'}),
+      S('worker','resultq','event','worker 0: collate 를 마친 `(0, 배치)` 를 넣는다',{rq:'(0, 배치[0,1])',mem:'shared memory (워커가 만든 배치)'}),
+      S('resultq','pin','event','pin 스레드: `pin_memory(data)` → 텐서마다 `.pin_memory()`',{rq:'비어 있음',mem:'pinned (page-locked) 메모리'}),
+      S('pin','iter','response','`idx 0 == _rcvd_idx` → `_process_data()` 가 배치를 반환',{idx:'3 / 1',task:'!{1: (w1, ExceptionWrapper), 2: (w0,)}'}),
+      S('iter','loop','response','배치 0 은 정상 전달: `y == tensor([0, 1])`',{got:'배치 0'}),
+      S('loop','iter','request','`next()`: `_task_info[1]` 에 보관해 둔 것을 꺼낸다 → `_process_data()` → `data.reraise()`'),
+      S('iter','loop','error','메인 프로세스에서 다시 발생: `ValueError: Caught ValueError in DataLoader worker process 1.` + `Original Traceback …` — 워커 쪽 traceback 문자열이 메시지 안에 들어 있다',{got:'!배치 0 다음에 ValueError'})
+    );
+  }else{
+    st.push(
+      S('dataset','fetcher','response','워커마다 샘플 2개'),
+      S('fetcher','collate','request','`collate_fn(samples)` — collate 도 워커 안에서 돈다'),
+      S('collate','fetcher','response','`default_collate`: `get_worker_info()` 가 None 이 아니므로 shared memory 텐서를 만들어 거기에 바로 stack 한다 (복사 한 번 절약)',{mem:'shared memory (워커가 만든 배치)'}),
+      S('fetcher','worker','response','배치가 `_worker_loop` 로 돌아온다'),
+      S('worker','resultq','event','이 예에서는 worker 1 이 먼저 끝났다: `data_queue.put((1, 배치))`',{rq:'(1, 배치[2,3])'}),
+      S('resultq','pin','event','pin 스레드가 꺼내 `pin_memory(data)` → 텐서마다 `.pin_memory()` (page-locked 메모리로 복사)',{rq:'비어 있음',mem:'pinned (page-locked) 메모리'}),
+      S('pin','iter','response','`(1, …)` 도착. 그런데 `idx 1 ≠ _rcvd_idx 0` → `_task_info[1]` 에 보관하고 계속 기다린다(`in_order=True` 기본값)',{task:'{0: (w0,), 1: (w1, 배치), 2: (w0,)}'}),
+      S('worker','resultq','event','worker 0 의 `(0, 배치)` 도착. worker 0 은 곧바로 다음 일 `(2, [4,5])` 를 꺼낸다',{rq:'(0, 배치[0,1])',q0:'비어 있음'}),
+      S('resultq','pin','event','pin 스레드: `(0, 배치)` 를 pin 해서 넘긴다',{rq:'비어 있음'}),
+      S('pin','iter','response','`idx 0 == _rcvd_idx` → `_process_data()`: 보낼 인덱스가 남았으면 하나 더 보내고(지금은 없음) 배치를 반환',{idx:'3 / 1',task:'{1: (w1, 배치), 2: (w0,)}'}),
+      S('iter','loop','response','배치 0. 루프가 보는 것은 시나리오 1과 똑같은 `(x, y)` — x `[2, 3]`, y `tensor([0, 1])`',{got:'배치 0'}),
+      S('loop','iter','request','`next()`: `_task_info[1]` 에 이미 데이터가 있다 → 큐를 기다리지 않고 바로 꺼낸다'),
+      S('iter','loop','response','배치 1 (`y == tensor([2, 3])`)',{idx:'3 / 2',task:'{2: (w0,)}',got:'배치 0, 1'}),
+      S('loop','iter','request','`next()`: worker 0 이 만든 `(2, 배치)` 가 큐와 pin 스레드를 거쳐 도착'),
+      S('iter','loop','response','배치 2 (`y == tensor([4, 5])`)',{idx:'3 / 3',task:'{}',got:'배치 0, 1, 2'}),
+      S('loop','iter','request','네 번째 `next()`: `_rcvd_idx == _send_idx`, 남은 일이 없다 → `_shutdown_workers()` 후 `StopIteration`'),
+      S('iter','worker','event','pin 스레드를 끝내고, 각 index_queue 에 `None` 을 넣어 워커를 종료시킨다(`persistent_workers=False` 기본값)')
+    );
+  }
+  return {
+    code:
+`loader = DataLoader(Toy(), batch_size=2,
+                    num_workers=2,      # 워커 프로세스 2개
+                    pin_memory=True)    # 배치를 page-locked 메모리로
+for x, y in loader: ...                 # Toy 와 루프 코드는 시나리오 1 그대로`
+      +(F?'\n# 실패 변형: Toy.__getitem__(3) 이 ValueError("corrupt sample 3") 를 던진다':''),
+    principles:['usability','assembler'],
+    note:'사용자 코드는 그대로이고 인자 두 개만 달라졌는데, 뒤에서는 multiprocessing 큐 3개·프로세스 2개·스레드 1개가 생긴다. 같은 fetch 부품이 통째로 워커 안으로 옮겨 가고, 루프가 받는 `(x, y)` 는 시나리오 1과 같다.'+(F?' 워커 안의 예외도 값으로 포장되어 같은 큐를 타고 온 뒤 메인에서 다시 던져진다.':''),
+    where:'fetch 부품이 **워커 프로세스 2개 안**에서 돈다(각자 dataset 복제본). Sampler 와 pin_memory 스레드는 메인 프로세스에 남는다.',
+    fetchLabel:'fetch 부품 — 워커 프로세스 × 2 안에서 실행',
+    boundLabel:'프로세스 경계|multiprocessing 큐',
+    inworker:true,
+    rows:[['idx','_send_idx / _rcvd_idx'],['task','_task_info (idx → 워커, 도착한 데이터)'],['q0','index_queue[0] → worker 0'],['q1','index_queue[1] → worker 1'],['rq','worker_result_queue'],['mem','배치가 놓인 메모리'],['got','루프가 받은 배치']],
+    init:{idx:'0 / 0',task:'{}',q0:'—',q1:'—',rq:'—',mem:'—',got:'없음'},
+    steps:st,
+    bad:F,
+    summary:F
+      ? '결과: 배치 0 은 정상, 배치 1 차례에 ValueError. 워커의 예외는 ExceptionWrapper 로 포장되어 result queue 를 건넌 뒤 메인의 `_process_data()` 에서 reraise 된다. 워커 프로세스가 죽은 것은 아니다.'
+      : '결과: 배치 3개, 순서는 0·1·2 그대로(먼저 온 배치 1은 `_task_info` 에 보관). 사용자 부품은 그대로이고 실행 위치와 메모리(shared → pinned)만 바뀌었다.'
+  };
+}
+
+function buildIterable(){
+  const F=fail, ON=shard==='on';
+  const s0=ON?'0 2 4':'0 1 2 3 4 5', s1=ON?'1 3 5':'0 1 2 3 4 5';
+  const first=ON?'[0, 2]':'[0, 1]';
+  const st=[
+    S('loop','loader','request','`DataLoader(Stream(), batch_size=2, num_workers=2)`: `IterableDataset` 이므로 종류가 `_DatasetKind.Iterable`. 인덱스 개념이 없어 sampler 자리에는 None 만 내는 `_InfiniteConstantSampler` 가 들어간다. `sampler=` 나 `shuffle=True` 를 주면 여기서 ValueError.',{samp:'_InfiniteConstantSampler → None, None, …'}),
+    S('loader','iter','request','`iter(loader)` → `_MultiProcessingDataLoaderIter`'),
+    S('iter','worker','event','워커 2개 시작. 각 워커가 같은 Stream 객체의 복제본을 하나씩 받는다.'),
+    S('worker','fetcher','request','워커마다 `_IterableDatasetFetcher` 생성'),
+    S('fetcher','dataset','request','`iter(dataset)` → `Stream.__iter__()` 가 워커마다 한 번씩 실행된다'),
+    ON
+      ? S('dataset','fetcher','response','`get_worker_info()` 로 자기 id 를 확인해 범위를 나눈다: worker 0 → `range(0, 6, 2)`, worker 1 → `range(1, 6, 2)`',{s0:s0,s1:s1})
+      : S('dataset','fetcher','response','두 워커 모두 `range(6)` 전체를 얻는다. 라이브러리는 나눠 주지 않는다 — 복제본은 자기가 몇 번째 워커인지 묻지 않았다.',{s0:s0,s1:'!'+s1+'  (같은 범위)'}),
+    S('iter','bsampler','request','`_try_put_index()` × 4'),
+    S('bsampler','sampler','request','`islice(sampler_iter, 2)`'),
+    S('sampler','bsampler','response','`None`, `None` — 인덱스가 아니라 "하나 더" 라는 신호'),
+    S('bsampler','iter','response','`[None, None]` × 4'),
+    S('iter','indexq','event','`(0, [None, None])`→worker 0, `(1, …)`→worker 1, `(2, …)`→worker 0, `(3, …)`→worker 1. map-style 에서는 "어느 샘플" 이 실려 갔지만 여기서는 "2개 꺼내라" 는 개수뿐이다. 메인은 누가 무엇을 읽을지 정하지 못한다.',{q:'worker 0: (0,[None,None]) (2,…)   worker 1: (1,…) (3,…)'}),
+    S('loop','iter','request','`next()` → `_get_data()` 로 큐를 기다린다'),
+    S('indexq','worker','event','worker 0 이 `(0, [None, None])` 를 꺼낸다 (worker 1 도 동시에 `(1, …)`)'),
+    S('worker','fetcher','request','`fetcher.fetch([None, None])`'),
+    S('fetcher','dataset','request','`next(dataset_iter)` 두 번 — 자기 복제본의 스트림에서'),
+    S('dataset','fetcher','response',ON?'worker 0: `0`, `2`':'worker 0: `0`, `1`'),
+    S('fetcher','collate','request','`collate_fn([…])` — collate 는 map-style 때와 똑같이 불린다'),
+    S('collate','fetcher','response','`tensor('+first+')`'),
+    S('worker','resultq','event','`data_queue.put((0, tensor('+first+')))`'),
+    S('resultq','iter','response','`pin_memory=False` 라 pin 스레드가 없다: 메인의 `_data_queue` 가 worker_result_queue 그 자체'),
+    S('iter','loop','response','배치 0: `tensor('+first+')` (worker 0 이 만든 것)',{got:first})
+  ];
+  let summary, bad=false;
+  if(F){
+    bad=true;
+    const w=ON?1:0;
+    if(ON){
+      st.push(
+        S('worker','fetcher','request','그사이 worker 1 의 첫 `fetch([None, None])`'),
+        S('fetcher','dataset','request','`next()` → `1`, 다음 `next()` 에서 레코드 3 을 읽으려 한다'),
+        S('dataset','fetcher','error','제너레이터 안에서 `ValueError("bad record 3")`')
+      );
+    }else{
+      st.push(
+        S('loop','iter','request','`next()` → worker 1 이 만든 `tensor([0, 1])` (중복)까지는 정상 전달. 한 번 더 `next()`',{got:'![0, 1] [0, 1]',dup:'!0, 1 이 벌써 2번씩'}),
+        S('worker','fetcher','request','worker 0 의 두 번째 `fetch([None, None])`'),
+        S('fetcher','dataset','request','`next()` → `2`, 다음 `next()` 에서 레코드 3 을 읽으려 한다'),
+        S('dataset','fetcher','error','제너레이터 안에서 `ValueError("bad record 3")`')
+      );
+    }
+    st.push(
+      S('fetcher','worker','error','`_worker_loop`: StopIteration 이 아닌 예외이므로 `ExceptionWrapper(where="in DataLoader worker process '+w+'")` 로 포장한다. 워커는 죽지 않는다.'),
+      S('worker','resultq','event','`data_queue.put(('+(ON?1:2)+', ExceptionWrapper))`'),
+      S('resultq','iter','error','메인이 꺼내 `_process_data()` → `data.reraise()`'),
+      S('iter','loop','error','`ValueError: Caught ValueError in DataLoader worker process '+w+'.` + `Original Traceback …` — map-style 일 때와 같은 전파 경로다',{got:'!'+(ON?'[0, 2] 다음에 ValueError':'[0, 1] [0, 1] 다음에 ValueError')})
+    );
+    summary='결과: '+(ON?'배치 1개':'배치 2개(중복)')+' 뒤에 ValueError. 워커 '+w+' 안의 예외가 ExceptionWrapper 로 큐를 건너 메인에서 다시 던져졌다. Dataset 종류와 상관없이 예외 전파 경로는 하나다.';
+  }else if(ON){
+    st.push(
+      S('loop','iter','request','`next()` 를 계속 부른다'),
+      S('resultq','iter','response','남은 결과: `[1, 3]`(worker 1), `[4]`(worker 0), `[5]`(worker 1). 배치는 워커 복제본마다 따로 묶이므로 꼬리 배치가 워커마다 생긴다.',{s0:s0+'  (소진)',s1:s1+'  (소진)'}),
+      S('iter','loop','response','받은 배치: `[0, 2]`, `[1, 3]`, `[4]`, `[5]`',{got:'[0, 2] [1, 3] [4] [5]',dup:'0~5 가 각각 1번 — 중복 없음'}),
+      S('worker','resultq','event','스트림이 끝난 워커는 `_IterableDatasetStopIteration(worker_id)` 를 보낸다'),
+      S('resultq','iter','response','메인이 그 워커를 비활성으로 표시한다. 두 워커가 모두 끝나면 더 받을 것이 없다.'),
+      S('iter','loop','response','`StopIteration` → for 문 종료')
+    );
+    summary='결과: 배치 4개 `[0, 2]`, `[1, 3]`, `[4]`, `[5]` — 6개 샘플이 한 번씩. 나누는 코드는 사용자가 `__iter__` 안에 직접 썼다(`get_worker_info()`). 순서는 원래 순서와 다르다.';
+  }else{
+    bad=true;
+    st.push(
+      S('loop','iter','request','`next()` 를 계속 부른다'),
+      S('resultq','iter','response','남은 결과: `[0, 1]`(worker 1), `[2, 3]`(worker 0), `[2, 3]`(worker 1), `[4, 5]`(worker 0), `[4, 5]`(worker 1)',{s0:s0+'  (소진)',s1:s1+'  (소진)'}),
+      S('iter','loop','response','받은 배치: `[0, 1]`, `[0, 1]`, `[2, 3]`, `[2, 3]`, `[4, 5]`, `[4, 5]` — 예외는 없다',{got:'![0, 1] [0, 1] [2, 3] [2, 3] [4, 5] [4, 5]',dup:'!0~5 가 각각 2번 — 전부 중복'}),
+      S('worker','resultq','event','스트림이 끝난 워커는 `_IterableDatasetStopIteration(worker_id)` 를 보낸다'),
+      S('resultq','iter','response','메인이 그 워커를 비활성으로 표시한다. 두 워커가 모두 끝나면 더 받을 것이 없다.'),
+      S('iter','loop','response','`StopIteration` → for 문이 정상 종료한다')
+    );
+    summary='결과: 에러 없이 끝났지만 6개 샘플이 12번 나왔다(모두 2번씩). 워커마다 dataset 복제본이 통째로 돌았기 때문이다 → 위의 「워커별 샤딩」 토글을 켜 보자.';
+  }
+  const code = ON
+?`class Stream(IterableDataset):
+    def __iter__(self):
+        info = get_worker_info()            # 메인 프로세스에서는 None
+        if info is None: return iter(range(6))
+        return iter(range(info.id, 6, info.num_workers))   # 직접 나눈다`
+:`class Stream(IterableDataset):
+    def __iter__(self):
+        return iter(range(6))               # 자기가 몇 번째 워커인지 묻지 않는다
+loader = DataLoader(Stream(), batch_size=2, num_workers=2)
+for batch in loader: ...`;
+  return {
+    code: code+(F?'\n# 실패 변형: 스트림이 레코드 3 을 읽다가 ValueError("bad record 3")':''),
+    principles:['simple','protocol'],
+    note:'`IterableDataset` 을 상속해 `__iter__` 하나만 구현하면 되는 대신 인덱스가 없다. 그래서 메인의 Sampler 가 일을 나눠 줄 수 없고, 워커마다 복제본이 통째로 돈다. DataLoader 는 이를 자동으로 나누지 않는다 — 문서 표현으로는 "naive multi-process loading will often result in duplicated data". 나누는 일은 `get_worker_info()` 를 쓰는 사용자의 명시적인 코드다.',
+    where:'fetch 부품이 **워커 프로세스 2개 안**에서 돈다. Sampler 는 인덱스 대신 None 만 낸다 — 무엇을 읽을지는 각 워커의 복제본이 정한다.',
+    fetchLabel:'fetch 부품 — 워커 프로세스 × 2 안에서 실행',
+    boundLabel:'프로세스 경계|multiprocessing 큐',
+    inworker:true, iterable:true,
+    rows:[['samp','sampler 자리'],['s0','worker 0 의 스트림'],['s1','worker 1 의 스트림'],['q','index_queue 에 실린 것'],['got','루프가 받은 배치'],['dup','샘플별 등장 횟수']],
+    init:{samp:'—',s0:'—',s1:'—',q:'—',got:'없음',dup:'—'},
+    steps:st, bad:bad, summary:summary
+  };
+}
+
+function build(){
+  return cur==='single'?buildSingle():cur==='swap'?buildSwap():cur==='workers'?buildWorkers():buildIterable();
+}
+
+/* ------------------------------------------------------------------ 상세 패널 */
+function details(id){
+  const multi=(cur==='workers'||cur==='iterable'), it=(cur==='iterable'), sw=(cur==='swap');
+  const D={
+  loop:{title:'학습 루프',sub:'사용자 코드 · 메인 프로세스',
+    role:'`for batch in loader` 는 `iter(loader)` 를 한 번 부르고, 그 뒤 `next()` 를 반복해서 부를 뿐이다. 배치가 같은 프로세스에서 만들어졌는지 워커에서 왔는지는 이 코드에 드러나지 않는다. 그래서 `num_workers` 를 바꿔도 루프는 고칠 것이 없다.',
+    code:
+`loader = DataLoader(Toy(), batch_size=2)
+for x, y in loader:        # iter(loader) 한 번, 그 뒤 next() 반복
+    pred = model(x)
+    loss = loss_fn(pred, y)
+    loss.backward()
+# 루프는 워커나 큐가 있는지 모른다. 받는 것은 늘 (x, y) 다`,
+    knows:'DataLoader 가 iterable 이라는 것, 배치의 모양',
+    unknown:'Sampler·collate_fn·워커·큐·pin_memory 스레드의 존재'},
+  loader:{title:'DataLoader',sub:'dataloader.py · 부품을 받아 엮는 조립자',
+    role:'생성자는 받은 부품을 속성에 담고, 비어 있는 자리를 기본 부품으로 채울 뿐 데이터를 읽지 않는다. `sampler` 와 `shuffle`, `batch_sampler` 와 `batch_size` 처럼 같은 자리를 두 번 채우는 조합은 ValueError 로 막는다. `__iter__` 는 `num_workers` 를 보고 이터레이터 종류만 고른다. IterableDataset 이면 sampler 자리에 `_InfiniteConstantSampler` 를 넣는다.',
+    code:
+`# DataLoader.__init__ 의 기본값 채우기 (단순화)
+if sampler is None:
+    sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+if batch_size is not None and batch_sampler is None:
+    batch_sampler = BatchSampler(sampler, batch_size, drop_last)
+if collate_fn is None:
+    collate_fn = default_collate          # 자동 배칭일 때의 기본값
+# __iter__ 는 num_workers 에 따라 이터레이터 종류만 고른다 (단순화)`,
+    knows:'어떤 부품이 어느 자리에 끼워졌는지, 워커 수·pin_memory 같은 실행 옵션',
+    unknown:'dataset 이 무엇을 읽는지, 샘플이 어떻게 생겼는지'},
+  sampler: it ? {title:'_InfiniteConstantSampler',sub:'dataloader.py · IterableDataset 일 때의 더미 sampler',
+    role:'IterableDataset 에는 key 나 index 개념이 없으므로 읽는 순서를 정하는 Sampler 가 할 일이 없다. 그래도 "sampler 가 낸 것을 fetcher 에 넘긴다" 는 같은 기계를 쓰기 위해 None 만 끝없이 내는 더미가 자리를 채운다. BatchSampler 가 이를 `[None, None]` 으로 묶고, fetcher 는 그 길이만큼 `next()` 를 부른다.',
+    code:
+`# dataloader.py — IterableDataset 일 때 sampler 자리에 들어간다
+class _InfiniteConstantSampler(Sampler):
+    def __iter__(self):
+        while True:
+            yield None      # 인덱스가 아니라 "하나 더" 라는 신호
+# IterableDataset 에 sampler= 나 shuffle=True 를 주면 ValueError`,
+    knows:'아무것도 (None 을 낼 뿐)',
+    unknown:'dataset 의 길이·내용, 워커가 몇 개인지'}
+  : sw ? {title:'Sampler (ByLen 으로 교체)',sub:'사용자 클래스 · __iter__ 로 인덱스를 낸다',
+    role:'Sampler 의 일은 "다음에 읽을 인덱스" 를 하나씩 내는 것뿐이다. `sampler=` 인자의 타입은 `Sampler | Iterable` 이라 `__iter__` 만 있으면 되고, 이 예의 ByLen 은 Sampler 를 상속하지 않는다. 기본값(SequentialSampler)을 길이순 sampler 로 바꾸면 BatchSampler 가 비슷한 길이끼리 묶게 되어 패딩이 줄어든다.',
+    code:
+`class ByLen:                       # Sampler 를 상속하지 않아도 동작한다
+    def __init__(self, ds):
+        self.ds = ds
+    def __iter__(self):            # 길이가 짧은 샘플의 인덱스부터 낸다
+        return iter(sorted(range(len(self.ds)), key=lambda i: self.ds.L[i]))
+    def __len__(self):
+        return len(self.ds)
+# Var.L == [3, 5, 2, 4, 3, 5]  →  2, 0, 4, 3, 1, 5`,
+    knows:'dataset 의 길이 정보(여기서는 `ds.L`)',
+    unknown:'batch_size, collate 방식, 샘플 텐서의 내용'}
+  : {title:'Sampler (SequentialSampler)',sub:'sampler.py · __iter__ 로 인덱스를 낸다',
+    role:'Sampler 는 dataset 에 대한 인덱스를 내는 iterable 이다. `shuffle=False` 면 SequentialSampler, `shuffle=True` 면 RandomSampler 가 자동으로 만들어진다. 멀티 워커일 때도 Sampler 는 메인 프로세스에서 돌고, 그 결과가 index_queue 로 워커에 배정된다(셔플의 무작위성은 메인에서 정해진다).',
+    code:
+`# SequentialSampler (sampler.py)
+class SequentialSampler(Sampler[int]):
+    def __init__(self, data_source):
+        self.data_source = data_source
+    def __iter__(self):
+        return iter(range(len(self.data_source)))   # 인덱스만 낸다
+    def __len__(self):
+        return len(self.data_source)`,
+    knows:'`len(dataset)`',
+    unknown:'샘플 내용, batch_size, 누가 인덱스를 받아 가는지'},
+  bsampler:{title:'BatchSampler',sub:'sampler.py · 인덱스를 batch_size 개씩 묶는다',
+    role:'`batch_size` 와 `drop_last` 인자는 결국 sampler 를 감싼 BatchSampler 를 만드는 데 쓰인다. 안쪽 sampler 가 무엇이든 `iter()` 로 돌 수 있으면 되므로, sampler 를 갈아 끼워도 이 코드는 바뀌지 않는다. `batch_sampler=` 인자로 이 자리 자체를 사용자 것으로 바꿀 수도 있다.',
+    code:
+`# BatchSampler.__iter__ (sampler.py, drop_last=False 경로)
+def __iter__(self):
+    sampler_iter = iter(self.sampler)       # 안쪽 sampler 가 무엇이든 상관없다
+    batch = [*itertools.islice(sampler_iter, self.batch_size)]
+    while batch:
+        yield batch
+        batch = [*itertools.islice(sampler_iter, self.batch_size)]`,
+    knows:'안쪽 sampler, batch_size, drop_last',
+    unknown:'dataset, 인덱스가 가리키는 샘플'},
+  iter: multi ? {title:'_MultiProcessingDataLoaderIter',sub:'dataloader.py · num_workers > 0 일 때의 이터레이터',
+    role:'워커 프로세스·큐·pin 스레드를 만들고 관리하는 곳이다. 인덱스를 `_send_idx` 번호와 함께 워커에 보내고, 결과를 `_rcvd_idx` 순서대로 돌려준다. 차례보다 먼저 온 결과는 `_task_info` 에 보관한다(`in_order=True` 기본값). 결과가 ExceptionWrapper 면 `_process_data` 에서 reraise 한다. 워커 프로세스 자체가 죽으면 `DataLoader worker (pid(s) …) exited unexpectedly` 라는 RuntimeError 가 난다.',
+    code:
+`# _MultiProcessingDataLoaderIter._next_data (단순화)
+while True:
+    if len(self._task_info[self._rcvd_idx]) == 2:  # 먼저 와서 보관해 둔 결과
+        return self._take(self._rcvd_idx)          # 단순화: pop + _process_data
+    idx, data = self._get_data()                   # data_queue 에서 기다린다
+    if idx != self._rcvd_idx:
+        self._task_info[idx] += (data,)            # 차례가 아니면 보관
+    else:
+        return self._take(idx)   # _process_data: 인덱스 하나 더 보내고 예외면 reraise`,
+    knows:'워커·큐·pin 스레드, 어떤 idx 를 어느 워커에 보냈는지',
+    unknown:'dataset 과 collate_fn 의 내부 (워커로 넘겨줄 뿐이다)'}
+  : {title:'_SingleProcessDataLoaderIter',sub:'dataloader.py · num_workers = 0 일 때의 이터레이터',
+    role:'`__next__` 한 번이 배치 하나다. 할 일은 세 줄: sampler 에서 인덱스 묶음을 받고, fetcher 에 넘기고, 필요하면 pin 한다. 워커가 없으므로 dataset 과 collate 에서 난 예외가 평범한 traceback 으로 그대로 올라온다 — 문서도 디버깅에는 단일 프로세스가 낫다고 적는다.',
+    code:
+`# _SingleProcessDataLoaderIter._next_data (dataloader.py)
+def _next_data(self):
+    index = self._next_index()        # next(sampler_iter), 끝나면 StopIteration
+    data = self._dataset_fetcher.fetch(index)
+    if self._pin_memory:              # 워커가 없으면 스레드 없이 여기서 바로
+        data = _utils.pin_memory.pin_memory(data, self._pin_memory_device)
+    return data`,
+    knows:'sampler 이터레이터, fetcher, pin_memory 여부',
+    unknown:'fetcher 안에서 dataset·collate 가 무엇을 하는지'},
+  pin:{title:'pin_memory 스레드',sub:'_utils/pin_memory.py · 메인 프로세스 안의 스레드',
+    role:'`pin_memory=True` 이고 가속기가 있을 때만 만들어진다(MPS 는 예외: 경고와 함께 pin 이 꺼진다. 이 그림은 CUDA 가정). worker_result_queue 에서 결과를 꺼내 텐서를 page-locked 메모리로 옮긴 뒤 메인이 읽는 `queue.Queue` 에 넣는다. 문서 설명대로 pinned 메모리에서 시작하는 host → GPU 복사가 훨씬 빠르기 때문이다. Tensor 와 그것을 담은 매핑·시퀀스만 알아보며, 사용자 정의 배치 타입은 `pin_memory()` 메서드를 직접 정의해야 한다.',
+    code:
+`# _pin_memory_loop (_utils/pin_memory.py, 단순화)
+while not done_event.is_set():
+    idx, data = in_queue.get(timeout=MP_STATUS_CHECK_INTERVAL)  # worker_result_queue
+    if not isinstance(data, ExceptionWrapper):
+        data = pin_memory(data, device)   # Tensor 면 data.pin_memory()
+    out_queue.put((idx, data))            # 메인이 읽는 queue.Queue
+# num_workers=0 이면 스레드 없이 _next_data 안에서 pin_memory() 를 바로 부른다`,
+    knows:'두 큐(입구·출구), 배치 안의 Tensor 를 찾는 법',
+    unknown:'배치를 누가 만들었는지, 어떤 idx 차례인지'},
+  resultq:{title:'worker_result_queue',sub:'공용 1개 · 워커 → 메인',
+    role:'모든 워커가 `(idx, 배치)` 를 넣는 하나의 multiprocessing 큐다. 어느 워커가 먼저 끝날지 모르므로 도착 순서는 보낸 순서와 다를 수 있고, 순서 맞추기는 메인의 `_task_info` 가 한다. 배치뿐 아니라 ExceptionWrapper 와 `_IterableDatasetStopIteration` 같은 신호도 이 큐로 온다. `pin_memory=False` 면 메인이 이 큐를 직접 읽는다.',
+    code:
+`# _MultiProcessingDataLoaderIter.__init__ (단순화)
+self._worker_result_queue = multiprocessing_context.Queue()   # 모든 워커가 공유
+for i in range(self._num_workers):
+    index_queue = multiprocessing_context.Queue()             # 워커마다 하나
+    w = multiprocessing_context.Process(target=_worker_loop, args=(...))
+    w.daemon = True
+    w.start()
+# pin_memory=False 면 self._data_queue 는 이 큐 자체다`,
+    knows:'(idx, data) 쌍',
+    unknown:'data 가 배치인지 예외인지, 어느 순서로 소비될지'},
+  indexq:{title:'index_queue',sub:'워커마다 1개 · 메인 → 워커',
+    role:'메인이 sampler 에서 뽑은 인덱스 묶음을 `(_send_idx, index)` 로 넣는다. 살아 있는 워커에게 돌아가며 배정하고, 한 번에 `prefetch_factor × num_workers` 개까지만 걸어 둔다(prefetch_factor 기본값 2). 배치 하나가 소비될 때마다 `_process_data` 가 하나를 더 보낸다. 종료 신호 `None` 도 이 큐로 간다.',
+    code:
+`# _MultiProcessingDataLoaderIter._try_put_index (단순화)
+def _try_put_index(self):
+    index = self._next_index()              # sampler 는 메인에서 돈다
+    worker_queue_idx = next(self._worker_queue_idx_cycle)   # 워커를 돌아가며
+    self._index_queues[worker_queue_idx].put((self._send_idx, index))
+    self._task_info[self._send_idx] = (worker_queue_idx,)
+    self._tasks_outstanding += 1
+    self._send_idx += 1`,
+    knows:'(idx, 인덱스 묶음) 쌍',
+    unknown:'인덱스가 가리키는 데이터, 결과가 언제 돌아올지'},
+  dataset: it ? {title:'IterableDataset (Stream)',sub:'사용자 클래스 · IterableDataset 상속 + __iter__',
+    role:'`IterableDataset` 을 상속하고 `__iter__` 가 샘플의 이터레이터를 돌려주면 된다. 상속은 필수다 — DataLoader 가 `isinstance(dataset, IterableDataset)` 로 종류를 정하므로, `__iter__` 만 있는 클래스는 map-style 로 취급된다. 스트림·로그·DB 커서처럼 임의 접근이 비싼 데이터에 맞는다. 워커를 쓰면 각 워커가 이 객체의 복제본을 받아 `__iter__` 를 따로 부르므로, 복제본마다 다른 구간을 읽도록 사용자가 직접 나눠야 한다. `get_worker_info()` 는 워커 안에서 id·num_workers·seed·dataset 을 주고, 메인에서는 None 을 준다.',
+    code: shard==='on'
+? (fail
+?`class Stream(IterableDataset):
+    def __iter__(self):
+        info = get_worker_info()          # 메인 프로세스에서는 None
+        ids = range(6) if info is None else range(info.id, 6, info.num_workers)
+        for i in ids:                     # 워커마다 다른 구간
+            if i == 3:
+                raise ValueError("bad record 3")   # 실패 변형
+            yield i`
+:`class Stream(IterableDataset):
+    def __iter__(self):
+        info = get_worker_info()          # 메인 프로세스에서는 None
+        if info is None:                  # 단일 프로세스: 전체
+            return iter(range(6))
+        # 워커 안: 자기 id 에 해당하는 구간만 읽는다
+        return iter(range(info.id, 6, info.num_workers))
+# num_workers=2 → worker 0: 0 2 4 / worker 1: 1 3 5`)
+: (fail
+?`class Stream(IterableDataset):
+    def __iter__(self):
+        for i in range(6):                # 모든 워커가 같은 구간을 돈다
+            if i == 3:
+                raise ValueError("bad record 3")   # 실패 변형
+            yield i
+# 복제본은 자기가 몇 번째 워커인지 묻지 않는다`
+:`class Stream(IterableDataset):
+    def __iter__(self):
+        return iter(range(6))      # 자기가 몇 번째 워커인지 묻지 않는다
+
+# num_workers=0 → 0 1 2 3 4 5 (정상)
+# num_workers=2 → 워커마다 복제본이 0..5 를 전부 읽는다
+#                 → 모든 샘플이 2번씩, 에러는 없다`),
+    knows:'자기 데이터, (묻는다면) `get_worker_info()` 로 자기 워커 id',
+    unknown:'batch_size, 다른 워커의 복제본이 무엇을 읽는지'}
+  : sw ? {title:'Dataset (Var)',sub:'사용자 클래스 · 길이가 제각각인 샘플',
+    role:'`__getitem__` 이 길이가 다른 1-D 텐서를 돌려준다. dataset 입장에서는 아무 문제가 없다 — 샘플 하나를 주는 것이 일의 전부이기 때문이다. 길이를 맞추는 것은 dataset 의 책임이 아니라 collate 의 책임이라, ②에서 이 클래스는 고치지 않는다.',
+    code:
+`class Var:                        # 가변 길이 샘플
+    L = [3, 5, 2, 4, 3, 5]        # 샘플별 길이
+    def __len__(self):
+        return 6
+    def __getitem__(self, i):
+        return torch.arange(self.L[i])    # 길이가 L[i] 인 1-D 텐서
+# dataset[0] → 길이 3, dataset[1] → 길이 5`,
+    knows:'인덱스 i 의 샘플을 만드는 법',
+    unknown:'누가 어떤 순서로 부르는지, 샘플이 어떻게 묶이는지'}
+  : {title:'Dataset (Toy)',sub:'사용자 클래스 · __getitem__ / __len__ 규약',
+    role:'문서의 정의는 "`__getitem__` 과 `__len__` 규약을 구현한 것" 이다. `torch.utils.data.Dataset` 을 상속하지 않은 이 클래스도, 심지어 파이썬 list 도 그대로 동작한다. 워커를 쓰면 각 워커가 이 객체의 복제본을 갖지만, 인덱스를 메인이 나눠 주므로 중복이 생기지 않는다.',
+    code: (cur==='workers'&&fail)
+?`class Toy:                        # 실패 변형: 3번 샘플이 깨져 있다
+    def __len__(self):
+        return 6
+    def __getitem__(self, i):
+        if i == 3:
+            raise ValueError("corrupt sample 3")
+        x = torch.full((3,), float(i))
+        return x, i`
+:`class Toy:                        # Dataset 을 상속하지 않아도 동작한다
+    def __len__(self):            # SequentialSampler 가 len() 을 부른다
+        return 6
+    def __getitem__(self, i):     # fetcher 가 dataset[i] 로 부른다
+        x = torch.full((3,), float(i))
+        return x, i
+# torch.utils.data.Dataset 의 __getitem__ 은 NotImplementedError 만 던진다`,
+    knows:'인덱스 i 의 샘플을 만드는 법, 전체 길이',
+    unknown:'Sampler, batch_size, 자기가 어느 프로세스에서 도는지'},
+  fetcher: it ? {title:'_IterableDatasetFetcher',sub:'_utils/fetch.py · 워커마다 하나',
+    role:'생성될 때 `iter(dataset)` 을 한 번 부르고, `fetch` 가 불릴 때마다 받은 묶음의 길이만큼 `next()` 를 부른다. 묶음의 내용(None)은 보지 않는다. 스트림이 끝나면 StopIteration 이 나고, `_worker_loop` 가 이를 `_IterableDatasetStopIteration` 신호로 바꿔 메인에 알린다.',
+    code:
+`# _IterableDatasetFetcher (_utils/fetch.py, 단순화)
+def __init__(self, dataset, auto_collation, collate_fn, drop_last):
+    self.dataset_iter = iter(dataset)     # 워커마다 자기 복제본에 대해 한 번
+def fetch(self, possibly_batched_index):  # [None, None] = "2개 꺼내라"
+    data = []
+    for _ in possibly_batched_index:
+        data.append(next(self.dataset_iter))   # 소진되면 StopIteration 처리
+    return self.collate_fn(data)`,
+    knows:'자기 dataset 복제본의 이터레이터, collate_fn',
+    unknown:'다른 워커의 fetcher 가 같은 것을 읽고 있는지'}
+  : {title:'_MapDatasetFetcher',sub:'_utils/fetch.py · 단일·멀티 프로세스 공용',
+    role:'"인덱스 묶음을 받아 dataset 을 읽고 collate 를 부른다" 는 한 가지 일만 한다. 이 파일의 머리말대로 단일 프로세스와 멀티 프로세스 로딩이 같은 로직을 쓴다 — 단일이면 메인의 이터레이터가, 멀티면 워커의 `_worker_loop` 가 이 `fetch` 를 부른다. dataset 에 `__getitems__` 가 있으면 인덱스 묶음을 한 번에 넘긴다.',
+    code:
+`# _MapDatasetFetcher.fetch (_utils/fetch.py)
+def fetch(self, possibly_batched_index):
+    if self.auto_collation:
+        if hasattr(self.dataset, "__getitems__") and self.dataset.__getitems__:
+            data = self.dataset.__getitems__(possibly_batched_index)
+        else:
+            data = [self.dataset[idx] for idx in possibly_batched_index]
+    else:
+        data = self.dataset[possibly_batched_index]
+    return self.collate_fn(data)     # 메인에서도 워커에서도 이 코드가 돈다`,
+    knows:'dataset, collate_fn, 자동 배칭 여부',
+    unknown:'자기가 메인에서 도는지 워커에서 도는지, 인덱스가 어디서 왔는지'},
+  collate: sw ? {title:'collate_fn (pad 로 교체)',sub:'사용자 함수 · 샘플 list → 배치',
+    role:'기본값 `default_collate` 는 텐서를 `torch.stack` 으로 쌓으므로 길이가 다르면 RuntimeError 가 난다. 문서가 드는 해결책이 바로 사용자 `collate_fn` 으로 패딩하는 것이다. collate_fn 은 "샘플 list 를 받아 배치를 돌려주는" 보통 함수면 되고, DataLoader 는 그 안을 들여다보지 않는다.',
+    code:
+`from torch.nn.utils.rnn import pad_sequence
+
+def pad(batch):                  # batch = 길이가 다른 1-D 텐서의 list
+    return pad_sequence(batch, batch_first=True)   # 가장 긴 것에 맞춰 0 채움
+
+loader = DataLoader(Var(), batch_size=2, collate_fn=pad)
+# 길이 3, 5 → shape [2, 5]  (기본 default_collate 는 여기서 RuntimeError)`,
+    knows:'샘플 list 를 배치로 만드는 법',
+    unknown:'샘플이 어떤 인덱스에서 왔는지, 어떤 순서로 뽑혔는지'}
+  : {title:'collate_fn (default_collate)',sub:'_utils/collate.py · 샘플 list → 배치',
+    role:'샘플 list 를 받아 배치 차원을 앞에 붙인 텐서로 만든다. 샘플이 튜플·dict 면 필드별로 나눠 재귀적으로 묶고, NumPy 배열과 파이썬 숫자는 텐서로 바꾼다. 워커 안에서 불리면 shared memory 텐서에 바로 쌓아 프로세스 사이 전달 때 복사를 한 번 줄인다 — 사용자가 볼 일 없는 성능 처리다.',
+    code:
+`# default_collate 가 텐서를 만났을 때 (_utils/collate.py, 단순화)
+def collate_tensor_fn(batch):
+    elem, out = batch[0], None
+    if torch.utils.data.get_worker_info() is not None:
+        # 워커 안이면 shared memory 텐서에 바로 쌓는다
+        numel = sum(x.numel() for x in batch)
+        storage = elem._typed_storage()._new_shared(numel, device=elem.device)
+        out = elem.new(storage).resize_(len(batch), *list(elem.size()))
+    return torch.stack(batch, 0, out=out)`,
+    knows:'샘플의 타입별로 묶는 법, 자기가 워커 안인지(`get_worker_info()`)',
+    unknown:'샘플이 어떤 인덱스에서 왔는지, 배치가 어디로 가는지'},
+  worker:{title:'_worker_loop',sub:'_utils/worker.py · 워커 프로세스의 본체',
+    role:'워커 프로세스마다 하나씩 도는 함수다. 시작할 때 시드를 `base_seed + worker_id` 로 맞추고 `worker_init_fn` 을 부른 뒤 fetcher 를 만든다. 그 뒤로는 index_queue 에서 일을 꺼내 fetch 하고 결과를 넣는 일만 반복한다. fetch 중 예외가 나면 죽지 않고 ExceptionWrapper 로 포장해 결과처럼 보낸다. 부모 프로세스가 사라지면 스스로 끝난다.',
+    code:
+`# _worker_loop (_utils/worker.py, 단순화)
+fetcher = _DatasetKind.create_fetcher(dataset_kind, dataset, ...)
+while watchdog.is_alive():                 # 부모가 죽으면 같이 끝난다
+    idx, index = index_queue.get(timeout=MP_STATUS_CHECK_INTERVAL)
+    try:
+        data = fetcher.fetch(index)        # 단일 프로세스와 같은 fetcher
+    except Exception:
+        data = ExceptionWrapper(where=f"in DataLoader worker process {worker_id}")
+    data_queue.put((idx, data))`,
+    knows:'자기 worker_id, 자기 index_queue, 공용 결과 큐, fetcher',
+    unknown:'결과가 메인에서 어떤 순서로 소비되는지, 다른 워커의 상태'}
+  };
+  return D[id];
+}
+
+function showDetail(id){
+  selected=id;
+  $$('.node').forEach(n=>n.classList.toggle('selected',n.dataset.node===id));
+  const d=details(id);
+  const el=$('#detail');
+  el.innerHTML='<p class="label">상세</p><h2>'+esc(d.title)+'</h2><p class="sub">'+esc(d.sub)+'</p>'
+    +'<p><b>역할</b> — '+fmt(d.role)+'</p><pre><code></code></pre>'
+    +'<p class="kv"><b>아는 것</b>'+fmt(d.knows)+'</p><p class="kv"><b>모르는 것</b>'+fmt(d.unknown)+'</p>';
+  el.querySelector('pre code').textContent=d.code;
+}
+function showIntro(){
+  selected=null;
+  $$('.node').forEach(n=>n.classList.remove('selected'));
+  $('#detail').innerHTML='<p class="label">상세</p><h2>박스를 클릭해 보세요</h2>'
+    +'<p class="sub">각 요소의 역할, 핵심 코드, 아는 것 / 모르는 것이 여기에 나온다. 시나리오에 따라 내용이 바뀌는 박스도 있다(Sampler, Dataset, collate_fn, DataLoaderIter).</p>'
+    +'<p><b>핵심 규칙</b></p><ul>'
+    +'<li>문서의 등가 코드 한 줄이 전부다: <code>for indices in batch_sampler: yield collate_fn([dataset[i] for i in indices])</code></li>'
+    +'<li>부품은 규약으로만 맞물린다: map-style Dataset 은 <code>__getitem__</code>·<code>__len__</code>, Sampler 는 <code>__iter__</code>, collate_fn 은 보통 함수. 예외로 iterable-style 은 <code>IterableDataset</code> 을 상속해야 한다(DataLoader 가 <code>isinstance</code> 로 구분).</li>'
+    +'<li><code>num_workers</code> 는 아래 세 박스(fetch 부품)를 <b>어디서 돌릴지</b>만 바꾼다. 경계를 건너는 것은 인덱스와 배치뿐이다.</li>'
+    +'</ul>';
+}
+
+/* ------------------------------------------------------------------ 그리기 */
+const diagram=$('#diagram'), svgG=$('#edge-lines'), token=$('#token');
+function rectOf(id){
+  const n=diagram.querySelector('.node[data-node="'+id+'"]'); const r=n.getBoundingClientRect(), d=diagram.getBoundingClientRect();
+  return {l:r.left-d.left,r:r.right-d.left,t:r.top-d.top,b:r.bottom-d.top,cx:(r.left+r.right)/2-d.left,cy:(r.top+r.bottom)/2-d.top};
+}
+function anchor(aid,bid){
+  const a=rectOf(aid), b=rectOf(bid);
+  const key=[aid,bid].sort().join('|');
+  if(key==='indexq|worker'){ const w=aid==='worker'?a:b, q=aid==='worker'?b:a; const x=w.r-17; const pq=[x,q.b], pw=[x,w.t]; return aid==='worker'?[pw,pq]:[pq,pw]; }
+  if(key==='resultq|worker'){ const w=aid==='worker'?a:b, q=aid==='worker'?b:a; const x=w.l+17; const pq=[x,q.b], pw=[x,w.t]; return aid==='worker'?[pw,pq]:[pq,pw]; }
+  const ox0=Math.max(a.l,b.l), ox1=Math.min(a.r,b.r), oy0=Math.max(a.t,b.t), oy1=Math.min(a.b,b.b);
+  if(ox1-ox0>24){ const x=(ox0+ox1)/2; return a.cy<b.cy?[[x,a.b],[x,b.t]]:[[x,a.t],[x,b.b]]; }
+  if(oy1-oy0>8){ const y=(oy0+oy1)/2; return a.cx<b.cx?[[a.r,y],[b.l,y]]:[[a.l,y],[b.r,y]]; }
+  const ax=a.cx<b.cx?a.r-22:a.l+22, bx=a.cx<b.cx?b.l+22:b.r-22;
+  return a.cy<b.cy?[[ax,a.b],[bx,b.t]]:[[ax,a.t],[bx,b.b]];
+}
+let edgeEls={};
+function drawEdges(){
+  svgG.innerHTML=''; edgeEls={};
+  const seen=new Set();
+  steps.forEach(s=>{ const k=[s.from,s.to].sort().join('|'); if(seen.has(k)||k==='iter|worker') return; seen.add(k);  /* iter↔worker(프로세스 시작·종료)는 다른 박스를 가로지르므로 선 없이 토큰만 */
+    const [p,q]=anchor(s.from,s.to);
+    const ln=document.createElementNS('http://www.w3.org/2000/svg','line');
+    ln.setAttribute('x1',p[0]);ln.setAttribute('y1',p[1]);ln.setAttribute('x2',q[0]);ln.setAttribute('y2',q[1]);
+    ln.setAttribute('stroke','#b9b3a5');ln.setAttribute('stroke-width','1.5');
+    svgG.appendChild(ln); edgeEls[k]=ln;
+  });
+  if(idx>0) markEdge(steps[idx-1]);
+}
+function markEdge(s){
+  Object.values(edgeEls).forEach(l=>{l.setAttribute('stroke','#b9b3a5');l.setAttribute('stroke-width','1.5');l.removeAttribute('marker-end');});
+  if(!s) return;
+  const k=[s.from,s.to].sort().join('|'), ln=edgeEls[k]; if(!ln) return;
+  const [p,q]=anchor(s.from,s.to);
+  ln.setAttribute('x1',p[0]);ln.setAttribute('y1',p[1]);ln.setAttribute('x2',q[0]);ln.setAttribute('y2',q[1]);
+  ln.setAttribute('stroke',getComputedStyle(document.documentElement).getPropertyValue('--'+s.kind).trim());
+  ln.setAttribute('stroke-width','2.5'); ln.setAttribute('marker-end','url(#mk-'+s.kind+')');
+  svgG.appendChild(ln);
+}
+function clearActive(){ $$('.node').forEach(n=>n.classList.remove('act-request','act-response','act-event','act-error')); }
+const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function moveToken(s){
+  if(reduced) return;
+  const [p,q]=anchor(s.from,s.to); const dur=Math.round(SPEED[speed]*0.55);
+  token.style.transition='none'; token.style.background='var(--'+s.kind+')';
+  token.style.left=p[0]+'px'; token.style.top=p[1]+'px'; token.style.opacity='1';
+  void token.offsetWidth;
+  token.style.transition='left '+dur+'ms ease-in-out, top '+dur+'ms ease-in-out';
+  token.style.left=q[0]+'px'; token.style.top=q[1]+'px';
+}
+
+function renderState(changed){
+  const box=$('#state-cells'); box.innerHTML='';
+  conf.rows.forEach(([k,label])=>{
+    let v=stateVals[k]==null?'—':String(stateVals[k]); const bad=v.charAt(0)==='!'; if(bad) v=v.slice(1);
+    const c=document.createElement('div'); c.className='cell'+(changed&&changed.indexOf(k)>=0?' changed':'')+(bad?' bad':'');
+    c.innerHTML='<div class="k">'+esc(label)+'</div><div class="v"></div>'; c.querySelector('.v').textContent=v; box.appendChild(c);
+  });
+}
+
+function applyConf(){
+  conf=build(); steps=conf.steps;
+  $('#scenario-code code').textContent=conf.code;
+  $('#scenario-principle').innerHTML='<p class="label" style="margin-bottom:6px">이 시나리오가 보여 주는 원칙</p>'
+    +conf.principles.map(p=>'<span class="badge">'+esc(PRIN[p])+'</span>').join('')+'<p>'+fmt(conf.note)+'</p>';
+  $$('.principle').forEach(p=>p.classList.toggle('on',conf.principles.indexOf(p.dataset.p)>=0));
+  $('#state-where').innerHTML=fmt(conf.where).replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
+  $('#gname-fetch').textContent=conf.fetchLabel; $('#gname-bound').innerHTML=conf.boundLabel.split('|').map(esc).join('<br>');
+  $('#g-fetch').classList.toggle('inworker',!!conf.inworker);
+  $('#g-bound').classList.toggle('off',!conf.inworker);
+  $('#name-dataset').textContent=conf.iterable?'IterableDataset':'Dataset';
+  $('#sub-dataset').textContent=conf.iterable?'__iter__ (인덱스 없음)':'__getitem__ · __len__';
+  $('#sub-sampler').textContent=conf.iterable?'더미: None 만 낸다':'__iter__ → 인덱스 하나씩';
+  $('#sub-iter').textContent=conf.inworker?'__next__ → 배치 하나 (멀티 프로세스용)':'__next__ → 배치 하나 (단일 프로세스용)';
+  const used=new Set(['loop','loader']); steps.forEach(s=>{used.add(s.from);used.add(s.to);});
+  $$('.node').forEach(n=>n.classList.toggle('dim',!used.has(n.dataset.node)));
+  const canFail=(cur==='workers'||cur==='iterable');
+  const cf=$('#chk-fail'); cf.disabled=!canFail; if(!canFail){cf.checked=false;} $('#lbl-fail').classList.toggle('dis',!canFail);
+  $('#grp-shard').hidden=(cur!=='iterable');
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===cur)));
+  $$('[data-toggle="shard"]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.value===shard)));
+  if(selected) showDetail(selected);
+}
+
+function reset(){
+  if(timer){clearTimeout(timer);timer=null;}
+  mode='idle'; idx=0; $('#btn-order').disabled=false;
+  applyConf();
+  stateVals=Object.assign({},conf.init); renderState(null);
+  clearActive(); token.style.opacity='0';
+  $('#log').innerHTML='<div class="log-empty">「for 루프 실행」 또는 「다음 단계」를 누르면 여기에 한 줄씩 쌓인다.</div>';
+  drawEdges();
+}
+function addLog(html,cls){
+  const log=$('#log'); const e=log.querySelector('.log-empty'); if(e) e.remove();
+  const d=document.createElement('div'); d.className='log-line '+cls; d.innerHTML=html; log.appendChild(d); log.scrollTop=log.scrollHeight;
+}
+function doStep(){
+  const s=steps[idx++];
+  clearActive();
+  diagram.querySelector('.node[data-node="'+s.to+'"]').classList.add('act-'+s.kind);
+  markEdge(s); moveToken(s);
+  addLog('<span class="n">'+idx+'</span><span class="ft">'+esc(NAMES[s.from])+' → '+esc(NAMES[s.to])+'</span><span class="tx">'+fmt(s.text)+'</span>',s.kind);
+  if(s.state){ Object.assign(stateVals,s.state); renderState(Object.keys(s.state)); } else renderState([]);
+}
+function finish(){
+  if(timer){clearTimeout(timer);timer=null;}
+  mode='done'; $('#btn-order').disabled=false; token.style.opacity='0';
+  addLog('<span class="n">■</span><span class="tx">'+fmt(conf.summary)+'</span>','result'+(conf.bad?' bad':''));
+}
+function tick(){
+  timer=null;
+  if(mode!=='auto') return;
+  doStep();
+  if(idx>=steps.length){ timer=setTimeout(finish,Math.round(SPEED[speed]*0.6)); return; }
+  timer=setTimeout(tick,SPEED[speed]);
+}
+function play(){
+  reset(); mode='auto'; $('#btn-order').disabled=true; tick();
+}
+function stepOnce(){
+  if(mode==='auto'){ if(timer){clearTimeout(timer);timer=null;} mode='manual'; $('#btn-order').disabled=false; if(idx>=steps.length) finish(); return; }
+  if(mode==='done') return;
+  mode='manual';
+  if(idx<steps.length) doStep();
+  if(idx>=steps.length) finish();
+}
+
+/* ------------------------------------------------------------------ 이벤트 */
+$('#btn-order').addEventListener('click',play);
+$('#btn-step').addEventListener('click',stepOnce);
+$('#btn-reset').addEventListener('click',reset);
+$('#scenario').addEventListener('click',e=>{const b=e.target.closest('[data-scenario]'); if(!b) return; cur=b.dataset.scenario; fail=false; $('#chk-fail').checked=false; reset();});
+$('#speed').addEventListener('click',e=>{const b=e.target.closest('[data-speed]'); if(!b) return; speed=b.dataset.speed; $$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));});
+$('#chk-fail').addEventListener('change',e=>{fail=e.target.checked; reset();});
+$$('[data-toggle="shard"]').forEach(b=>b.addEventListener('click',()=>{shard=b.dataset.value; reset();}));
+$$('.node').forEach(n=>n.addEventListener('click',()=>showDetail(n.dataset.node)));
+let rz=null; window.addEventListener('resize',()=>{clearTimeout(rz); rz=setTimeout(drawEdges,80);});
+
+showIntro(); reset();
+window.addEventListener('load',drawEdges);
+})();
+</script>
+</body>
+</html>

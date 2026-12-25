@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>클린 아키텍처 (Clean Architecture) — 커피 주문 앱 시뮬레이터</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --dep:#3a352d;         /* 의존 화살표 */
+  --path:#bcb5a4;        /* 호출 경로(옅은 선) */
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--text); font-family:var(--font);
+  font-size:15px; line-height:1.6; padding:20px; overflow-x:hidden;
+}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.3}
+.lead{margin:0 0 16px; color:var(--muted); max-width:70em}
+.label{
+  font-size:13px; font-weight:600; color:var(--muted);
+  letter-spacing:.06em; text-transform:uppercase; margin:0 0 10px;
+}
+.panel{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px}
+
+/* ---------- 컨트롤 바 ---------- */
+.controls{
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px 14px; margin-bottom:16px;
+}
+.controls fieldset{border:0; margin:0; padding:0; display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0}
+.controls legend{float:left; padding:0; margin-right:6px; font-size:13px; color:var(--muted); font-weight:600}
+.seg{display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg label{position:relative; cursor:pointer; font-size:14px; line-height:1.3}
+.seg label + label{border-left:1px solid var(--border)}
+.seg input{position:absolute; opacity:0; inset:0; margin:0; cursor:pointer}
+.seg span{display:block; padding:6px 10px; white-space:nowrap}
+.seg input:checked + span{background:var(--surface-2); font-weight:600; color:var(--accent)}
+.seg input:focus-visible + span{outline:2px solid var(--request); outline-offset:-2px}
+.btn{
+  font:inherit; font-size:14px; line-height:1.3; padding:7px 14px; border-radius:8px;
+  border:1px solid var(--border); background:var(--surface); color:var(--text); cursor:pointer;
+}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+.btn.primary:hover{background:#9c4825; border-color:#9c4825}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.btn:focus-visible, .node:focus-visible, .check input:focus-visible{outline:2px solid var(--request); outline-offset:2px}
+.btn-row{display:flex; gap:8px; flex-wrap:wrap}
+.check{display:inline-flex; align-items:center; gap:6px; font-size:14px; cursor:pointer}
+.check input{width:16px; height:16px; margin:0; accent-color:var(--error)}
+.progress{font-size:13px; color:var(--muted); font-family:var(--mono); margin-left:auto; white-space:nowrap}
+
+/* ---------- 본문 2단 ---------- */
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:16px; align-items:start}
+@media (max-width:819.98px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* ---------- 다이어그램 ---------- */
+.diagram-head{display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:6px 16px; margin-bottom:10px}
+.diagram-head .label{margin:0}
+.legend{display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--muted); list-style:none; margin:0; padding:0}
+.legend li{display:inline-flex; align-items:center; gap:5px; white-space:nowrap}
+.legend .dot{width:10px; height:10px; border-radius:50%; display:inline-block}
+.legend svg{display:block}
+
+.stage{position:relative}
+.ring{border:1px solid var(--border); border-radius:16px; padding:8px 12px 12px}
+.ring-fw{background:#e9e5db; border-color:#cfc9ba}
+.ring-ad{background:#f1eee6; border-color:#cfc9ba}
+.ring-uc{background:#f8f6f0; border-color:#cfc9ba}
+.ring-en{background:#fffdf7; border-color:#c9a48f; width:54%; margin:0 auto; padding:8px 10px 10px}
+.ring-name{font-size:12px; line-height:1.35; margin:0 0 8px; max-width:150px}
+.ring-name b{display:block; font-weight:700; letter-spacing:.02em}
+.ring-name span{display:block; font-size:11px; color:var(--muted)}
+.ring-fw > .ring-name{max-width:none}
+.row{display:grid; gap:12px; margin:0}
+.row.two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.row.wide-gap{gap:36px}
+.row.center{grid-template-columns:minmax(0,70%); justify-content:center}
+.row + .ring, .ring + .row{margin-top:26px}
+
+.node{
+  position:relative; z-index:2; display:block; width:100%; min-width:0; text-align:left;
+  font:inherit; color:var(--text); background:var(--surface);
+  border:1px solid var(--border); border-radius:var(--radius); padding:10px 14px; cursor:pointer;
+  line-height:1.35; transition:background-color .15s, border-color .15s;
+}
+.node:hover{border-color:var(--muted)}
+.node .n-name{display:block; font-family:var(--mono); font-size:13px; font-weight:700; overflow-wrap:anywhere}
+.node .n-sub{display:block; font-size:12px; color:var(--muted); margin-top:2px}
+.node .n-tag{display:block; font-family:var(--mono); font-size:11px; color:var(--muted)}
+.node.iface{border-style:dashed; border-color:#a59e8d}
+.node.from{border-color:var(--muted)}
+.node.active-request{border-color:var(--request); box-shadow:0 0 0 1px var(--request); background:#e9f0f8}
+.node.active-response{border-color:var(--response); box-shadow:0 0 0 1px var(--response); background:#e8f3ec}
+.node.active-event{border-color:var(--event); box-shadow:0 0 0 1px var(--event); background:#f0eaf7}
+.node.active-error{border-color:var(--error); box-shadow:0 0 0 1px var(--error); background:#f9e9e6}
+.node.selected{border-color:var(--accent); border-style:solid; box-shadow:0 0 0 1px var(--accent)}
+@media (max-width:1000px){ .node{padding:9px 10px} .ring{padding:8px 10px 10px} }
+
+#wires{position:absolute; left:0; top:0; width:100%; height:100%; z-index:1; pointer-events:none; overflow:visible}
+#wires .flow-line{stroke:var(--path); stroke-width:1.5; fill:none}
+#wires .dep-line{stroke:var(--dep); stroke-width:1.5; fill:none}
+#wires .dep-line.impl{stroke-dasharray:5 4}
+#wires .active-line{stroke-width:2.5; fill:none}
+.stage[data-arrows="flow"] #g-dep{display:none}
+.stage[data-arrows="dep"] #g-flow{display:none}
+
+.token{
+  position:absolute; left:0; top:0; z-index:3; pointer-events:none;
+  font-size:11px; font-weight:700; line-height:1; color:#fff; white-space:nowrap;
+  padding:5px 8px; border-radius:999px; background:var(--request);
+  transform:translate(-50%,-50%); display:none;
+}
+.token.request{background:var(--request)} .token.response{background:var(--response)}
+.token.event{background:var(--event)} .token.error{background:var(--error)}
+
+.rule-note{margin:12px 0 0; font-size:13px; color:var(--muted)}
+.rule-note b{color:var(--text)}
+
+/* ---------- 상세 패널 ---------- */
+#detail h2{font-size:17px; margin:0 0 2px; font-family:var(--mono); overflow-wrap:anywhere}
+#detail .where{font-size:12px; color:var(--muted); margin:0 0 10px}
+#detail h3{font-size:13px; color:var(--muted); font-weight:600; letter-spacing:.04em; margin:14px 0 4px}
+#detail ul{margin:0; padding-left:18px}
+#detail li{margin:2px 0}
+#detail p{margin:0 0 8px}
+#detail .hint{color:var(--muted)}
+#detail .rule{border-left:3px solid var(--accent); padding:2px 0 2px 10px; margin:10px 0}
+pre{
+  margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px;
+  padding:12px; overflow-x:auto; font-family:var(--mono); font-size:12.5px; line-height:1.55; tab-size:2;
+}
+pre code{font-family:inherit; white-space:pre}
+.tk-k{color:#e0a36a} .tk-s{color:#a9c98a} .tk-c{color:#8f97a8; font-style:italic}
+.kn{display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 10px; margin:12px 0 0; font-size:14px}
+.kn dt{font-weight:600; white-space:nowrap}
+.kn dd{margin:0}
+.kn .yes{color:var(--response)} .kn .no{color:var(--error)}
+
+/* ---------- 로그 ---------- */
+.log-wrap{margin-top:16px}
+#log{max-height:240px; overflow-y:auto; margin:0; padding:0; list-style:none; font-size:13.5px}
+#log:empty::before{content:"아직 기록이 없습니다. ‘주문하기’ 또는 ‘다음 단계’를 눌러 보세요."; color:var(--muted)}
+.log-line{display:grid; grid-template-columns:2.2em minmax(0,17em) minmax(0,1fr); gap:2px 10px; padding:4px 0; border-bottom:1px solid var(--surface-2)}
+.log-line:last-child{border-bottom:0}
+.log-line .no, .log-line .route{font-family:var(--mono); font-size:12.5px; overflow-wrap:anywhere}
+.log-line.request .no, .log-line.request .route{color:var(--request)}
+.log-line.response .no, .log-line.response .route{color:var(--response)}
+.log-line.event .no, .log-line.event .route{color:var(--event)}
+.log-line.error .no, .log-line.error .route{color:var(--error)}
+.log-line.result{font-weight:600}
+.log-line.result .msg{grid-column:2 / -1}
+@media (max-width:700px){ .log-line{grid-template-columns:2.2em minmax(0,1fr)} .log-line .msg{grid-column:2} }
+
+/* ---------- 요약 ---------- */
+.summary{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; margin-top:16px}
+@media (max-width:700px){ .summary{grid-template-columns:minmax(0,1fr)} }
+.summary h2{font-size:16px; margin:0 0 6px; line-height:1.4}
+.summary p{margin:0}
+.card-pro{border-top:3px solid var(--response)}
+.card-con{border-top:3px solid var(--error)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>클린 아키텍처 (Clean Architecture)</h1>
+  <p class="lead">주문·결제 같은 핵심 업무 규칙을 한가운데에 두고, 화면·DB·결제사 같은 바깥 기술이 그 안쪽에 맞추게 하는 구조입니다. 코드의 의존(import)은 언제나 안쪽 원을 향합니다.</p>
+</header>
+
+<section class="controls" aria-label="컨트롤">
+  <fieldset>
+    <legend>메뉴</legend>
+    <div class="seg">
+      <label><input type="radio" name="menu" value="americano" checked><span>아메리카노 4,500원</span></label>
+      <label><input type="radio" name="menu" value="latte"><span>카페라떼 5,000원</span></label>
+      <label><input type="radio" name="menu" value="vanilla"><span>바닐라라떼 5,500원</span></label>
+    </div>
+  </fieldset>
+  <div class="btn-row">
+    <button type="button" class="btn primary" id="btn-order">주문하기</button>
+    <button type="button" class="btn" id="btn-step">다음 단계</button>
+    <button type="button" class="btn" id="btn-reset">리셋</button>
+  </div>
+  <fieldset>
+    <legend>속도</legend>
+    <div class="seg">
+      <label><input type="radio" name="speed" value="1400"><span>느리게</span></label>
+      <label><input type="radio" name="speed" value="800" checked><span>보통</span></label>
+      <label><input type="radio" name="speed" value="400"><span>빠르게</span></label>
+    </div>
+  </fieldset>
+  <label class="check"><input type="checkbox" id="chk-fail">결제 실패 시뮬레이션</label>
+  <fieldset>
+    <legend>화살표</legend>
+    <div class="seg">
+      <label><input type="radio" name="arrows" value="flow"><span>실행 흐름</span></label>
+      <label><input type="radio" name="arrows" value="dep"><span>의존 방향</span></label>
+      <label><input type="radio" name="arrows" value="both" checked><span>둘 다</span></label>
+    </div>
+  </fieldset>
+  <span class="progress" id="progress" aria-live="polite">대기 중</span>
+</section>
+
+<div class="main">
+  <section class="panel" id="diagram" aria-label="다이어그램">
+    <div class="diagram-head">
+      <p class="label">다이어그램 · 네 겹의 원</p>
+      <ul class="legend" aria-label="범례">
+        <li><span class="dot" style="background:var(--request)"></span>요청</li>
+        <li><span class="dot" style="background:var(--response)"></span>응답</li>
+        <li><span class="dot" style="background:var(--error)"></span>실패</li>
+        <li><svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="25" y2="5" stroke="#bcb5a4" stroke-width="1.5"/></svg>호출 경로</li>
+        <li><svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="18" y2="5" stroke="#3a352d" stroke-width="1.5"/><path d="M25 5 L17 1.5 L17 8.5 Z" fill="#3a352d"/></svg>의존(import)</li>
+        <li><svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="17" y2="5" stroke="#3a352d" stroke-width="1.5" stroke-dasharray="4 3"/><path d="M25 5 L17 1.5 L17 8.5 Z" fill="#fff" stroke="#3a352d" stroke-width="1.2"/></svg>구현(implements)</li>
+      </ul>
+    </div>
+
+    <div class="stage" id="stage" data-arrows="both">
+      <div class="ring ring-fw">
+        <p class="ring-name"><b>Frameworks &amp; Drivers</b><span>가장 바깥 · 프레임워크와 장치(화면, DB, 외부 API)</span></p>
+        <div class="row center">
+          <button type="button" class="node" data-node="ui"><span class="n-name">Web / UI</span><span class="n-sub">화면 · HTTP 프레임워크</span></button>
+        </div>
+
+        <div class="ring ring-ad">
+          <p class="ring-name"><b>Interface Adapters</b><span>어댑터 · 형식을 바꿔 주는 통역</span></p>
+          <div class="row two wide-gap">
+            <button type="button" class="node" data-node="controller"><span class="n-name">OrderController</span><span class="n-sub">요청 → 유스케이스 입력</span></button>
+            <button type="button" class="node" data-node="presenter"><span class="n-name">OrderPresenter</span><span class="n-sub">결과 → 화면 모델</span></button>
+          </div>
+
+          <div class="ring ring-uc">
+            <p class="ring-name"><b>Use Cases</b><span>유스케이스 · 앱이 하는 일</span></p>
+            <div class="row">
+              <button type="button" class="node" data-node="usecase"><span class="n-name">PlaceOrderUseCase</span><span class="n-sub">‘주문하기’의 순서를 지휘 (주문 생성 → 결제 → 저장)</span></button>
+            </div>
+
+            <div class="ring ring-en">
+              <p class="ring-name"><b>Entities</b><span>엔티티 · 핵심 규칙</span></p>
+              <div class="row">
+                <button type="button" class="node" data-node="order"><span class="n-name">Order</span><span class="n-sub">주문의 업무 규칙</span></button>
+              </div>
+            </div>
+
+            <div class="row two">
+              <button type="button" class="node iface" data-node="orderRepository"><span class="n-tag">«interface»</span><span class="n-name">OrderRepository</span><span class="n-sub">저장에 대한 약속</span></button>
+              <button type="button" class="node iface" data-node="paymentGateway"><span class="n-tag">«interface»</span><span class="n-name">PaymentGateway</span><span class="n-sub">결제에 대한 약속</span></button>
+            </div>
+          </div>
+
+          <div class="row two">
+            <button type="button" class="node" data-node="orderRepositoryImpl"><span class="n-name">OrderRepositoryImpl</span><span class="n-sub">SQL 로 저장하는 구현</span></button>
+            <button type="button" class="node" data-node="paymentGatewayImpl"><span class="n-name">PaymentGatewayImpl</span><span class="n-sub">결제사를 부르는 구현</span></button>
+          </div>
+        </div>
+
+        <div class="row two">
+          <button type="button" class="node" data-node="db"><span class="n-name">DB</span><span class="n-sub">orders 테이블</span></button>
+          <button type="button" class="node" data-node="payApi"><span class="n-name">결제 API</span><span class="n-sub">외부 결제사 서버</span></button>
+        </div>
+      </div>
+
+      <svg id="wires" aria-hidden="true">
+        <defs>
+          <marker id="m-dep" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M9.5 5 L1 1 L1 9 Z" fill="#3a352d"/></marker>
+          <marker id="m-impl" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto"><path d="M10 5.5 L1.5 1.5 L1.5 9.5 Z" fill="#ffffff" stroke="#3a352d" stroke-width="1.2"/></marker>
+          <marker id="m-request" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto"><path d="M10 5.5 L1 1 L1 10 Z" fill="#2563a8"/></marker>
+          <marker id="m-response" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto"><path d="M10 5.5 L1 1 L1 10 Z" fill="#2e7d4f"/></marker>
+          <marker id="m-event" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto"><path d="M10 5.5 L1 1 L1 10 Z" fill="#7a4fb0"/></marker>
+          <marker id="m-error" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto"><path d="M10 5.5 L1 1 L1 10 Z" fill="#c0392b"/></marker>
+        </defs>
+        <g id="g-flow"></g>
+        <g id="g-dep"></g>
+        <g id="g-active"></g>
+      </svg>
+      <div class="token" id="token" aria-hidden="true"></div>
+    </div>
+
+    <p class="rule-note"><b>보는 법</b> — 검은 화살표(의존)는 전부 안쪽 원을 가리킵니다. 색 토큰(실행 흐름)은 바깥 → 안 → 바깥으로 오갑니다. 유스케이스가 결제·저장을 부를 때 토큰은 바깥으로 나가는데, 점선 화살표(구현)는 반대로 안쪽을 가리키는 것을 확인해 보세요.</p>
+  </section>
+
+  <aside class="panel" id="detail" aria-live="polite" aria-label="상세 패널"></aside>
+</div>
+
+<section class="panel log-wrap" aria-label="단계별 로그">
+  <p class="label">단계별 로그</p>
+  <ol id="log"></ol>
+</section>
+
+<section class="summary" aria-label="요약">
+  <article class="panel card-pro">
+    <p class="label">장점</p>
+    <h2>핵심 규칙을 프레임워크·DB 없이 테스트하고, 바깥 기술을 갈아 끼울 수 있다</h2>
+    <p>Order 와 PlaceOrderUseCase 는 DB 도 결제사도 모릅니다. 그래서 가짜 OrderRepository·PaymentGateway 를 꽂기만 하면 서버나 DB 를 띄우지 않고 “결제가 거절되면 주문을 저장하지 않는다”를 바로 테스트할 수 있습니다. 결제사를 바꿔도 PaymentGatewayImpl 하나만 새로 쓰면 되고, 안쪽 두 원의 코드는 한 줄도 바뀌지 않습니다.</p>
+  </article>
+  <article class="panel card-con">
+    <p class="label">이럴 땐 오버엔지니어링</p>
+    <h2>CRUD 몇 개뿐인 작은 앱에서 요청 하나에 파일이 줄줄이 생길 때</h2>
+    <p>메뉴 이름과 가격을 저장·조회만 하는 작은 관리 화면이라면 지켜야 할 업무 규칙이 거의 없습니다. 그런데도 요청마다 입력 DTO, 결과 DTO, 인터페이스, 구현체, 매퍼, 프레젠터를 만들면 ‘가격 수정’ 하나에 파일 예닐곱 개를 열어야 합니다. 규칙이 복잡해지거나 DB·결제사를 바꿀 일이 실제로 보일 때 도입해도 늦지 않습니다.</p>
+  </article>
+</section>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- 도메인 ---------- */
+  var MENUS = {
+    americano: { name: '아메리카노', price: 4500 },
+    latte:     { name: '카페라떼',   price: 5000 },
+    vanilla:   { name: '바닐라라떼', price: 5500 }
+  };
+  var orderSeq = 1000;
+  function won(n) { return n.toLocaleString('ko-KR') + '원'; }
+
+  /* ---------- 구성 요소 설명 ---------- */
+  var RINGS = {
+    fw: 'Frameworks & Drivers (가장 바깥 원)',
+    ad: 'Interface Adapters (바깥에서 두 번째 원)',
+    uc: 'Use Cases (안에서 두 번째 원)',
+    en: 'Entities (가장 안쪽 원)'
+  };
+  var NODES = {
+    ui: {
+      name: 'Web / UI', ring: 'fw',
+      role: [
+        '사용자의 클릭을 HTTP 요청으로 받고, 결과를 화면에 그립니다.',
+        '웹 프레임워크(Express, Spring 등)가 사는 곳입니다. 가장 자주 바뀌는 “세부 사항”이라 가장 바깥에 둡니다.',
+        '판단은 하지 않습니다. 받은 요청을 컨트롤러에 넘기고, 받은 화면 모델을 그대로 내보냅니다.'
+      ],
+      code: [
+        '// 프레임워크가 URL 과 컨트롤러를 연결한다',
+        'app.post("/orders", async (req, res) => {',
+        '  // 안쪽으로 넘기고, 돌아온 화면 모델을 그대로 출력',
+        '  const vm = await orderController.placeOrder(req.body);',
+        '  res.status(vm.status).json(vm);',
+        '});'
+      ],
+      knows: 'OrderController, 화면 모델(ViewModel)의 모양',
+      unknown: '주문 규칙, 결제 절차, DB — 안쪽 사정은 전혀 모름'
+    },
+    controller: {
+      name: 'OrderController', ring: 'ad',
+      role: [
+        '바깥 형식(HTTP 본문)을 유스케이스가 이해하는 입력으로 바꿉니다.',
+        '유스케이스를 실행하고, 돌아온 결과를 프레젠터에 넘깁니다.',
+        '업무 규칙은 넣지 않습니다. “통역”만 합니다.'
+      ],
+      code: [
+        'class OrderController {',
+        '  constructor(private useCase: PlaceOrderUseCase,',
+        '              private presenter: OrderPresenter) {}',
+        '  async placeOrder(body: { menu: string }) {',
+        '    // HTTP 본문 → 유스케이스 입력으로 변환',
+        '    const result = await this.useCase.execute({ menuName: body.menu });',
+        '    return this.presenter.present(result);',
+        '  }',
+        '}'
+      ],
+      knows: 'PlaceOrderUseCase 의 입력·결과 모양, OrderPresenter',
+      unknown: '결제가 어떻게 되는지, 주문이 어디에 저장되는지'
+    },
+    presenter: {
+      name: 'OrderPresenter', ring: 'ad',
+      role: [
+        '유스케이스의 결과(순수 데이터)를 화면이 바로 쓸 수 있는 화면 모델(ViewModel)로 바꿉니다.',
+        '성공이면 “주문 완료” 문구를, 실패면 사유 코드를 사람이 읽을 안내 문장으로 바꿉니다.',
+        '문구·금액 표기 같은 표현 문제를 유스케이스에서 떼어 냅니다.'
+      ],
+      code: [
+        'class OrderPresenter {',
+        '  present(result: PlaceOrderResult): OrderViewModel {',
+        '    if (!result.ok) {',
+        '      // 도메인의 실패 사유 → 사용자에게 보여 줄 문장',
+        '      return { status: 402, title: "결제 실패", message: toMessage(result.reason) };',
+        '    }',
+        '    const message = result.orderId + " · " + won(result.amount);',
+        '    return { status: 201, title: "주문 완료", message };',
+        '  }',
+        '}'
+      ],
+      knows: 'PlaceOrderResult(유스케이스 결과)의 모양, 화면 문구',
+      unknown: '결과가 어떻게 만들어졌는지, 어떤 UI 프레임워크가 그리는지'
+    },
+    usecase: {
+      name: 'PlaceOrderUseCase', ring: 'uc',
+      role: [
+        '‘주문하기’라는 일 하나의 순서를 지휘합니다: 주문 생성 → 결제 → 저장 → 결과 반환.',
+        '결제와 저장이 필요하지만, 자기 계층에 정의한 인터페이스(PaymentGateway, OrderRepository)만 호출합니다.',
+        '결제 실패도 예외로 던지지 않고 “실패 결과”라는 값으로 돌려줍니다.'
+      ],
+      code: [
+        'class PlaceOrderUseCase {',
+        '  constructor(private orders: OrderRepository, private payments: PaymentGateway) {} // 인터페이스만 주입',
+        '  async execute(input: { menuName: string }): Promise<PlaceOrderResult> {',
+        '    const order = Order.create(Menu.of(input.menuName));',
+        '    const paid = await this.payments.pay(order.id, order.amount);',
+        '    if (!paid.ok) { order.markPaymentFailed(); return { ok: false, reason: paid.reason }; }',
+        '    await this.orders.save(order.markPaid());',
+        '    return { ok: true, orderId: order.id, amount: order.amount };',
+        '  }',
+        '}'
+      ],
+      knows: 'Order 엔티티, 두 인터페이스(OrderRepository, PaymentGateway)',
+      unknown: 'HTTP, SQL, 결제사 이름, 컨트롤러·프레젠터·구현체의 존재'
+    },
+    order: {
+      name: 'Order', ring: 'en',
+      role: [
+        '주문이라는 개념과 그 업무 규칙을 담습니다. 예: 결제 대기 중인 주문만 결제 완료가 될 수 있다.',
+        '앱이 웹이든 키오스크든, DB 가 무엇이든 변하지 않는 가장 안정적인 코드입니다.',
+        '아무것도 import 하지 않습니다. 그래서 가장 안쪽에 있습니다.'
+      ],
+      code: [
+        'class Order {',
+        '  private constructor(readonly id: string, readonly menu: Menu, public status: OrderStatus) {}',
+        '  static create(menu: Menu) { return new Order(newOrderId(), menu, "PENDING"); }',
+        '  get amount() { return this.menu.price; }',
+        '  markPaid() {',
+        '    // 업무 규칙: 결제 대기 중인 주문만 결제 완료가 된다',
+        '    if (this.status !== "PENDING") throw new Error("이미 처리된 주문");',
+        '    this.status = "PAID"; return this;',
+        '  }',
+        '}'
+      ],
+      knows: 'Menu, 금액, 주문 상태 — 자기 자신의 규칙뿐',
+      unknown: '유스케이스, 컨트롤러, DB, 결제사 — 바깥의 모든 것'
+    },
+    orderRepository: {
+      name: 'OrderRepository «interface»', ring: 'uc',
+      role: [
+        '유스케이스가 바깥에 요구하는 “저장에 대한 약속”입니다. 메서드 이름과 모양만 있고 내용은 없습니다.',
+        '이 인터페이스가 안쪽(Use Cases 원)에 정의되어 있다는 점이 핵심입니다. 그래서 유스케이스는 바깥을 import 하지 않아도 됩니다.',
+        '구현은 바깥 원의 OrderRepositoryImpl 이 맡습니다 (의존성 역전).'
+      ],
+      code: [
+        '// Use Cases 원에 놓이는 파일',
+        '// 유스케이스가 "저장은 이렇게 해 달라"고 정한 약속',
+        'interface OrderRepository {',
+        '  save(order: Order): Promise<void>;',
+        '}',
+        '// SQL, 테이블 이름, DB 종류는 여기에 없다'
+      ],
+      knows: 'Order 엔티티 (더 안쪽 원)',
+      unknown: '누가 자신을 구현하는지, 어떤 DB 에 저장되는지'
+    },
+    paymentGateway: {
+      name: 'PaymentGateway «interface»', ring: 'uc',
+      role: [
+        '유스케이스가 바깥에 요구하는 “결제에 대한 약속”입니다.',
+        '결과도 안쪽의 말로 정의합니다. 성공이면 승인 번호, 실패면 사유 코드. HTTP 상태 코드는 등장하지 않습니다.',
+        '구현은 바깥 원의 PaymentGatewayImpl 이 맡습니다 (의존성 역전).'
+      ],
+      code: [
+        '// 결제 결과도 안쪽의 말로 정의한다',
+        'type PaymentResult =',
+        '  | { ok: true; approvalNo: string }',
+        '  | { ok: false; reason: "INSUFFICIENT_FUNDS" | "CARD_DECLINED" };',
+        '',
+        'interface PaymentGateway {',
+        '  pay(orderId: string, amount: number): Promise<PaymentResult>;',
+        '}'
+      ],
+      knows: '주문 번호, 금액, PaymentResult 의 모양',
+      unknown: '어느 결제사인지, HTTP 인지, 누가 자신을 구현하는지'
+    },
+    orderRepositoryImpl: {
+      name: 'OrderRepositoryImpl', ring: 'ad',
+      role: [
+        '안쪽의 OrderRepository 인터페이스를 구현합니다. Order 엔티티를 테이블 행으로 바꿔 저장합니다.',
+        '실행할 때는 유스케이스가 이 코드를 부르지만, 코드에서는 이쪽이 안쪽 인터페이스를 import 합니다. 화살표가 뒤집힌 지점입니다.',
+        'DB 드라이버를 직접 쓰는 코드라, 프로젝트에 따라 가장 바깥 원(infrastructure)에 두기도 합니다. 어느 쪽이든 안쪽 두 원이 SQL 을 모른다는 점은 같습니다.'
+      ],
+      code: [
+        'class OrderRepositoryImpl implements OrderRepository {',
+        '  constructor(private db: Database) {}',
+        '  async save(order: Order): Promise<void> {',
+        '    // 엔티티 → 테이블 행으로 변환해 저장',
+        '    await this.db.query(',
+        '      "INSERT INTO orders (id, menu, amount, status) VALUES (?, ?, ?, ?)",',
+        '      [order.id, order.menu.name, order.amount, order.status]);',
+        '  }',
+        '}'
+      ],
+      knows: 'OrderRepository 인터페이스, Order, SQL 과 테이블 구조',
+      unknown: '누가 언제 save 를 부르는지, 결제가 있었는지'
+    },
+    paymentGatewayImpl: {
+      name: 'PaymentGatewayImpl', ring: 'ad',
+      role: [
+        '안쪽의 PaymentGateway 인터페이스를 구현합니다. 실제 결제사 API 를 호출합니다.',
+        '결제사의 응답(HTTP 402 등)을 안쪽이 이해하는 PaymentResult 로 번역합니다. 실패를 도메인의 말로 바꾸는 곳입니다.',
+        '결제사를 바꾸면 이 클래스만 새로 씁니다.'
+      ],
+      code: [
+        'class PaymentGatewayImpl implements PaymentGateway {',
+        '  constructor(private http: HttpClient) {}',
+        '  async pay(orderId: string, amount: number): Promise<PaymentResult> {',
+        '    const res = await this.http.post("/v1/charges", { orderId, amount });',
+        '    // HTTP 402 같은 바깥 사정을 안쪽의 결과로 번역',
+        '    if (res.status === 402) return { ok: false, reason: "INSUFFICIENT_FUNDS" };',
+        '    return { ok: true, approvalNo: res.body.approvalNo };',
+        '  }',
+        '}'
+      ],
+      knows: 'PaymentGateway 인터페이스, 결제사 API 의 주소와 응답 형식',
+      unknown: '주문이 저장되는지, 화면에 무엇이 보이는지'
+    },
+    db: {
+      name: 'DB', ring: 'fw',
+      role: [
+        '주문 데이터를 실제로 보관하는 장치입니다.',
+        '클린 아키텍처에서 DB 는 중심이 아니라 갈아 끼울 수 있는 “세부 사항”입니다. 테스트에서는 메모리 저장소로 바꿉니다.',
+        '가장 바깥에서 구현체를 만들어 안쪽에 꽂아 주는 조립(main) 코드도 이 원에 둡니다.'
+      ],
+      code: [
+        '// 가장 바깥: 실제 DB 연결 (교체 가능한 세부 사항)',
+        'const db = new Database({ host: "localhost", name: "coffee" });',
+        '',
+        '// 조립(main): 구현체를 만들어 안쪽에 꽂아 준다',
+        'const orders = new OrderRepositoryImpl(db);',
+        'const useCase = new PlaceOrderUseCase(orders, payments);',
+        '// 테스트에서는 InMemoryOrderRepository 로 바꿔 끼운다'
+      ],
+      knows: 'orders 테이블의 행과 열',
+      unknown: 'Order 엔티티, 주문 규칙 — 그저 행을 저장할 뿐'
+    },
+    payApi: {
+      name: '결제 API', ring: 'fw',
+      role: [
+        '외부 결제사의 서버입니다. 우리 팀이 고칠 수 없고, 응답 형식도 결제사가 정합니다.',
+        '이 형식을 아는 것은 PaymentGatewayImpl 하나뿐이어야 합니다.',
+        '결제사가 바뀌어도 안쪽 원에는 영향이 없습니다.'
+      ],
+      code: [
+        '// 외부 결제사가 정한 응답 모양 (우리가 바꿀 수 없다)',
+        '// POST /v1/charges',
+        'type ChargeResponse =',
+        '  | { status: 200; body: { approvalNo: string } }',
+        '  | { status: 402; body: { code: "insufficient_funds" } };',
+        '// 이 모양을 아는 것은 PaymentGatewayImpl 뿐이다'
+      ],
+      knows: '카드 승인 여부, 자기 API 형식',
+      unknown: '커피 주문 앱의 존재 자체'
+    }
+  };
+  var SHORT = {
+    ui: 'Web/UI', controller: 'OrderController', presenter: 'OrderPresenter', usecase: 'PlaceOrderUseCase',
+    order: 'Order', orderRepository: 'OrderRepository', paymentGateway: 'PaymentGateway',
+    orderRepositoryImpl: 'OrderRepositoryImpl', paymentGatewayImpl: 'PaymentGatewayImpl', db: 'DB', payApi: '결제 API'
+  };
+
+  /* ---------- 연결선 정의 ----------
+     a 가 위(또는 왼쪽) 박스. t = 두 박스가 겹치는 구간 안에서 선의 위치(0~1).
+     flow = 호출 경로, dep = 의존 방향('ab' 는 a→b, 'ba' 는 b→a), impl = implements */
+  var EDGES = [
+    { a: 'ui', b: 'controller', t: 0.8, flow: true, dep: 'ab' },
+    { a: 'ui', b: 'presenter', t: 0.3, flow: true },
+    { a: 'controller', b: 'presenter', t: 0.5, flow: true, dep: 'ab' },
+    { a: 'controller', b: 'usecase', t: 0.8, flow: true, dep: 'ab' },
+    { a: 'presenter', b: 'usecase', t: 0.5, dep: 'ab' },
+    { a: 'usecase', b: 'order', t: 0.8, flow: true, dep: 'ab' },
+    { a: 'usecase', b: 'orderRepository', t: 0.22, flow: true, dep: 'ab' },
+    { a: 'usecase', b: 'paymentGateway', t: 0.78, flow: true, dep: 'ab' },
+    { a: 'orderRepository', b: 'orderRepositoryImpl', t: 0.5, flow: true, dep: 'ba', impl: true },
+    { a: 'paymentGateway', b: 'paymentGatewayImpl', t: 0.5, flow: true, dep: 'ba', impl: true },
+    { a: 'orderRepositoryImpl', b: 'db', t: 0.5, flow: true },
+    { a: 'paymentGatewayImpl', b: 'payApi', t: 0.5, flow: true }
+  ];
+  var OFFSET = 8;
+
+  /* ---------- 흐름(단계 배열) ---------- */
+  function buildSteps(menu, fail, id) {
+    var m = menu.name, p = won(menu.price), n = menu.price;
+    var s = [
+      { from: 'ui', to: 'controller', kind: 'request', token: m,
+        text: 'POST /orders { menu: "' + m + '" } — 프레임워크가 HTTP 요청을 컨트롤러에 넘긴다.' },
+      { from: 'controller', to: 'usecase', kind: 'request', token: '입력 ' + m,
+        text: 'HTTP 본문을 입력 { menuName: "' + m + '" } 으로 바꿔 execute() 호출. 여기서부터 안쪽은 HTTP 를 모른다.' },
+      { from: 'usecase', to: 'order', kind: 'request', token: 'create',
+        text: 'Order.create(' + m + ') — 엔티티가 주문을 만든다.' },
+      { from: 'order', to: 'usecase', kind: 'response', token: id,
+        text: 'Order { id: ' + id + ', 금액: ' + p + ', 상태: PENDING } 반환.' },
+      { from: 'usecase', to: 'paymentGateway', kind: 'request', token: p + ' 결제',
+        text: 'payments.pay("' + id + '", ' + n + ') — 유스케이스는 자기 원에 정의된 인터페이스만 호출한다.' },
+      { from: 'paymentGateway', to: 'paymentGatewayImpl', kind: 'request', token: p + ' 결제',
+        text: '실행할 때 인터페이스 뒤에는 바깥 원의 구현체가 꽂혀 있다. 제어는 바깥으로 나가지만, 의존(implements)은 안쪽을 향한다.' },
+      { from: 'paymentGatewayImpl', to: 'payApi', kind: 'request', token: 'POST ' + p,
+        text: 'POST /v1/charges { orderId: "' + id + '", amount: ' + n + ' } — 외부 결제사 호출.' }
+    ];
+    if (!fail) {
+      s.push(
+        { from: 'payApi', to: 'paymentGatewayImpl', kind: 'response', token: '200 승인',
+          text: '200 OK { approvalNo: "A-7731" } — ' + p + ' 승인.' },
+        { from: 'paymentGatewayImpl', via: ['paymentGateway'], to: 'usecase', kind: 'response', token: 'ok: true',
+          text: '결제사 응답을 PaymentResult { ok: true } 로 번역해 돌려준다. 유스케이스는 HTTP 상태 코드를 보지 않는다.' },
+        { from: 'usecase', to: 'order', kind: 'request', token: 'markPaid',
+          text: 'order.markPaid() — 상태를 바꾸는 규칙은 엔티티가 지킨다 (PENDING → PAID).' },
+        { from: 'usecase', to: 'orderRepository', kind: 'request', token: 'save ' + id,
+          text: 'orders.save(order) — 저장도 인터페이스만 호출한다. 유스케이스는 SQL 을 모른다.' },
+        { from: 'orderRepository', to: 'orderRepositoryImpl', kind: 'request', token: 'save ' + id,
+          text: '바깥 원의 구현체가 실행된다. Order 엔티티를 테이블 행으로 바꾼다.' },
+        { from: 'orderRepositoryImpl', to: 'db', kind: 'request', token: 'INSERT',
+          text: "INSERT INTO orders VALUES ('" + id + "', '" + m + "', " + n + ", 'PAID')" },
+        { from: 'db', to: 'orderRepositoryImpl', kind: 'response', token: '1행',
+          text: '1행 저장됨.' },
+        { from: 'orderRepositoryImpl', via: ['orderRepository'], to: 'usecase', kind: 'response', token: '저장 완료',
+          text: 'save() 완료 — 유스케이스로 제어가 돌아온다.' },
+        { from: 'usecase', to: 'controller', kind: 'response', token: id,
+          text: '결과 { ok: true, orderId: "' + id + '", amount: ' + n + ' } 반환. 화면 문구가 아닌 순수 데이터다.' },
+        { from: 'controller', to: 'presenter', kind: 'request', token: 'present',
+          text: 'presenter.present(result) — 결과를 화면용으로 바꿔 달라고 넘긴다.' },
+        { from: 'presenter', to: 'ui', kind: 'response', token: '주문 완료',
+          text: '화면 모델 { status: 201, title: "주문 완료", message: "' + id + ' · ' + p + '" } 을 UI 가 그대로 그린다.' }
+      );
+      s.result = { kind: 'response', text: '성공 — 주문번호 ' + id + ' · ' + m + ' · ' + p + ' · 상태 PAID (DB 저장 완료)' };
+    } else {
+      s.push(
+        { from: 'payApi', to: 'paymentGatewayImpl', kind: 'error', token: '402 거절',
+          text: '402 Payment Required { code: "insufficient_funds" } — 결제사가 ' + p + ' 결제를 거절.' },
+        { from: 'paymentGatewayImpl', via: ['paymentGateway'], to: 'usecase', kind: 'error', token: 'ok: false',
+          text: 'HTTP 402 를 PaymentResult { ok: false, reason: "INSUFFICIENT_FUNDS" } 로 번역. 예외가 아니라 안쪽의 말로 된 결과 값으로 전달한다.' },
+        { from: 'usecase', to: 'order', kind: 'error', token: '결제 실패',
+          text: 'order.markPaymentFailed() — PENDING → PAYMENT_FAILED. orders.save() 는 호출하지 않으므로 DB 는 건드리지 않는다.' },
+        { from: 'usecase', to: 'controller', kind: 'error', token: 'ok: false',
+          text: '결과 { ok: false, reason: "INSUFFICIENT_FUNDS" } 반환. 유스케이스는 화면에 뭐라고 쓸지 모른다.' },
+        { from: 'controller', to: 'presenter', kind: 'error', token: 'present',
+          text: 'presenter.present(result) — 실패 결과도 같은 길로 프레젠터에 넘긴다.' },
+        { from: 'presenter', to: 'ui', kind: 'error', token: '결제 실패',
+          text: '오류 화면 모델 { status: 402, title: "결제 실패", message: "잔액이 부족해요. 다른 결제 수단을 선택해 주세요." } 로 변환.' }
+      );
+      s.result = { kind: 'error', text: '실패 — 사유: 잔액 부족(INSUFFICIENT_FUNDS) · ' + m + ' ' + p + ' · 주문 ' + id + ' 은 PAYMENT_FAILED, DB 저장 없음 · 화면에는 결제 실패 안내' };
+    }
+    return s;
+  }
+
+  /* ---------- DOM ---------- */
+  var $ = function (sel) { return document.querySelector(sel); };
+  var stage = $('#stage'), svg = $('#wires'), gFlow = $('#g-flow'), gDep = $('#g-dep'), gActive = $('#g-active');
+  var tokenEl = $('#token'), logEl = $('#log'), detailEl = $('#detail'), progressEl = $('#progress');
+  var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset'), chkFail = $('#chk-fail');
+  var nodeEls = {};
+  Array.prototype.forEach.call(document.querySelectorAll('.node[data-node]'), function (el) {
+    nodeEls[el.getAttribute('data-node')] = el;
+  });
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+
+  /* ---------- 기하 계산 ---------- */
+  function rectOf(id) {
+    var s = stage.getBoundingClientRect(), r = nodeEls[id].getBoundingClientRect();
+    return { l: r.left - s.left, r: r.right - s.left, t: r.top - s.top, b: r.bottom - s.top };
+  }
+  function findEdge(x, y) {
+    for (var i = 0; i < EDGES.length; i++) {
+      var e = EDGES[i];
+      if ((e.a === x && e.b === y) || (e.a === y && e.b === x)) return e;
+    }
+    return null;
+  }
+  // 간선의 양 끝점을 a 쪽, b 쪽 순서로 돌려준다. which = 'flow' | 'dep'
+  function edgePoints(e, which) {
+    var A = rectOf(e.a), B = rectOf(e.b);
+    var off = (e.flow && e.dep) ? (which === 'flow' ? -OFFSET : OFFSET) : 0;
+    var pad = 14;
+    if (A.b <= B.t || B.b <= A.t) {           // 위아래로 놓인 경우: 세로선
+      var lo = Math.max(A.l, B.l) + pad, hi = Math.min(A.r, B.r) - pad;
+      if (hi < lo) { lo = hi = (Math.max(A.l, B.l) + Math.min(A.r, B.r)) / 2; }
+      var x = Math.min(hi, Math.max(lo, lo + (hi - lo) * e.t + off));
+      return A.b <= B.t ? [{ x: x, y: A.b }, { x: x, y: B.t }] : [{ x: x, y: A.t }, { x: x, y: B.b }];
+    }
+    var lo2 = Math.max(A.t, B.t) + 8, hi2 = Math.min(A.b, B.b) - 8;   // 좌우로 놓인 경우: 가로선
+    var y = Math.min(hi2, Math.max(lo2, lo2 + (hi2 - lo2) * e.t + off));
+    return A.r <= B.l ? [{ x: A.r, y: y }, { x: B.l, y: y }] : [{ x: A.l, y: y }, { x: B.r, y: y }];
+  }
+  // 단계(from → via → to)의 경로를 점 목록으로
+  function stepPoints(step) {
+    var ids = [step.from].concat(step.via || [], [step.to]), pts = [];
+    for (var i = 0; i < ids.length - 1; i++) {
+      var e = findEdge(ids[i], ids[i + 1]);
+      if (!e) continue;
+      var p = edgePoints(e, 'flow');
+      if (e.a !== ids[i]) p = [p[1], p[0]];
+      pts.push(p[0], p[1]);
+    }
+    return pts;
+  }
+  function pathD(pts) {
+    return pts.map(function (p, i) { return (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1); }).join(' ');
+  }
+  function pointAt(pts, f) {
+    var lens = [], total = 0, i;
+    for (i = 0; i < pts.length - 1; i++) {
+      var d = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+      lens.push(d); total += d;
+    }
+    if (!total) return pts[0];
+    var target = total * f;
+    for (i = 0; i < lens.length; i++) {
+      if (target <= lens[i] || i === lens.length - 1) {
+        var k = lens[i] ? Math.min(1, target / lens[i]) : 1;
+        return { x: pts[i].x + (pts[i + 1].x - pts[i].x) * k, y: pts[i].y + (pts[i + 1].y - pts[i].y) * k };
+      }
+      target -= lens[i];
+    }
+    return pts[pts.length - 1];
+  }
+  function svgPath(parent, cls, d, marker) {
+    var p = document.createElementNS(SVGNS, 'path');
+    p.setAttribute('class', cls);
+    p.setAttribute('d', d);
+    if (marker) p.setAttribute('marker-end', 'url(#' + marker + ')');
+    parent.appendChild(p);
+    return p;
+  }
+
+  function drawWires() {
+    gFlow.textContent = ''; gDep.textContent = '';
+    EDGES.forEach(function (e) {
+      if (e.flow) svgPath(gFlow, 'flow-line', pathD(edgePoints(e, 'flow')));
+      if (e.dep) {
+        var p = edgePoints(e, 'dep');
+        if (e.dep === 'ba') p = [p[1], p[0]];
+        svgPath(gDep, 'dep-line' + (e.impl ? ' impl' : ''), pathD(p), e.impl ? 'm-impl' : 'm-dep');
+      }
+    });
+    drawActive();
+  }
+  function drawActive() {
+    gActive.textContent = '';
+    var step = run && run.idx > 0 ? run.steps[run.idx - 1] : null;
+    if (!step) return;
+    var pts = stepPoints(step);
+    if (pts.length < 2) return;
+    var p = svgPath(gActive, 'active-line', pathD(pts), 'm-' + step.kind);
+    p.setAttribute('stroke', 'var(--' + step.kind + ')');
+    if (!anim) placeToken(pts[pts.length - 1]);
+  }
+  function placeToken(pt) {
+    // 좁은 화면에서 토큰이 다이어그램 밖으로 나가지 않게 가둔다
+    var half = tokenEl.offsetWidth / 2, w = stage.clientWidth;
+    var x = Math.max(half, Math.min(w - half, pt.x));
+    tokenEl.style.left = x.toFixed(1) + 'px';
+    tokenEl.style.top = pt.y.toFixed(1) + 'px';
+  }
+
+  /* ---------- 재생 엔진 ---------- */
+  var run = null;       // { steps, idx, done }
+  var playing = false, timer = null, anim = null, arriveTimer = null;
+
+  function speedMs() {
+    var el = document.querySelector('input[name="speed"]:checked');
+    return el ? Number(el.value) : 800;
+  }
+  function currentMenu() {
+    var el = document.querySelector('input[name="menu"]:checked');
+    return MENUS[el ? el.value : 'americano'];
+  }
+  function clearHighlights() {
+    Object.keys(nodeEls).forEach(function (id) {
+      nodeEls[id].classList.remove('from', 'active-request', 'active-response', 'active-event', 'active-error');
+    });
+  }
+  function stopAnim() {
+    if (anim) { cancelAnimationFrame(anim); anim = null; }
+    if (arriveTimer) { clearTimeout(arriveTimer); arriveTimer = null; }
+  }
+  function stopTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+
+  function updateUi() {
+    btnOrder.disabled = playing;
+    if (!run) progressEl.textContent = '대기 중';
+    else if (run.done) progressEl.textContent = '완료 ' + run.steps.length + ' / ' + run.steps.length;
+    else progressEl.textContent = (playing ? '재생 ' : '수동 ') + run.idx + ' / ' + run.steps.length;
+  }
+
+  function reset() {
+    stopTimer(); stopAnim();
+    playing = false; run = null;
+    clearHighlights();
+    gActive.textContent = '';
+    tokenEl.style.display = 'none';
+    logEl.textContent = '';
+    updateUi();
+  }
+
+  function startRun() {
+    reset();
+    orderSeq += 1;
+    run = { steps: buildSteps(currentMenu(), chkFail.checked, 'ORD-' + orderSeq), idx: 0, done: false };
+  }
+
+  function addLog(cls, no, route, msg) {
+    var li = document.createElement('li');
+    li.className = 'log-line ' + cls;
+    var a = document.createElement('span'); a.className = 'no'; a.textContent = no;
+    li.appendChild(a);
+    if (route !== null) {
+      var b = document.createElement('span'); b.className = 'route'; b.textContent = route;
+      li.appendChild(b);
+    }
+    var c = document.createElement('span'); c.className = 'msg'; c.textContent = msg;
+    li.appendChild(c);
+    logEl.appendChild(li);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function doStep() {
+    if (!run || run.done) return false;
+    stopAnim();
+    clearHighlights();
+    var step = run.steps[run.idx];
+    run.idx += 1;
+    var no = (run.idx < 10 ? '0' : '') + run.idx;
+    var route = SHORT[step.from] + ' → ' + SHORT[step.to];
+    addLog(step.kind, no, route, step.text);
+
+    nodeEls[step.from].classList.add('from');
+    var pts = stepPoints(step);
+    tokenEl.className = 'token ' + step.kind;
+    tokenEl.textContent = step.token || '';
+    tokenEl.style.display = 'block';
+
+    var arrive = function () {
+      anim = null; arriveTimer = null;
+      nodeEls[step.to].classList.add('active-' + step.kind);
+      if (pts.length) placeToken(pts[pts.length - 1]);
+    };
+    if (reduceMotion.matches || pts.length < 2) {
+      arrive();
+      drawActive();
+    } else {
+      var dur = Math.min(700, speedMs() * 0.6), t0 = null;
+      placeToken(pts[0]);
+      var tick = function (ts) {
+        if (t0 === null) t0 = ts;
+        var f = Math.min(1, (ts - t0) / dur);
+        var eased = f < 0.5 ? 2 * f * f : 1 - Math.pow(-2 * f + 2, 2) / 2;
+        placeToken(pointAt(stepPoints(step), eased));
+        if (f < 1) anim = requestAnimationFrame(tick);
+      };
+      anim = requestAnimationFrame(tick);
+      // 도착 강조는 타이머로 보장한다(탭이 가려져 rAF 가 멈춰도 상태는 맞게)
+      arriveTimer = setTimeout(function () { if (anim) cancelAnimationFrame(anim); arrive(); }, dur + 20);
+      drawActive();
+    }
+
+    if (run.idx >= run.steps.length) {
+      run.done = true;
+      addLog(run.steps.result.kind + ' result', '■', null, run.steps.result.text);
+      playing = false; stopTimer();
+    }
+    updateUi();
+    return true;
+  }
+
+  function autoNext() {
+    timer = null;
+    if (!playing || !run) return;
+    doStep();
+    if (playing && run && !run.done) timer = setTimeout(autoNext, speedMs());
+  }
+
+  btnOrder.addEventListener('click', function () {
+    startRun();
+    playing = true;
+    updateUi();
+    autoNext();
+  });
+  btnStep.addEventListener('click', function () {
+    if (playing) {            // 자동 재생 중: 일시정지하고 수동 모드로
+      playing = false; stopTimer(); updateUi();
+      return;
+    }
+    if (!run || run.done) startRun();
+    doStep();
+  });
+  btnReset.addEventListener('click', reset);
+
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="arrows"]'), function (el) {
+    el.addEventListener('change', function () { if (el.checked) stage.setAttribute('data-arrows', el.value); });
+  });
+
+  /* ---------- 상세 패널 ---------- */
+  var KEYWORDS = 'class|constructor|private|public|readonly|static|async|await|return|const|new|if|throw|implements|interface|type|get|this|true|false';
+  var TOKEN_RE = new RegExp('(//[^\\n]*)|("(?:[^"\\\\\\n]|\\\\.)*")|\\b(' + KEYWORDS + ')\\b', 'g');
+  function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function highlight(src) {
+    var out = '', last = 0, m;
+    TOKEN_RE.lastIndex = 0;
+    while ((m = TOKEN_RE.exec(src))) {
+      out += esc(src.slice(last, m.index));
+      out += '<span class="tk-' + (m[1] ? 'c' : m[2] ? 's' : 'k') + '">' + esc(m[0]) + '</span>';
+      last = TOKEN_RE.lastIndex;
+    }
+    return out + esc(src.slice(last));
+  }
+  function showIntro() {
+    detailEl.innerHTML =
+      '<p class="label">상세 패널</p>' +
+      '<p><b>박스를 클릭해 보세요.</b> <span class="hint">그 요소의 역할과 코드 예시가 여기에 나옵니다.</span></p>' +
+      '<p class="rule"><b>의존성 규칙</b> — 소스 코드의 의존(import)은 항상 안쪽 원을 향합니다. 안쪽 원은 바깥 원에 있는 이름을 하나도 모릅니다.</p>' +
+      '<p class="rule"><b>의존 방향 ≠ 실행 흐름</b> — 실행은 바깥 → 안 → 바깥으로 오갑니다. 유스케이스가 DB·결제를 쓸 때는 안쪽에 인터페이스를 두고 바깥이 그것을 구현해, 의존 방향만 안쪽으로 뒤집습니다(의존성 역전).</p>' +
+      '<p class="hint">‘주문하기’를 누른 뒤 PaymentGateway 와 PaymentGatewayImpl 사이를 눈여겨보세요. 토큰은 아래(바깥)로 내려가는데 점선 화살표는 위(안쪽)를 가리킵니다.</p>';
+  }
+  function showNode(id) {
+    var n = NODES[id];
+    if (!n) return;
+    Object.keys(nodeEls).forEach(function (k) {
+      var on = k === id;
+      nodeEls[k].classList.toggle('selected', on);
+      nodeEls[k].setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    detailEl.innerHTML =
+      '<p class="label">상세 패널</p>' +
+      '<h2>' + esc(n.name) + '</h2>' +
+      '<p class="where">위치: ' + esc(RINGS[n.ring]) + '</p>' +
+      '<h3>역할(책임)</h3><ul>' + n.role.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' +
+      '<h3>핵심 코드 예시</h3><pre><code>' + highlight(n.code.join('\n')) + '</code></pre>' +
+      '<dl class="kn"><dt class="yes">아는 것</dt><dd>' + esc(n.knows) + '</dd>' +
+      '<dt class="no">모르는 것</dt><dd>' + esc(n.unknown) + '</dd></dl>';
+  }
+  Object.keys(nodeEls).forEach(function (id) {
+    nodeEls[id].setAttribute('aria-pressed', 'false');
+    nodeEls[id].addEventListener('click', function () { showNode(id); });
+  });
+
+  /* ---------- 초기화 ---------- */
+  showIntro();
+  updateUi();
+  drawWires();
+  window.addEventListener('resize', drawWires);
+  window.addEventListener('load', drawWires);
+  if (window.ResizeObserver) new ResizeObserver(drawWires).observe(stage);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(drawWires);
+})();
+</script>
+</body>
+</html>

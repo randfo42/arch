@@ -1,0 +1,1088 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feature Store — ML 시스템 아키텍처 시뮬레이터</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --request-bg:#e8f0f9; --response-bg:#e7f3ec; --event-bg:#f0eaf7; --error-bg:#f9e9e7; --accent-bg:#f7ece6;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+[hidden]{display:none !important}
+body{
+  background:var(--bg); color:var(--text); font-family:var(--font);
+  font-size:15px; line-height:1.6; padding:20px; word-break:keep-all;
+}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.3}
+h1 small{font-size:15px; font-weight:500; color:var(--muted); margin-left:6px}
+.lead{margin:0 0 4px; color:var(--muted); max-width:980px}
+.ver{margin:0 0 14px; font-size:12px; color:var(--muted)}
+.label{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.06em; text-transform:uppercase; margin:0}
+:focus-visible{outline:2px solid var(--request); outline-offset:2px}
+.panel{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px}
+.badge{display:inline-block; font-size:12px; background:var(--surface-2); border-radius:6px; padding:2px 8px; white-space:nowrap}
+.badge.strong{font-weight:700; color:var(--accent)}
+code.i{font-family:var(--mono); font-size:.9em; background:var(--surface-2); border-radius:4px; padding:0 4px}
+
+/* 맥락 카드 */
+#context{display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 10px; margin-bottom:12px; padding:10px 14px}
+#context p{margin:0; flex:1 1 420px; font-size:14px}
+
+/* 컨트롤 바 */
+.controls{margin-bottom:16px; padding:10px 14px; display:grid; gap:10px}
+.ctl-row{display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px}
+.ctl-label{font-size:13px; color:var(--muted); margin-right:6px}
+.seg{display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface); vertical-align:middle}
+.seg button{
+  font:inherit; font-size:13.5px; padding:6px 11px; border:0; background:var(--surface); color:var(--text);
+  cursor:pointer; white-space:nowrap;
+}
+.seg button + button{border-left:1px solid var(--border)}
+.seg button[aria-pressed="true"]{background:var(--accent-bg); color:var(--accent); font-weight:600; box-shadow:inset 0 0 0 1px var(--accent)}
+.seg button:first-child[aria-pressed="true"]{border-radius:7px 0 0 7px}
+.seg button:last-child[aria-pressed="true"]{border-radius:0 7px 7px 0}
+.btns{display:inline-flex; gap:8px; flex-wrap:wrap}
+.btn{
+  font:inherit; font-size:14px; padding:6px 14px; border-radius:8px; cursor:pointer;
+  background:var(--surface); color:var(--text); border:1px solid var(--border); white-space:nowrap;
+}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn.primary{background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600}
+.btn.primary:hover:not(:disabled){background:#9c4824; border-color:#9c4824}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+.check{display:inline-flex; align-items:center; gap:6px; font-size:14px; cursor:pointer; white-space:nowrap;
+  border:1px solid var(--border); border-radius:8px; padding:5px 10px; background:var(--surface)}
+.check input{width:16px; height:16px; margin:0; accent-color:var(--accent)}
+.check.fail input{accent-color:var(--error)}
+.check.off{opacity:.5; cursor:not-allowed}
+.check.on{border-color:var(--accent); background:var(--accent-bg)}
+.sc-box{display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; align-items:start}
+@media (max-width:819px){ .sc-box{grid-template-columns:minmax(0,1fr)} }
+#scenario-code{min-width:0}
+#scenario-principle{display:flex; flex-direction:column; gap:4px; align-items:flex-start; max-width:300px}
+#scenario-principle .badge{white-space:normal}
+
+/* 본문 2단 */
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:16px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+.left{display:grid; gap:16px; min-width:0}
+.panel-head{display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 14px; margin-bottom:10px}
+.legend{display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--muted)}
+.legend i{display:inline-block; width:18px; height:0; border-top:3px solid; vertical-align:middle; margin-right:5px}
+.legend .l-request i{border-color:var(--request)}
+.legend .l-response i{border-color:var(--response)}
+.legend .l-event i{border-color:var(--event); border-top-style:dashed}
+.legend .l-error i{border-color:var(--error)}
+
+/* 다이어그램 */
+#diagram{position:relative; display:flex; flex-direction:column; gap:34px}
+#edges{position:absolute; left:0; top:0; z-index:1; pointer-events:none; overflow:visible}
+.group{background:var(--surface-2); border:1px solid var(--border); border-radius:var(--radius); padding:8px 12px 14px; min-width:0}
+.group.stores{background:#faf8f3; border-style:dashed; border-color:#b9b2a1; padding:16px 12px 10px}
+.group.read{padding:14px 12px 8px}
+.group-name{font-size:12px; font-weight:600; color:var(--muted); letter-spacing:.02em; margin-bottom:8px; line-height:1.45}
+.group.read .group-name{margin:10px 0 0}
+.group-name b{color:var(--text)}
+.g4{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:20px}
+.g3{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px; align-items:start}
+.g2{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px}
+.reads{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px}
+.cell{min-width:0}
+.g2 .node, .g4 .node{height:100%}
+.store-note{font-size:11.5px; color:var(--muted); text-align:center; line-height:1.45; margin-top:8px}
+.store-note b{color:var(--text)}
+.node{
+  position:relative; z-index:2; display:block; width:100%; min-width:0;
+  font:inherit; text-align:center; color:var(--text); cursor:pointer;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px 8px; line-height:1.35; transition:opacity .2s;
+}
+.node:hover{border-color:var(--muted)}
+.node .n-name{display:block; font-size:12.5px; font-weight:700; overflow-wrap:anywhere}
+.node .n-name.m{font-family:var(--mono); font-size:11.5px}
+.node .n-sub{display:block; font-size:11px; color:var(--muted); margin-top:2px}
+.node.selected, .node[class*="active-"]{border-width:2px; padding:9px 7px}
+.node.selected{border-color:var(--accent)}
+.node.active-request{border-color:var(--request); background:var(--request-bg)}
+.node.active-response{border-color:var(--response); background:var(--response-bg)}
+.node.active-event{border-color:var(--event); background:var(--event-bg)}
+.node.active-error{border-color:var(--error); background:var(--error-bg)}
+.node.dim{opacity:.38}
+.node.adhoc{border-style:dashed; border-color:#b08a78}
+.token{
+  position:absolute; left:0; top:0; z-index:3; pointer-events:none;
+  font-family:var(--mono); font-size:10.5px; font-weight:600; color:#fff; white-space:nowrap;
+  padding:2px 7px; border-radius:6px; opacity:0; will-change:transform;
+}
+.token.request{background:var(--request)} .token.response{background:var(--response)}
+.token.event{background:var(--event)} .token.error{background:var(--error)}
+
+/* 상태 패널 */
+.state-grid{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
+@media (max-width:560px){ .state-grid{grid-template-columns:minmax(0,1fr)} }
+.st-box{border:1px solid var(--border); border-radius:8px; padding:8px 8px 6px; min-width:0}
+.st-title{font-size:12.5px; font-weight:700; line-height:1.4}
+.st-cap{font-size:11.5px; color:var(--muted); margin-bottom:4px; line-height:1.4}
+.st-scroll{overflow-x:auto}
+table.st{border-collapse:collapse; width:100%; font-family:var(--mono); font-size:11.5px}
+table.st th{font-weight:600; color:var(--muted); text-align:left; padding:2px 5px; border-bottom:1px solid var(--border); white-space:nowrap}
+table.st td{padding:2px 5px; border-bottom:1px solid var(--surface-2); white-space:nowrap}
+table.st td.rm{font-family:var(--font); font-size:11px; white-space:normal; min-width:56px; overflow-wrap:anywhere; line-height:1.35}
+table.st tr.new td{background:var(--response-bg); font-weight:700}
+table.st tr.pick td{background:var(--request-bg); font-weight:700}
+table.st tr.scan td{background:var(--event-bg)}
+table.st tr.skip td{background:var(--error-bg); color:var(--error)}
+table.st tr.skip td.v{text-decoration:line-through}
+table.st tr.stale td{background:var(--error-bg); color:var(--error); font-weight:700}
+table.st tr.old td{color:#a39d90}
+.st-empty{font-size:12px; color:var(--muted); padding:8px 4px}
+.st-out{margin-top:10px; border-radius:8px; background:var(--surface-2); padding:8px 10px; font-size:13px}
+.st-out .o-title{font-size:12px; font-weight:700; color:var(--muted); margin-bottom:2px}
+.st-out .o-body{font-family:var(--mono); font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.5}
+.st-out.bad{background:var(--error-bg)} .st-out.bad .o-title{color:var(--error)}
+.st-out.good{background:var(--response-bg)} .st-out.good .o-title{color:var(--response)}
+.st-note{margin:8px 0 0; font-size:13px; color:#3a3731}
+.clock{font-size:12px; color:var(--muted); font-family:var(--mono)}
+
+/* 상세 패널 */
+#detail h3{font-size:17px; margin:8px 0 2px; line-height:1.35; overflow-wrap:anywhere}
+#detail .d-side{font-size:12px; color:var(--muted); margin:0 0 10px}
+#detail h4{font-size:13px; font-weight:600; color:var(--muted); letter-spacing:.06em; margin:14px 0 4px}
+#detail ul{margin:0; padding-left:18px}
+#detail li{margin:2px 0}
+#detail p{margin:0 0 6px}
+.rule{background:var(--surface-2); border-radius:8px; padding:8px 12px; margin-top:8px; font-size:14px}
+pre{
+  margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px; padding:12px 14px;
+  overflow-x:auto; font-family:var(--mono); font-size:12px; line-height:1.55; tab-size:2;
+}
+pre code{font-family:inherit; white-space:pre}
+.tk-k{color:#e0a36a} .tk-s{color:#a8cf8e} .tk-c{color:#8a93a6; font-style:italic}
+.know{display:grid; grid-template-columns:auto 1fr; gap:4px 10px; margin-top:12px; font-size:14px}
+.know dt{font-weight:600; white-space:nowrap}
+.know dt.y{color:var(--response)} .know dt.n{color:var(--error)}
+.know dd{margin:0}
+
+/* 로그 */
+.log-wrap{margin-top:16px}
+#log{max-height:250px; overflow-y:auto; margin-top:8px; font-size:14px}
+.log-line{display:grid; grid-template-columns:30px minmax(170px,240px) 1fr; gap:10px; padding:4px 4px; border-top:1px solid var(--surface-2); align-items:baseline}
+.log-line:first-child{border-top:0}
+.log-no,.log-path{font-family:var(--mono); font-size:12.5px; font-weight:600}
+.log-line.request .log-no,.log-line.request .log-path{color:var(--request)}
+.log-line.response .log-no,.log-line.response .log-path{color:var(--response)}
+.log-line.event .log-no,.log-line.event .log-path{color:var(--event)}
+.log-line.error .log-no,.log-line.error .log-path{color:var(--error)}
+.log-line.result{grid-template-columns:30px 1fr; background:var(--surface-2); border-radius:6px; border-top:0; margin-top:4px; font-weight:600}
+.log-line.result.ok .log-no{color:var(--response)} .log-line.result.fail .log-no{color:var(--error)}
+.log-empty{color:var(--muted); padding:6px 4px}
+
+/* 요약 */
+.summary{display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px}
+@media (max-width:819px){ .summary{grid-template-columns:1fr} }
+.card h3{font-size:16px; margin:6px 0 4px; line-height:1.4}
+.card p{margin:0; color:#3a3731}
+.card.pro .label{color:var(--response)} .card.con .label{color:var(--error)}
+.tools, .refs{margin-top:16px}
+.tools p{margin:6px 0 0; color:#3a3731}
+.refs ul{margin:6px 0 0; padding-left:18px; font-size:13.5px}
+.refs a{color:var(--request); overflow-wrap:anywhere}
+
+@media (prefers-reduced-motion: reduce){ .token{display:none} .node{transition:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Feature Store <small>피처를 한 번 정의해 학습과 서빙이 같은 값을 읽게 하는 저장 계층</small></h1>
+  <p class="lead">피처를 <b>계산해 적재하는 쓰기 경로</b> 하나와, <b>학습용(대량·시점 정확)</b>·<b>서빙용(단건·저지연)</b> 읽기 경로 둘을 분리한 구조입니다. 예시: 카페 수요 예측 모델의 피처 <code class="i">store_7d_avg_orders</code>(매장별 최근 7일 평균 주문 수).</p>
+  <p class="ver">Feast 0.69.0(PyPI 최신, 2026-12 확인)의 공식 문서·소스 기준 · 값과 시각은 설명용 예시</p>
+</header>
+
+<section class="panel" id="context" aria-label="적용된 패턴">
+  <span class="label">적용된 패턴</span>
+  <span class="badge strong">CQRS</span>
+  <span class="badge">최종 일관성 (materialize)</span>
+  <p>쓰는 모양(시간순 이력)과 읽는 모양이 다르고, 읽는 쪽도 "과거 시점의 값을 대량으로"와 "지금 값을 1건, 빠르게"로 갈리기 때문에 쓰기 1개·읽기 2개로 나눕니다. 대신 두 저장소가 <b>같은 피처 정의</b>에서 나오므로 학습과 서빙이 같은 값을 봅니다.</p>
+</section>
+
+<section class="panel controls" aria-label="컨트롤">
+  <div class="ctl-row">
+    <div>
+      <span class="ctl-label">시나리오</span>
+      <div class="seg" id="scenario">
+        <button type="button" data-scenario="register" aria-pressed="true">① 정의 등록 · materialize</button>
+        <button type="button" data-scenario="train" aria-pressed="false">② 학습용 조회</button>
+        <button type="button" data-scenario="serve" aria-pressed="false">③ 서빙용 조회</button>
+      </div>
+    </div>
+    <label class="check" id="lbl-nostore"><input type="checkbox" data-toggle="no-store" id="tg-nostore">Feature Store 없이</label>
+    <label class="check fail" id="lbl-fail"><input type="checkbox" id="chk-fail">materialize 지연 (stale feature)</label>
+  </div>
+  <div class="sc-box">
+    <div id="scenario-code"></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="ctl-row">
+    <div class="btns">
+      <button class="btn primary" id="btn-order" type="button">실행</button>
+      <button class="btn" id="btn-step" type="button">다음 단계</button>
+      <button class="btn" id="btn-reset" type="button">리셋</button>
+    </div>
+    <div>
+      <span class="ctl-label">속도</span>
+      <div class="seg" id="speed">
+        <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+        <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+        <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="label">다이어그램</h2>
+        <div class="legend" aria-label="범례">
+          <span class="l-request"><i></i>요청</span>
+          <span class="l-response"><i></i>응답</span>
+          <span class="l-event"><i></i>배치 적재(비동기)</span>
+          <span class="l-error"><i></i>실패</span>
+        </div>
+      </div>
+
+      <div id="diagram">
+        <div class="group write">
+          <div class="group-name"><b>쓰기 경로</b> · 피처 정의 · 계산 · 적재 (배치, 읽는 쪽과 무관하게 돈다)</div>
+          <div class="g4">
+            <div class="cell"><button class="node" data-node="source" type="button"><span class="n-name">원천 데이터</span><span class="n-sub">주문 로그 (DW)</span></button></div>
+            <div class="cell"><button class="node" data-node="etl" type="button"><span class="n-name">피처 계산 잡</span><span class="n-sub">Spark/SQL 배치</span></button></div>
+            <div class="cell"><button class="node" data-node="defn" type="button"><span class="n-name">Feature 정의</span><span class="n-sub">Entity · FeatureView</span></button></div>
+            <div class="cell">
+              <button class="node" data-node="registry" type="button"><span class="n-name">Registry</span><span class="n-sub">정의의 단일 출처</span></button>
+              <button class="node adhoc" data-node="opdb" type="button" hidden><span class="n-name">운영 DB</span><span class="n-sub">서비스의 주문 테이블</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="group stores">
+          <div class="g3">
+            <div class="cell">
+              <button class="node" data-node="offline" type="button"><span class="n-name">Offline Store</span><span class="n-sub">이력 · 타임스탬프</span></button>
+              <button class="node adhoc" data-node="adhocTrain" type="button" hidden><span class="n-name">학습용 계산 코드</span><span class="n-sub">노트북의 pandas</span></button>
+            </div>
+            <div class="cell">
+              <button class="node" data-node="mat" type="button"><span class="n-name">Materialization</span><span class="n-sub">Offline → Online 복사</span></button>
+              <div class="store-note" id="store-note"></div>
+            </div>
+            <div class="cell">
+              <button class="node" data-node="online" type="button"><span class="n-name">Online Store</span><span class="n-sub">키별 최신 값 1개</span></button>
+              <button class="node adhoc" data-node="adhocServe" type="button" hidden><span class="n-name">서빙용 계산 코드</span><span class="n-sub">앱 서버의 함수</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="reads">
+          <div class="group read">
+            <div class="g2">
+              <div class="cell"><button class="node" data-node="trainer" type="button"><span class="n-name">학습 파이프라인</span><span class="n-sub">entity_df + 라벨</span></button></div>
+              <div class="cell"><button class="node" data-node="hist" type="button"><span class="n-name m">get_historical_<wbr>features</span><span class="n-sub">point-in-time join</span></button></div>
+            </div>
+            <div class="group-name"><b>읽기 경로 ① 학습</b> · 대량 · 시점 정확</div>
+          </div>
+          <div class="group read">
+            <div class="g2">
+              <div class="cell"><button class="node" data-node="fserver" type="button"><span class="n-name m">get_online_<wbr>features</span><span class="n-sub">SDK / Feature Server</span></button></div>
+              <div class="cell"><button class="node" data-node="modelsvc" type="button"><span class="n-name">모델 서버</span><span class="n-sub">수요 예측 추론</span></button></div>
+            </div>
+            <div class="group-name"><b>읽기 경로 ② 서빙</b> · 단건 · 저지연</div>
+          </div>
+        </div>
+
+        <svg id="edges" aria-hidden="true"></svg>
+        <div class="token" id="token"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="state" aria-live="polite" aria-label="내부 상태"></section>
+  </div>
+
+  <aside class="panel" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="panel log-wrap">
+  <h2 class="label">단계별 로그</h2>
+  <div id="log" role="log" aria-label="단계별 로그"></div>
+</section>
+
+<section class="summary">
+  <article class="panel card pro">
+    <p class="label">장점</p>
+    <h3>학습과 서빙이 같은 정의에서 나온 같은 값을 본다</h3>
+    <p>피처 값은 배치 잡에서 한 번만 계산되고, 학습은 그 이력을 시점에 맞춰, 서빙은 그 최신 값을 키로 읽습니다. 같은 로직을 pandas와 앱 코드로 두 번 구현하지 않으므로 train-serving skew가 생길 자리가 없고, 과거 시점 조인(point-in-time join)을 매번 손으로 짜다 미래 값을 섞는 실수도 줄어듭니다.</p>
+  </article>
+  <article class="panel card con">
+    <p class="label">이럴 땐 오버엔지니어링</p>
+    <h3>배치 예측만 하는 모델 하나 — 온라인 서빙이 없을 때</h3>
+    <p>밤마다 내일 수요를 한꺼번에 예측해 표로 내보내는 모델 하나뿐이라면 학습과 예측이 같은 SQL/pandas 코드를 그대로 쓰면 됩니다. 온라인 저장소와 materialize 잡, Registry를 들이면 값이 같아지는 이득은 없고 "잡이 밀려 온라인 값이 낡았다" 같은 운영 문제만 새로 떠안습니다. 피처를 여러 모델·팀이 재사용하지 않는 동안에도 마찬가지입니다.</p>
+  </article>
+</section>
+
+<section class="panel tools">
+  <h2 class="label">실제 도구</h2>
+  <p><b>Feast</b> — 이 화면의 박스가 Feast에서 불리는 이름: Feature 정의 = feature repo의 <code class="i">Entity</code> · <code class="i">FeatureView</code>(+ data source), 등록 = <code class="i">feast apply</code> → <b>Registry</b>, 저장소 = <b>offline store</b> / <b>online store</b>(로컬 기본 구성은 parquet 파일 + SQLite), Materialization = <code class="i">feast materialize</code> · <code class="i">materialize-incremental</code>(compute engine이 실행), 읽기 = <code class="i">get_historical_features</code> / <code class="i">get_online_features</code>(REST로 감싼 것이 Feature Server). Feast의 일반 FeatureView는 값을 계산하지 않으므로 "피처 계산 잡"은 Feast 밖(Spark, SQL, dbt 등)에 있습니다.</p>
+</section>
+
+<section class="panel refs">
+  <h2 class="label">참고 출처</h2>
+  <ul>
+    <li><a href="https://docs.feast.dev/getting-started/quickstart" target="_blank" rel="noopener">Feast Quickstart</a> — Entity · FeatureView 정의, feast apply, materialize, 두 조회 API</li>
+    <li><a href="https://docs.feast.dev/getting-started/components/overview" target="_blank" rel="noopener">Feast Components Overview</a> — Registry, offline/online store, compute engine, 데이터 흐름</li>
+    <li><a href="https://docs.feast.dev/getting-started/concepts/point-in-time-joins" target="_blank" rel="noopener">Point-in-time joins</a> — ttl 만큼 과거로 스캔하는 규칙</li>
+    <li><a href="https://docs.feast.dev/getting-started/concepts/feature-view" target="_blank" rel="noopener">Feature view</a> — "Feast does not transform data", ttl, OUTSIDE_MAX_AGE</li>
+    <li><a href="https://docs.feast.dev/getting-started/concepts/feature-retrieval" target="_blank" rel="noopener">Feature retrieval</a> — feature reference 형식, entity_df 의 event_timestamp</li>
+    <li><a href="https://docs.feast.dev/getting-started/components/online-store" target="_blank" rel="noopener">Online store</a> — 최신 값만 저장, 이력 없음</li>
+    <li><a href="https://github.com/feast-dev/feast/blob/master/sdk/python/feast/feature_store.py" target="_blank" rel="noopener">feast/feature_store.py</a> — materialize_incremental 의 시작 시각, apply_materialization</li>
+    <li><a href="https://github.com/feast-dev/feast/blob/master/sdk/python/feast/utils.py" target="_blank" rel="noopener">feast/utils.py</a> — 온라인 응답의 PRESENT / OUTSIDE_MAX_AGE / NOT_FOUND 판정</li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+
+/* ───────── 이름 ───────── */
+var NAMES = {
+  source:'원천 데이터', etl:'피처 계산 잡', defn:'Feature 정의', registry:'Registry', opdb:'운영 DB',
+  offline:'Offline Store', mat:'Materialization', online:'Online Store',
+  adhocTrain:'학습용 계산 코드', adhocServe:'서빙용 계산 코드',
+  trainer:'학습 파이프라인', hist:'get_historical_features', fserver:'get_online_features', modelsvc:'모델 서버'
+};
+var LOGN = Object.assign({}, NAMES, {hist:'get_historical', fserver:'get_online', trainer:'학습', adhocTrain:'학습 코드', adhocServe:'서빙 코드'});
+
+/* 정적 연결선: [from, to, 비동기?] */
+var EDGES_STORE = [
+  ['source','etl'], ['etl','offline',true], ['defn','registry'], ['registry','online'],
+  ['mat','registry'], ['mat','offline'], ['mat','online',true],
+  ['trainer','hist'], ['hist','offline'], ['modelsvc','fserver'], ['fserver','online']
+];
+var EDGES_NOSTORE = [
+  ['trainer','adhocTrain'], ['adhocTrain','source'], ['modelsvc','adhocServe'], ['adhocServe','opdb']
+];
+/* 모드별 보이는 박스 / 시나리오별 쓰이는 박스 */
+var SWAP = {registry:'opdb', offline:'adhocTrain', online:'adhocServe'};
+var USED = {
+  store:{
+    register:['source','etl','defn','registry','offline','mat','online'],
+    train:['trainer','hist','offline'],
+    serve:['modelsvc','fserver','online'],
+    serveFail:['modelsvc','fserver','online','mat']
+  },
+  nostore:{
+    register:['trainer','adhocTrain','source','modelsvc','adhocServe','opdb'],
+    train:['trainer','adhocTrain','source'],
+    serve:['modelsvc','adhocServe','opdb']
+  }
+};
+
+/* ───────── 예시 데이터 ───────── */
+var REF = 'store_order_stats:store_7d_avg_orders';
+var HIST = [
+  [1001,'11-28 00:00','41.0'], [1001,'11-29 00:00','42.0'], [1001,'11-30 00:00','44.0'], [1001,'12-01 00:00','46.0'],
+  [1002,'11-28 00:00','19.0'], [1002,'11-29 00:00','20.0'], [1002,'11-30 00:00','21.0'], [1002,'12-01 00:00','22.0']
+];
+/* 상태 패널 모델 만들기 */
+function OFF(flags, empty){
+  flags = flags || {};
+  return {
+    title:'Offline Store — 이력',
+    cap:'행을 덮어쓰지 않고 쌓는다. 값마다 event_timestamp 가 붙는다.',
+    cols:['store_id','event_timestamp','7d_avg','비고'],
+    rows: empty ? [] : HIST.map(function(r, i){ var f = flags[i] || ['','']; return {c:[r[0], r[1], r[2], f[1]], cls:f[0]}; }),
+    empty:'아직 적재된 행이 없습니다.'
+  };
+}
+function ON(rows, emptyText){
+  return {
+    title:'Online Store — 키별 최신 값 1개',
+    cap:'이력 없음. 같은 키는 덮어쓴다. 조회는 키 하나로 끝난다.',
+    cols:['store_id','7d_avg','event_ts','비고'],
+    rows:(rows || []).map(function(r){ return {c:[r[0], r[1], r[2], r[4] || ''], cls:r[3] || ''}; }),
+    empty: emptyText || '테이블이 아직 없습니다.'
+  };
+}
+var ON_FRESH = [[1001,'46.0','12-01 00:00'], [1002,'22.0','12-01 00:00']];
+var ON_STALE = [[1001,'41.0','11-28 00:00','stale','3일 9시간 전 값'], [1002,'19.0','11-28 00:00','old','']];
+function mark(rows, id, cls, rm){ return rows.map(function(r){ return r[0] === id ? [r[0], r[1], r[2], cls, rm] : r.slice(); }); }
+function ST(L, R, out, note){ return {L:L, R:R, out:out || null, note:note || ''}; }
+
+function NL(rows){ return {title:'학습 코드(pandas)가 계산한 값', cap:'노트북 안에만 있는 계산 규칙.', cols:['store_id','기준 시점','7d_avg','계산 규칙'], rows:rows || [], empty:'아직 계산하지 않았습니다.'}; }
+function NR(rows){ return {title:'서빙 코드(앱)가 계산한 값', cap:'앱 서버 안에만 있는 계산 규칙.', cols:['store_id','기준 시점','7d_avg','계산 규칙'], rows:rows || [], empty:'아직 계산하지 않았습니다.'}; }
+var N_TRAIN = {c:[1001,'11-30 09:00','44.0','달력일 7일 · 당일 제외 · 취소 주문 제외'], cls:''};
+var N_SERVE = {c:[1001,'11-30 09:00','46.9','최근 168시간 · 당일 오전 포함 · 취소 주문 포함'], cls:''};
+function withCls(row, cls){ return {c:row.c, cls:cls}; }
+
+/* ───────── 시나리오 정의 ───────── */
+var SC = {
+  register:{
+    code:[
+      '$ feast apply                                # 정의 → Registry, 온라인 저장소에 테이블 생성',
+      'store.materialize_incremental(end_date=now)  # Offline 의 최근 구간 → Online (키별 최신 값)'
+    ],
+    badges:['쓰기 경로', '정의 하나 → 저장소 둘'],
+    codeNo:[
+      '# 학습 노트북 (pandas)                         # 서빙 앱 (SQL)',
+      'daily.rolling(7).mean().shift(1)             # COUNT(*) WHERE created_at >= now - 168h',
+      '# 같은 이름의 피처를 서로 다른 사람이, 서로 다른 데이터로, 두 번 구현한다'
+    ],
+    badgesNo:['같은 피처, 구현 둘', 'train-serving skew']
+  },
+  train:{
+    code:[
+      'training_df = store.get_historical_features(',
+      '    entity_df=entity_df,          # store_id + event_timestamp (+ 라벨)',
+      '    features=["' + REF + '"],',
+      ').to_df()'
+    ],
+    badges:['읽기 경로 ① 학습', 'point-in-time join'],
+    codeNo:[
+      'done = orders[orders.status == "done"]                 # 취소 주문 제외',
+      'daily = done.groupby(["store_id", "date"]).size()',
+      'feat = daily.rolling(7).mean().shift(1)                # 달력일 7일, 당일 제외'
+    ],
+    badgesNo:['학습만의 계산 규칙']
+  },
+  serve:{
+    code:[
+      'store.get_online_features(',
+      '    features=["' + REF + '"],',
+      '    entity_rows=[{"store_id": 1001}],   # 타임스탬프 없음: 최신 값 1개',
+      ').to_dict()'
+    ],
+    badges:['읽기 경로 ② 서빙', '키 조회 · 저지연'],
+    codeNo:[
+      'since = datetime.utcnow() - timedelta(hours=168)       # 지금부터 168시간',
+      'n = db.execute("SELECT COUNT(*) FROM orders WHERE store_id=%s AND created_at>=%s", ...)',
+      'feat = n / 7                                           # 취소 주문 포함'
+    ],
+    badgesNo:['서빙만의 계산 규칙', 'train-serving skew']
+  }
+};
+
+function buildFlow(sc, noStore, fail){
+  var steps, init, result, clock = '시뮬레이션 현재 시각 2026-12-01 09:00 (UTC)';
+  if (!noStore && sc === 'register'){
+    var o0 = OFF(null, true), n0 = ON(null);
+    var allNew = {}; HIST.forEach(function(_, i){ allNew[i] = ['new','']; });
+    var scan = {2:['scan','구간 안'], 3:['pick','구간 안 · 최신'], 6:['scan','구간 안'], 7:['pick','구간 안 · 최신']};
+    init = ST(o0, n0, null, '아직 아무것도 없습니다. 피처 값은 Feast 밖의 배치 잡이 계산합니다.');
+    steps = [
+      {from:'source', to:'etl', kind:'request', label:'주문 로그', text:'배치 잡이 주문 로그를 읽어 매장·날짜별 완료 주문 수를 세고, 직전 7일 평균을 계산한다. 이 계산은 Feast 밖에서 한 번만 일어난다.', state:init},
+      {from:'etl', to:'offline', kind:'event', label:'append 8행', text:'계산한 값에 event_timestamp(그 값이 유효해진 시각)를 붙여 이력으로 쌓는다. 어제 값을 덮어쓰지 않는다.',
+        state:ST(OFF(allNew), n0, null, 'Offline Store 에 2개 매장 × 4일 = 8행이 쌓였습니다. 과거 값이 그대로 남아 있어야 학습 때 "그 시점의 값"을 꺼낼 수 있습니다.')},
+      {from:'defn', to:'registry', kind:'request', label:'feast apply', text:'feast apply — Entity(store, join key store_id)와 FeatureView(store_order_stats, ttl 2일, 필드 store_7d_avg_orders)를 Registry 에 등록한다.',
+        state:ST(OFF(), n0, {title:'Registry 에 등록된 정의', body:'Entity      store  (join_keys=["store_id"])\nFeatureView store_order_stats  ttl=2 days  online=True\n  └ Field   store_7d_avg_orders: Float32'}, '이 정의 하나를 학습 조회·서빙 조회·materialize 가 모두 읽습니다.')},
+      {from:'registry', to:'online', kind:'request', label:'테이블 생성', text:'apply 는 정의에 맞춰 온라인 저장소에 테이블(인프라)도 만든다. 아직 값은 0행이다.',
+        state:ST(OFF(), ON([], '테이블만 있고 값은 0행입니다.'), null, 'Online Store 의 스키마도 같은 FeatureView 정의에서 나옵니다.')},
+      {from:'mat', to:'registry', kind:'request', label:'정의·구간?', text:'스케줄러가 materialize_incremental(end_date=now) 를 실행한다. 먼저 FeatureView 정의와 지난번에 어디까지 옮겼는지를 Registry 에서 읽는다.',
+        state:ST(OFF(), ON([], '테이블만 있고 값은 0행입니다.'), null, 'materialize 는 조회 요청과 무관하게 따로 도는 배치입니다.')},
+      {from:'registry', to:'mat', kind:'response', label:'start=now−ttl', text:'이전 materialize 기록이 없으므로 시작 시각은 now − ttl = 11-29 09:00. 구간은 11-29 09:00 ~ 12-01 09:00.',
+        state:ST(OFF(), ON([], '테이블만 있고 값은 0행입니다.'), {title:'옮길 구간', body:'start = now - ttl      = 2026-11-29 09:00\nend   = end_date (now) = 2026-12-01 09:00'}, '기록이 있으면 시작 시각은 지난번 종료 시각이 됩니다(그래서 incremental).')},
+      {from:'mat', to:'offline', kind:'request', label:'구간 읽기', text:'Offline Store 에서 그 구간의 행을 읽고, 키(store_id)마다 가장 최근 행만 고른다.',
+        state:ST(OFF(scan), ON([], '테이블만 있고 값은 0행입니다.'), null, '구간 안의 4행 중 키별 최신 2행(12-01 00:00)만 온라인으로 갑니다.')},
+      {from:'offline', to:'mat', kind:'response', label:'최신 2행', text:'1001 → 46.0, 1002 → 22.0 (둘 다 event_timestamp 12-01 00:00).', state:ST(OFF(scan), ON([], '테이블만 있고 값은 0행입니다.'), null, '구간 안의 4행 중 키별 최신 2행(12-01 00:00)만 온라인으로 갑니다.')},
+      {from:'mat', to:'online', kind:'event', label:'upsert 2키', text:'Online Store 에 키별로 덮어쓴다. 이력은 남기지 않고 최신 값 1개만 둔다.',
+        state:ST(OFF(), ON(ON_FRESH.map(function(r){ return [r[0], r[1], r[2], 'new', '방금 적재']; })), null, '두 저장소는 모양이 다르지만(이력 8행 vs 키 2개) 같은 원본에서 나왔습니다. 온라인의 46.0 은 오프라인의 12-01 행과 같은 값입니다.')},
+      {from:'mat', to:'registry', kind:'response', label:'구간 기록', text:'옮긴 구간을 Registry 에 기록한다. 다음 실행은 12-01 09:00 부터 이어서 옮긴다.',
+        state:ST(OFF(), ON(ON_FRESH), {title:'Registry 의 materialize 기록', body:'store_order_stats: 2026-11-29 09:00 ~ 2026-12-01 09:00'}, '다음 materialize 가 돌기 전까지 Online Store 는 이 값에 머뭅니다(최종 일관성).')}
+    ];
+    result = {ok:true, text:'완료 — 피처 정의 1개(store_order_stats)가 Registry 에 등록되고, 같은 원본에서 Offline Store 이력 8행과 Online Store 최신 값 2개(1001 → 46.0, 1002 → 22.0)가 만들어졌다.'};
+  }
+  else if (!noStore && sc === 'train'){
+    var edf = 'entity_df (라벨 테이블에서 만든 "누구의, 언제")\n store_id  event_timestamp  orders_today(라벨)\n 1001      11-29 09:00      47\n 1001      11-30 09:00      61\n 1002      11-30 09:00      23';
+    var p1 = {1:['pick','← 11-29 09:00 행']};
+    var p2 = {1:['old',''], 2:['pick','← 11-30 09:00 행'], 3:['skip','미래 값: 제외']};
+    var p3 = {1:['old',''], 2:['old',''], 3:['old',''], 6:['pick','← 11-30 09:00 행'], 7:['skip','미래 값: 제외']};
+    var onl = ON(ON_FRESH);
+    init = ST(OFF(), onl, {title:'조회 입력', body:edf}, '학습 행마다 "그 시점에 알 수 있었던 값"이 필요합니다. 최신 값(46.0)을 그대로 붙이면 안 됩니다.');
+    steps = [
+      {from:'trainer', to:'hist', kind:'request', label:'entity_df 3행', text:'get_historical_features(entity_df, features=["' + REF + '"]) — 매장 ID 와 시점(event_timestamp) 3행을 넘긴다.', state:init},
+      {from:'hist', to:'offline', kind:'request', label:'PIT join', text:'Registry 의 같은 FeatureView 정의로 point-in-time join 쿼리를 만들어 Offline Store 에서 실행한다. 조건: 피처 시각 ≤ 행의 시각, 그리고 ttl(2일) 이내에서 가장 최근.',
+        state:ST(OFF(), onl, {title:'조인 조건', body:'feature.event_timestamp <= entity.event_timestamp\nAND feature.event_timestamp >= entity.event_timestamp - ttl(2 days)\n→ 그중 가장 최근 1행'}, 'Online Store 는 이 경로에 등장하지 않습니다.')},
+      {from:'offline', to:'hist', kind:'response', label:'42.0', text:'(1001, 11-29 09:00) → 그 시각 이전의 가장 최근 값은 11-29 00:00 의 42.0.',
+        state:ST(OFF(p1), onl, {title:'training_df (만드는 중)', body:' 1001  11-29 09:00  47  →  42.0'}, '11-29 09:00 시점에는 11-30, 12-01 행이 아직 세상에 없었습니다.')},
+      {from:'offline', to:'hist', kind:'response', label:'44.0', text:'(1001, 11-30 09:00) → 11-30 00:00 의 44.0. 12-01 00:00 의 46.0 은 11-30 하루 주문(= 이 행의 라벨 61건)이 들어간 값이라 붙이면 누수다. 제외한다.',
+        state:ST(OFF(p2), onl, {title:'training_df (만드는 중)', body:' 1001  11-29 09:00  47  →  42.0\n 1001  11-30 09:00  61  →  44.0   (최신 값 46.0 이 아니다)'}, '시점을 무시하고 "매장별 최신 값"으로 조인하면 세 행 모두 12-01 값(46.0 / 22.0)이 붙습니다. 그 값에는 라벨이 이미 섞여 있습니다.')},
+      {from:'offline', to:'hist', kind:'response', label:'21.0', text:'(1002, 11-30 09:00) → 11-30 00:00 의 21.0. 12-01 값(22.0)은 마찬가지로 제외.',
+        state:ST(OFF(p3), onl, {title:'training_df (만드는 중)', body:' 1001  11-29 09:00  47  →  42.0\n 1001  11-30 09:00  61  →  44.0\n 1002  11-30 09:00  23  →  21.0'}, '행마다 기준 시각이 다르므로 단순 조인이 아니라 행별로 "그 시각 이전의 최근 값"을 찾습니다.')},
+      {from:'hist', to:'trainer', kind:'response', label:'training_df', text:'.to_df() — 원래 3행에 store_7d_avg_orders 열이 붙어 돌아온다. 이 값들은 서빙 시점에 Online Store 가 그때그때 돌려줬을 값과 같다.',
+        state:ST(OFF({1:['pick','사용'], 2:['pick','사용'], 6:['pick','사용'], 3:['skip','미사용(미래)'], 7:['skip','미사용(미래)']}), onl,
+          {title:'training_df (결과)', cls:'good', body:' store_id  event_timestamp  orders_today  store_7d_avg_orders\n 1001      11-29 09:00      47            42.0\n 1001      11-30 09:00      61            44.0\n 1002      11-30 09:00      23            21.0'}, '쓰기 경로와 Online Store 는 한 번도 건드리지 않았습니다. 읽기 전용 경로입니다.')}
+    ];
+    result = {ok:true, text:'완료 — training_df 3행 생성(42.0 / 44.0 / 21.0). 각 행에는 그 시점 이전의 값만 붙었고, 미래 값(12-01 의 46.0, 22.0)은 쓰이지 않았다. 누수 없음.'};
+  }
+  else if (!noStore && sc === 'serve' && !fail){
+    var onA = ON(ON_FRESH);
+    init = ST(OFF(), onA, {title:'조회 입력', body:'entity_rows = [{"store_id": 1001}]   # 시각을 주지 않는다 = "지금 값"'}, '추론 요청 1건마다 수 ms 안에 피처가 필요합니다. 이력 테이블을 스캔할 시간이 없습니다.');
+    steps = [
+      {from:'modelsvc', to:'fserver', kind:'request', label:'store_id=1001', text:'get_online_features(features=["' + REF + '"], entity_rows=[{"store_id": 1001}]) — 엔티티 키만 넘긴다. 타임스탬프는 없다.', state:init},
+      {from:'fserver', to:'online', kind:'request', label:'키 조회', text:'Registry 의 같은 FeatureView 정의로 테이블을 찾고, 키 1001 을 Online Store 에서 한 번 읽는다. 조인도 집계도 없다.',
+        state:ST(OFF(), ON(mark(ON_FRESH, 1001, 'pick', '← 키 조회')), null, 'Offline Store 는 이 경로에 등장하지 않습니다.')},
+      {from:'online', to:'fserver', kind:'response', label:'46.0', text:'값 46.0, event_ts 12-01 00:00 을 돌려준다. 값의 나이(9시간)가 ttl(2일) 이내이므로 상태는 PRESENT.',
+        state:ST(OFF({3:['scan','같은 값의 원본']}), ON(mark(ON_FRESH, 1001, 'pick', 'PRESENT')), null, '이 46.0 은 Offline Store 의 12-01 행을 materialize 가 복사해 둔 것입니다.')},
+      {from:'fserver', to:'modelsvc', kind:'response', label:'46.0', text:'{"store_id": [1001], "store_7d_avg_orders": [46.0]} — 모델 서버는 이 값으로 오늘 수요를 예측한다.',
+        state:ST(OFF({3:['scan','같은 값의 원본']}), ON(mark(ON_FRESH, 1001, 'pick', 'PRESENT')),
+          {title:'응답 (.to_dict())', cls:'good', body:'{"store_id": [1001], "store_7d_avg_orders": [46.0]}'}, '나중에 이 예측을 학습 데이터로 쓸 때 12-01 09:00 시점으로 point-in-time 조회를 하면 똑같이 46.0 이 나옵니다.')}
+    ];
+    result = {ok:true, text:'완료 — 키 조회 1번으로 store_7d_avg_orders = 46.0 (PRESENT). 쓰기 경로와 Offline Store 는 거치지 않았고, 학습 때 보는 값과 같은 원본에서 나온 값이다.'};
+  }
+  else if (!noStore && sc === 'serve' && fail){
+    var onS = ON(ON_STALE);
+    var offS = OFF({3:['scan','온라인에 없음'], 7:['scan','온라인에 없음']});
+    init = ST(offS, onS, {title:'조회 입력', body:'entity_rows = [{"store_id": 1001}]'}, 'Offline Store 에는 12-01 값(46.0)이 있지만 Online Store 는 11-28 값(41.0)에 멈춰 있습니다.');
+    steps = [
+      {from:'mat', to:'online', kind:'error', label:'잡 실패', text:'materialize 잡이 11-28 이후 3일째 실패하고 있다. Offline Store 에는 새 행이 쌓였지만 Online Store 로 옮겨지지 않았다.', state:init},
+      {from:'modelsvc', to:'fserver', kind:'request', label:'store_id=1001', text:'get_online_features(..., entity_rows=[{"store_id": 1001}]) — 모델 서버는 평소와 똑같이 요청한다. 잡이 밀린 것을 모른다.', state:init},
+      {from:'fserver', to:'online', kind:'request', label:'키 조회', text:'키 1001 을 Online Store 에서 읽는다. 조회 자체는 정상적으로 빠르게 끝난다.',
+        state:ST(offS, ON(mark(ON_STALE, 1001, 'stale', '← 키 조회')), null, '읽기 경로는 쓰기 경로가 멈춘 것을 알 방법이 없습니다. 있는 값을 돌려줄 뿐입니다.')},
+      {from:'online', to:'fserver', kind:'error', label:'41.0 (낡음)', text:'값 41.0, event_ts 11-28 00:00. 값의 나이 3일 9시간 > ttl 2일.',
+        state:ST(offS, ON(mark(ON_STALE, 1001, 'stale', '나이 3일 9시간 > ttl')), null, 'ttl 은 "이보다 오래된 값은 믿지 말라"는 기준입니다.')},
+      {from:'fserver', to:'modelsvc', kind:'error', label:'OUTSIDE_MAX_AGE', text:'예외는 나지 않는다. 값 41.0 은 그대로 돌아오고, 필드 상태만 PRESENT 가 아니라 OUTSIDE_MAX_AGE 로 표시된다. 상태를 확인하지 않으면 모델은 41.0 으로 예측한다.',
+        state:ST(offS, ON(mark(ON_STALE, 1001, 'stale', 'OUTSIDE_MAX_AGE')),
+          {title:'응답 — 값은 오지만 낡았다', cls:'bad', body:'store_7d_avg_orders = 41.0   status = OUTSIDE_MAX_AGE\n지금 맞는 값(Offline 12-01 행) = 46.0   → 차이 5.0'}, '에러도 지연도 없이 예측 품질만 조용히 떨어집니다. materialize 잡의 성공 여부와 값의 나이를 모니터링해야 합니다.')}
+    ];
+    result = {ok:false, text:'stale feature — 조회는 성공했지만 값이 낡았다: Online 41.0 (11-28, OUTSIDE_MAX_AGE) vs 지금 맞는 값 46.0. 원인은 읽기 경로가 아니라 쓰기 경로(materialize 지연)이며, 두 경로가 분리된 구조가 치르는 값이다.'};
+  }
+  else {
+    /* Feature Store 없이 */
+    clock = '비교 기준: 매장 1001, 2026-11-30 09:00 시점의 store_7d_avg_orders';
+    var tr = [
+      {from:'trainer', to:'adhocTrain', kind:'request', label:'피처 계산', text:'데이터 과학자가 노트북에서 pandas 로 피처를 직접 계산한다: 완료 주문만, 달력일 기준 7일, 당일 제외.', state:null},
+      {from:'adhocTrain', to:'source', kind:'request', label:'전체 읽기', text:'DW 의 주문 로그를 통째로 읽는다. 과거 시점마다 "그때 알 수 있었던 값"을 만드는 것도 직접 짜야 한다.', state:null},
+      {from:'source', to:'adhocTrain', kind:'response', label:'주문 행', text:'주문 행을 돌려준다. 여기에는 취소 여부(status)가 정리되어 들어 있다.', state:null},
+      {from:'adhocTrain', to:'trainer', kind:'response', label:'44.0', text:'매장 1001, 11-30 09:00 시점의 값 = 44.0. 이 계산 규칙은 노트북 안에만 있다.', state:null}
+    ];
+    var sv = [
+      {from:'modelsvc', to:'adhocServe', kind:'request', label:'피처 계산', text:'서빙 팀이 같은 피처를 앱 코드로 다시 구현했다: 지금부터 168시간, 주문 테이블의 모든 행.', state:null},
+      {from:'adhocServe', to:'opdb', kind:'request', label:'COUNT(*)', text:'요청이 올 때마다 운영 DB 에 집계 쿼리를 보낸다. 키 조회가 아니라 범위 스캔이다.', state:null},
+      {from:'opdb', to:'adhocServe', kind:'response', label:'328건', text:'최근 168시간의 주문 328건(취소된 주문과 오늘 오전 주문 포함).', state:null},
+      {from:'adhocServe', to:'modelsvc', kind:'error', label:'46.9', text:'328 / 7 = 46.9. 같은 매장·같은 시점인데 학습 때 본 값(44.0)과 다르다. 모델은 학습 때 본 적 없는 분포의 입력을 받는다.', state:null}
+    ];
+    var Lt = NL([withCls(N_TRAIN,'new')]), Lk = NL([N_TRAIN]);
+    var badOut = {title:'train-serving skew', cls:'bad', body:'학습 44.0  ≠  서빙 46.9   (같은 매장, 같은 시점, 같은 피처 이름)\n차이 1: 창 경계 — 달력일 7일(당일 제외) vs 최근 168시간(당일 오전 포함)\n차이 2: 취소 주문 — 제외 vs 포함'};
+    var skewNote = '어느 쪽도 버그가 아닙니다. 구현이 둘이라서 생긴 차이이고, 에러 없이 예측 품질로만 드러납니다.';
+    if (sc === 'train'){
+      init = ST(NL(), NR(), null, '저장소도 정의도 없습니다. 학습 코드가 원천 데이터에서 직접 계산합니다.');
+      tr[0].state = init; tr[1].state = init; tr[2].state = init;
+      tr[3].state = ST(Lt, NR(), {title:'학습 데이터에 들어간 값', body:'1001  11-30 09:00  →  44.0'}, '서빙 쪽은 이 노트북의 규칙을 모릅니다. 서빙 시나리오(③)에서 같은 시점의 값을 비교해 보세요.');
+      steps = tr;
+      result = {ok:true, text:'학습 데이터 생성 — 1001 @ 11-30 09:00 → 44.0. 단, 계산 규칙(달력일 7일·당일 제외·취소 제외)이 노트북에만 있어 서빙이 같은 값을 낸다는 보장이 없다.'};
+    } else if (sc === 'serve'){
+      init = ST(Lk, NR(), null, '모델은 학습 때 44.0 을 보고 배웠습니다. 서빙 코드는 별도로 구현되어 있습니다.');
+      sv[0].state = init; sv[1].state = init; sv[2].state = init;
+      sv[3].state = ST(NL([withCls(N_TRAIN,'stale')]), NR([withCls(N_SERVE,'stale')]), badOut, skewNote);
+      steps = sv;
+      result = {ok:false, text:'train-serving skew — 서빙 46.9 vs 학습 44.0. 창 경계(달력일 vs 168시간)와 취소 주문 처리가 두 구현에서 다르다. 에러는 없고 예측만 틀어진다.'};
+    } else {
+      init = ST(NL(), NR(), null, '피처 정의도 저장소도 없습니다. 학습과 서빙이 각자 계산합니다.');
+      tr[0].state = init; tr[1].state = init; tr[2].state = init;
+      tr[3].state = ST(Lt, NR(), null, '학습 쪽 값이 정해졌습니다. 이제 서빙 쪽이 같은 피처를 따로 구현합니다.');
+      sv[0].state = ST(Lk, NR(), null, '서빙 팀은 노트북을 보고 "최근 7일 평균"을 앱 코드로 옮겼습니다.');
+      sv[1].state = sv[0].state; sv[2].state = sv[0].state;
+      sv[3].state = ST(NL([withCls(N_TRAIN,'stale')]), NR([withCls(N_SERVE,'stale')]), badOut, skewNote);
+      steps = tr.concat(sv);
+      result = {ok:false, text:'train-serving skew — 같은 피처 이름인데 학습 44.0, 서빙 46.9. 구현이 둘(pandas / 앱 SQL), 데이터도 둘(DW / 운영 DB)이라 값이 갈렸다. Feature Store 는 이 둘을 하나의 정의·하나의 계산 결과로 묶는다.'};
+    }
+  }
+  return {steps:steps, init:init, result:result, clock:clock};
+}
+
+/* ───────── 상세 패널 내용 ───────── */
+var DETAILS = {
+  source:{
+    side:'쓰기 경로 · Feast 밖',
+    role:['주문 1건이 1행으로 쌓이는 사실 기록입니다. 아직 피처가 아닙니다.', 'Feature Store 는 이 테이블을 직접 서빙하지 않습니다. 배치 잡이 읽어 피처 값으로 바꾼 뒤에야 저장소에 들어갑니다.'],
+    code:[
+      '# 원천: 주문 1건 = 1행 (피처가 아니라 사실 기록)',
+      'orders = spark.table("cafe.orders")',
+      '# 열: order_id, store_id, status, created_at',
+      'daily = (orders.filter("status = \'done\'")',
+      '               .groupBy("store_id", "date").count())',
+      '# 여기까지는 집계일 뿐, 아직 저장소에 들어가지 않았다'
+    ],
+    knows:'주문 한 건 한 건의 사실', unknown:'누가 어떤 피처로 가공해 쓰는지'
+  },
+  etl:{
+    side:'쓰기 경로 · Feast 밖',
+    role:['피처 값을 <b>한 번만</b> 계산하는 곳입니다. Feast 의 일반 FeatureView 는 데이터를 변환하지 않고, 이미 계산된 표를 가리키기만 합니다.', '계산한 값에 <b>event_timestamp</b> 를 붙여 덮어쓰지 않고 쌓습니다. 이 이력이 point-in-time join 의 재료입니다.', '학습과 서빙은 이 잡의 결과만 읽으므로 계산 규칙이 한 곳에만 있습니다.'],
+    code:[
+      '# 배치 잡(Spark): Feast 밖에서 값을 계산한다',
+      'w = (Window.partitionBy("store_id").orderBy("date")',
+      '           .rowsBetween(-7, -1))            # 직전 7일, 당일 제외',
+      'feat = daily.withColumn("store_7d_avg_orders", F.avg("count").over(w))',
+      '# 값이 유효해진 시각을 붙여 이력으로 쌓는다(덮어쓰지 않음)',
+      '(feat.withColumn("event_timestamp", F.col("date").cast("timestamp"))',
+      '     .write.mode("append").parquet("s3://lake/store_order_stats/"))'
+    ],
+    knows:'원천 데이터와 계산 규칙', unknown:'이 값을 학습이 읽는지 서빙이 읽는지'
+  },
+  defn:{
+    side:'쓰기 경로 · feature repo (Python 파일)',
+    role:['피처가 <b>무엇인지</b>를 코드로 선언합니다: 누구의 값인지(Entity), 어느 표에 있는지(source), 얼마나 오래된 값까지 유효한지(ttl).', '값을 계산하는 코드가 아닙니다. Field 는 이름과 타입만 가집니다.', 'Git 으로 관리되고 <code class="i">feast apply</code> 로 Registry 에 반영됩니다.'],
+    code:[
+      'store = Entity(name="store", join_keys=["store_id"])',
+      'src = FileSource(path="s3://lake/store_order_stats/",',
+      '                 timestamp_field="event_timestamp")',
+      'stats_fv = FeatureView(',
+      '    name="store_order_stats", entities=[store],',
+      '    ttl=timedelta(days=2), online=True, source=src,',
+      '    # Feast 는 변환하지 않는다: Field 는 이름과 타입뿐',
+      '    schema=[Field(name="store_7d_avg_orders", dtype=Float32)],',
+      ')'
+    ],
+    knows:'엔티티 키, 데이터 위치, 스키마, ttl', unknown:'값이 실제로 얼마인지, 누가 조회하는지'
+  },
+  registry:{
+    side:'쓰기 경로 · 정의의 단일 출처',
+    role:['등록된 피처 정의를 보관합니다. 학습 조회, 서빙 조회, materialize 가 <b>모두 여기서 같은 정의</b>를 읽습니다.', '"학습과 서빙이 같은 값을 본다"는 보장은 이 박스에서 시작합니다. 정의가 둘이면 값도 둘이 됩니다.', 'FeatureView 마다 어디까지 materialize 했는지도 기록합니다.'],
+    code:[
+      '# feast apply 가 하는 일 (단순화)',
+      'store = FeatureStore(repo_path=".")',
+      'store.apply([store_entity, stats_fv])   # 정의를 Registry 에 저장',
+      '# 학습·서빙·materialize 모두 같은 정의를 여기서 읽는다',
+      'fv = store.get_feature_view("store_order_stats")',
+      'fv.ttl, fv.schema',
+      'fv.most_recent_end_time   # 마지막 materialize 종료 시각'
+    ],
+    knows:'모든 Entity·FeatureView 정의와 materialize 구간', unknown:'피처 값 자체 — 값은 두 저장소에 있다'
+  },
+  offline:{
+    side:'저장소 · 학습 읽기 경로의 끝',
+    role:['피처 값의 <b>전체 이력</b>을 event_timestamp 와 함께 보관합니다(데이터 웨어하우스나 parquet 파일).', 'point-in-time join 이 실제로 실행되는 곳입니다. 대량 스캔에는 강하지만 단건 조회는 느립니다.', 'Online Store 의 원본이기도 합니다. 온라인 값이 사라져도 여기서 다시 materialize 할 수 있습니다.'],
+    code:[
+      '# 단순화: 저장소 엔진이 실행하는 PIT join 을 pandas 로 표현',
+      'hist = pd.read_parquet("s3://lake/store_order_stats/")',
+      'df = pd.merge_asof(',
+      '    entity_df.sort_values("event_timestamp"),',
+      '    hist.sort_values("event_timestamp"),',
+      '    on="event_timestamp", by="store_id",',
+      '    direction="backward",             # 그 시각 이전 값만',
+      '    tolerance=pd.Timedelta(days=2),   # ttl 보다 오래된 값은 버림',
+      ')'
+    ],
+    knows:'모든 시점의 피처 값', unknown:'지금 서빙 중인 요청 — 온라인 조회는 여기로 오지 않는다'
+  },
+  mat:{
+    side:'저장소 사이 · 쓰기 경로의 마지막 단계',
+    role:['Offline Store 의 최근 구간에서 <b>키별 최신 행</b>만 골라 Online Store 에 덮어씁니다.', '조회 요청과 무관하게 스케줄로 도는 배치입니다. 그래서 Online Store 는 마지막 실행 시점의 값에 머뭅니다(최종 일관성).', '이 잡이 밀리면 읽기 경로는 모른 채 낡은 값을 돌려줍니다.'],
+    code:[
+      '# materialize_incremental 내부 (단순화)',
+      'start = fv.most_recent_end_time or (utc_now() - fv.ttl)',
+      'rows = offline_store.pull_latest_from_table_or_query(',
+      '    fv.batch_source, start_date=start, end_date=end)  # 키별 최신 행',
+      'online_store.online_write_batch(config, fv, rows, progress=None)',
+      '# 다음 실행의 시작점이 되도록 구간을 Registry 에 기록',
+      'registry.apply_materialization(fv, project, start, end)'
+    ],
+    knows:'FeatureView 정의, 두 저장소, 지난번에 옮긴 구간', unknown:'학습·서빙 쪽에서 누가 언제 읽는지'
+  },
+  online:{
+    side:'저장소 · 서빙 읽기 경로의 끝',
+    role:['엔티티 키마다 <b>최신 값 1개</b>만 보관하는 key-value 저장소입니다. 이력은 없습니다.', '조인·집계 없이 키 조회 한 번으로 끝나도록 미리 만들어 둔 읽기 전용 모델입니다.', '여기에 쓰는 것은 materialize(또는 push)뿐이고, 조회 쪽은 읽기만 합니다.'],
+    code:[
+      '# 단순화: 온라인 저장소는 키 → 최신 값 1개의 표',
+      'online = {',
+      '    ("store_order_stats", 1001): {"store_7d_avg_orders": 46.0,',
+      '                                  "event_ts": "2026-12-01T00:00Z"},',
+      '    ("store_order_stats", 1002): {"store_7d_avg_orders": 22.0,',
+      '                                  "event_ts": "2026-12-01T00:00Z"},',
+      '}',
+      '# 이력 없음: materialize 가 올 때마다 같은 키를 덮어쓴다'
+    ],
+    knows:'키별 최신 값과 그 값의 event timestamp', unknown:'과거 값, 그리고 지금 값이 정말 최신인지'
+  },
+  trainer:{
+    side:'읽기 경로 ① 학습',
+    role:['라벨 테이블에서 <b>entity_df</b>("어느 매장의, 어느 시점")를 만들어 넘깁니다. 시점을 주는 것은 호출자의 책임입니다.', '피처를 어떻게 계산하는지는 모릅니다. 이름(feature reference)으로 요청할 뿐입니다.'],
+    code:[
+      '# 라벨 테이블에서 "누구의, 언제"를 만든다',
+      'entity_df = labels[["store_id", "event_timestamp", "orders_today"]]',
+      'training_df = store.get_historical_features(',
+      '    entity_df=entity_df,',
+      '    features=["store_order_stats:store_7d_avg_orders"],',
+      ').to_df()',
+      '# 그 시점에 알 수 있었던 값만 붙어 온다',
+      'model.fit(training_df[["store_7d_avg_orders"]], training_df["orders_today"])'
+    ],
+    knows:'라벨, 엔티티 키, 각 행의 시점, 피처 이름', unknown:'피처 계산 규칙, Online Store, materialize'
+  },
+  hist:{
+    side:'읽기 경로 ① 학습 · Feast SDK',
+    role:['entity_df 의 각 행에 대해 <b>그 시각 이전(at or before)이면서 ttl 이내인 가장 최근 값</b>을 붙이는 쿼리를 만듭니다.', '조인 자체는 Offline Store 엔진에서 실행됩니다. SDK 는 쿼리를 만들고 결과를 받아 옵니다.', '여기서 ttl 은 "지금"이 아니라 각 행의 시각을 기준으로 한 되돌아보기 창입니다.'],
+    code:[
+      '# get_historical_features 가 하는 일 (단순화)',
+      'fvs = registry.list_feature_views(project)   # 같은 정의를 읽는다',
+      'job = offline_store.get_historical_features(',
+      '    config, fvs, feature_refs, entity_df, registry, project)',
+      '# 조인은 저장소 엔진에서 실행된다. 조건은',
+      '#   feature.event_timestamp <= entity.event_timestamp',
+      '#   AND feature.event_timestamp >= entity.event_timestamp - ttl',
+      'df = job.to_df()   # RetrievalJob 에서 결과를 받는다'
+    ],
+    knows:'Registry 의 정의, Offline Store, 조인 규칙', unknown:'Online Store — 학습 경로는 온라인을 건드리지 않는다'
+  },
+  fserver:{
+    side:'읽기 경로 ② 서빙 · Feast SDK / Feature Server',
+    role:['엔티티 키로 Online Store 를 <b>한 번 읽어</b> 최신 값을 돌려줍니다. 타임스탬프를 받지 않습니다.', '값이 ttl 보다 오래되어도 <b>값은 그대로 돌려주고</b> 상태만 OUTSIDE_MAX_AGE 로 바꿉니다. 판단은 호출자 몫입니다.', '같은 함수를 REST 로 감싼 것이 Feature Server 입니다.'],
+    code:[
+      '# get_online_features 가 하는 일 (단순화)',
+      'fv = registry.get_feature_view("store_order_stats", project)',
+      'rows = online_store.online_read(config, fv, entity_keys)   # 키 조회',
+      'for ts, values in rows:',
+      '    expired = fv.ttl and now - ts > fv.ttl',
+      '    # 오래된 값도 그대로 돌려주고 상태만 바꾼다',
+      '    status = OUTSIDE_MAX_AGE if expired else PRESENT'
+    ],
+    knows:'Registry 의 정의, Online Store, 값의 나이', unknown:'Offline Store 에 더 새 값이 있는지'
+  },
+  modelsvc:{
+    side:'읽기 경로 ② 서빙',
+    role:['추론 요청마다 엔티티 키로 피처를 받아 모델에 넣습니다.', '피처 계산 코드를 <b>가지고 있지 않습니다</b>. 학습 때와 같은 feature reference 로 값을 받기만 합니다.'],
+    code:[
+      '@app.post("/predict")',
+      'def predict(store_id: int):',
+      '    feats = store.get_online_features(',
+      '        features=["store_order_stats:store_7d_avg_orders"],',
+      '        entity_rows=[{"store_id": store_id}],   # 타임스탬프 없음',
+      '    ).to_dict()',
+      '    # 학습 때와 같은 정의에서 나온 값으로 예측한다',
+      '    return model.predict([[feats["store_7d_avg_orders"][0]]])[0]'
+    ],
+    knows:'모델, 엔티티 키, 피처 이름', unknown:'피처 계산 규칙, Offline Store, 값이 언제 적재됐는지'
+  },
+  adhocTrain:{
+    side:'Feature Store 없이 · 학습 쪽 구현',
+    role:['데이터 과학자가 노트북에서 피처를 직접 계산합니다. 규칙(창 경계, 취소 주문 처리)이 이 코드 안에만 있습니다.', '과거 시점별 값을 만드는 것도, 미래 값이 섞이지 않게 하는 것도 직접 챙겨야 합니다.'],
+    code:[
+      '# 학습 노트북: pandas 로 직접 계산 (단순화)',
+      'done = orders[orders.status == "done"]              # 취소 주문 제외',
+      'daily = done.groupby(["store_id", "date"]).size()',
+      'feat = (daily.groupby(level="store_id")',
+      '             .rolling(7).mean()                     # 달력일 기준 7일',
+      '             .groupby(level="store_id").shift(1))   # 당일 제외',
+      'train = labels.join(feat.rename("store_7d_avg_orders"))'
+    ],
+    knows:'DW 의 주문 로그와 자기만의 계산 규칙', unknown:'서빙 코드가 같은 피처를 어떻게 계산하는지'
+  },
+  adhocServe:{
+    side:'Feature Store 없이 · 서빙 쪽 구현',
+    role:['서빙 팀이 같은 피처를 앱 코드로 <b>다시</b> 구현합니다. 이름은 같지만 별개의 코드입니다.', '요청마다 운영 DB 에 집계 쿼리를 보내므로 느리고, 규칙이 학습 쪽과 조금만 달라도 값이 갈립니다.'],
+    code:[
+      '# 서빙 팀이 앱 코드로 같은 피처를 "다시" 구현',
+      'def store_7d_avg_orders(store_id: int) -> float:',
+      '    since = datetime.utcnow() - timedelta(hours=168)  # 지금부터 168시간',
+      '    n = db.execute(',
+      '        "SELECT COUNT(*) FROM orders "',
+      '        "WHERE store_id = %s AND created_at >= %s",   # 취소 주문 포함',
+      '        (store_id, since)).scalar()',
+      '    return n / 7'
+    ],
+    knows:'운영 DB 와 자기만의 계산 규칙', unknown:'학습 노트북이 취소 주문과 당일을 어떻게 처리했는지'
+  },
+  opdb:{
+    side:'Feature Store 없이 · 서빙 쪽 데이터',
+    role:['서비스가 실시간으로 쓰는 주문 테이블입니다. 학습이 읽는 DW 와는 다른 저장소입니다.', '취소·정정이 아직 반영되지 않은 행이 섞여 있을 수 있어, 같은 쿼리라도 DW 와 결과가 다를 수 있습니다.'],
+    code:[
+      '# 운영 DB: 서비스가 쓰는 주문 테이블 (실시간)',
+      'n = db.execute(',
+      '    "SELECT COUNT(*) FROM orders "',
+      '    "WHERE store_id = %s AND created_at >= %s",',
+      '    (1001, since)).scalar()',
+      '# 요청마다 집계 쿼리가 돈다: 키 조회가 아니라 범위 스캔'
+    ],
+    knows:'지금 이 순간의 주문 행', unknown:'학습 데이터가 어떤 기준으로 만들어졌는지'
+  }
+};
+
+/* ───────── DOM ───────── */
+var $ = function(s){ return document.querySelector(s); };
+var $$ = function(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); };
+var diagram = $('#diagram'), svg = $('#edges'), token = $('#token');
+var logEl = $('#log'), detail = $('#detail'), stateEl = $('#state');
+var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset');
+var chkFail = $('#chk-fail'), tgNo = $('#tg-nostore');
+var nodes = {};
+$$('.node[data-node]').forEach(function(n){ nodes[n.dataset.node] = n; });
+var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+var SPEEDS = {slow:1400, normal:800, fast:400};
+var UI = {scenario:'register', speed:'normal'};
+
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+var HL = /(#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\b(def|return|for|in|if|else|or|and|not|import|from|class|None|True|False)\b/g;
+function highlight(lines){
+  return esc(lines.join('\n')).replace(HL, function(m, c, s, k){
+    if (c) return '<span class="tk-c">' + c + '</span>';
+    if (s) return '<span class="tk-s">' + s + '</span>';
+    return '<span class="tk-k">' + k + '</span>';
+  });
+}
+function noStore(){ return tgNo.checked; }
+function failOn(){ return chkFail.checked && !chkFail.disabled; }
+function usedNow(){
+  if (noStore()) return USED.nostore[UI.scenario];
+  return USED.store[UI.scenario === 'serve' && failOn() ? 'serveFail' : UI.scenario];
+}
+
+/* ───────── 상세 패널 ───────── */
+var selected = null;
+function renderIntro(){
+  detail.innerHTML =
+    '<h2 class="label">상세</h2>' +
+    '<h3>박스를 클릭해 보세요</h3>' +
+    '<p>다이어그램의 구성 요소를 누르면 역할과 핵심 코드가 여기에 나옵니다.</p>' +
+    '<h4>Feature Store 의 핵심 규칙</h4>' +
+    '<div class="rule"><b>값은 한 번만 계산</b>되어 Offline Store 에 이력으로 쌓이고, Online Store 는 그 최신 값을 복사해 둔 읽기 전용 사본입니다.</div>' +
+    '<div class="rule"><b>읽기 경로는 둘</b>이고 서로를 모릅니다. 학습은 Offline Store 에서 시점에 맞는 값을 대량으로, 서빙은 Online Store 에서 키로 최신 값을 1건 읽습니다.</div>' +
+    '<div class="rule">두 경로가 <b>같은 Registry 정의</b>를 쓰기 때문에 같은 값을 봅니다. 대신 Online 은 materialize 가 돈 시점까지만 최신입니다.</div>' +
+    '<p style="margin-top:10px;color:var(--muted);font-size:14px">시나리오마다 쓰이지 않는 박스는 흐려집니다. ②·③ 에서는 쓰기 경로가 한 번도 켜지지 않습니다.</p>';
+}
+function renderDetail(id){
+  var d = DETAILS[id];
+  detail.innerHTML =
+    '<h2 class="label">상세</h2>' +
+    '<h3>' + esc(NAMES[id]) + '</h3>' +
+    '<p class="d-side">' + esc(d.side) + '</p>' +
+    '<h4>역할(책임)</h4><ul>' + d.role.map(function(r){ return '<li>' + r + '</li>'; }).join('') + '</ul>' +
+    '<h4>핵심 코드 예시</h4><pre><code>' + highlight(d.code) + '</code></pre>' +
+    '<dl class="know"><dt class="y">아는 것</dt><dd>' + esc(d.knows) + '</dd>' +
+    '<dt class="n">모르는 것</dt><dd>' + esc(d.unknown) + '</dd></dl>';
+}
+function selectNode(id){
+  if (selected) nodes[selected].classList.remove('selected');
+  selected = id;
+  Object.keys(nodes).forEach(function(k){ nodes[k].setAttribute('aria-pressed', k === id ? 'true' : 'false'); });
+  if (id){ nodes[id].classList.add('selected'); renderDetail(id); } else renderIntro();
+  drawEdges();
+}
+Object.keys(nodes).forEach(function(id){
+  nodes[id].setAttribute('aria-pressed','false');
+  nodes[id].addEventListener('click', function(){ selectNode(id); });
+});
+
+/* ───────── 상태 패널 ───────── */
+function tableHtml(t){
+  var h = '<div class="st-box"><div class="st-title">' + esc(t.title) + '</div><div class="st-cap">' + esc(t.cap) + '</div>';
+  if (!t.rows.length) return h + '<div class="st-empty">' + esc(t.empty) + '</div></div>';
+  h += '<div class="st-scroll"><table class="st"><thead><tr>' + t.cols.map(function(c){ return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+  t.rows.forEach(function(r){
+    h += '<tr class="' + (r.cls || '') + '">' + r.c.map(function(v, i){
+      return '<td class="' + (i === 3 ? 'rm' : i === 2 || (t.cols[1] === '7d_avg' && i === 1) ? 'v' : '') + '">' + esc(v) + '</td>';
+    }).join('') + '</tr>';
+  });
+  return h + '</tbody></table></div></div>';
+}
+function renderState(st, clock){
+  var h = '<div class="panel-head"><h2 class="label">내부 상태 — ' + (noStore() ? '두 구현이 낸 값' : '두 저장소의 내용') + '</h2><span class="clock">' + esc(clock) + '</span></div>';
+  h += '<div class="state-grid">' + tableHtml(st.L) + tableHtml(st.R) + '</div>';
+  if (st.out) h += '<div class="st-out ' + (st.out.cls || '') + '"><div class="o-title">' + esc(st.out.title) + '</div><div class="o-body">' + esc(st.out.body) + '</div></div>';
+  if (st.note) h += '<p class="st-note">' + esc(st.note) + '</p>';
+  stateEl.innerHTML = h;
+}
+
+/* ───────── 연결선 ───────── */
+var NS = 'http://www.w3.org/2000/svg';
+function rectOf(id){
+  var r = nodes[id].getBoundingClientRect(), d = diagram.getBoundingClientRect();
+  return {x:r.left-d.left, y:r.top-d.top, w:r.width, h:r.height, cx:r.left-d.left+r.width/2, cy:r.top-d.top+r.height/2};
+}
+function exitPoint(p, q, R, pad){
+  var dx = q.x-p.x, dy = q.y-p.y;
+  var tx = dx > 0 ? (R.x+R.w+pad-p.x)/dx : dx < 0 ? (R.x-pad-p.x)/dx : Infinity;
+  var ty = dy > 0 ? (R.y+R.h+pad-p.y)/dy : dy < 0 ? (R.y-pad-p.y)/dy : Infinity;
+  var t = Math.min(tx, ty, 1);
+  return {x:p.x+dx*t, y:p.y+dy*t};
+}
+function segment(a, b){
+  var A = rectOf(a), B = rectOf(b), pa = {x:A.cx, y:A.cy}, pb = {x:B.cx, y:B.cy};
+  return {pa:pa, pb:pb, p1:exitPoint(pa, pb, A, 3), p2:exitPoint(pb, pa, B, 5)};
+}
+function el(name, attrs){ var e = document.createElementNS(NS, name); for (var k in attrs) e.setAttribute(k, attrs[k]); return e; }
+var COLORS = {base:'#b3ad9e', baseEvent:'#b9a3d6', request:'#2563a8', response:'#2e7d4f', event:'#7a4fb0', error:'#c0392b'};
+var activeEdge = null;
+function isVisible(id){ return !nodes[id].hidden; }
+function drawEdges(){
+  var w = diagram.offsetWidth, h = diagram.offsetHeight;
+  svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  var defs = el('defs', {});
+  Object.keys(COLORS).forEach(function(k){
+    var m = el('marker', {id:'arr-'+k, viewBox:'0 0 10 10', refX:'9', refY:'5', markerWidth:'8', markerHeight:'8', markerUnits:'userSpaceOnUse', orient:'auto'});
+    m.appendChild(el('path', {d:'M0,1 L10,5 L0,9 z', fill:COLORS[k]}));
+    defs.appendChild(m);
+  });
+  svg.appendChild(defs);
+  var used = usedNow();
+  (noStore() ? EDGES_NOSTORE : EDGES_STORE).forEach(function(e){
+    if (!isVisible(e[0]) || !isVisible(e[1])) return;
+    var s = segment(e[0], e[1]), key = e[2] ? 'baseEvent' : 'base';
+    var on = used.indexOf(e[0]) >= 0 && used.indexOf(e[1]) >= 0;
+    var a = {x1:s.p1.x, y1:s.p1.y, x2:s.p2.x, y2:s.p2.y, stroke:COLORS[key], 'stroke-width':'1.5', 'marker-end':'url(#arr-'+key+')', opacity: on ? '1' : '.35'};
+    if (e[2]) a['stroke-dasharray'] = '5 4';
+    svg.appendChild(el('line', a));
+  });
+  if (activeEdge && isVisible(activeEdge.from) && isVisible(activeEdge.to)){
+    var s2 = segment(activeEdge.from, activeEdge.to), k2 = activeEdge.kind;
+    var a2 = {x1:s2.p1.x, y1:s2.p1.y, x2:s2.p2.x, y2:s2.p2.y, stroke:COLORS[k2], 'stroke-width':'2.5', 'marker-end':'url(#arr-'+k2+')'};
+    if (k2 === 'event') a2['stroke-dasharray'] = '6 4';
+    svg.appendChild(el('line', a2));
+  }
+}
+
+/* ───────── 모드(시나리오·토글) 반영 ───────── */
+function applyMode(){
+  var ns = noStore();
+  Object.keys(SWAP).forEach(function(k){ nodes[k].hidden = ns; nodes[SWAP[k]].hidden = !ns; });
+  chkFail.disabled = ns || UI.scenario !== 'serve';
+  if (chkFail.disabled) chkFail.checked = false;
+  $('#lbl-fail').classList.toggle('off', chkFail.disabled);
+  $('#lbl-nostore').classList.toggle('on', ns);
+  var used = usedNow();
+  Object.keys(nodes).forEach(function(k){ nodes[k].classList.toggle('dim', used.indexOf(k) < 0); });
+  $$('#scenario [data-scenario]').forEach(function(b){ b.setAttribute('aria-pressed', b.dataset.scenario === UI.scenario ? 'true' : 'false'); });
+  var sc = SC[UI.scenario];
+  $('#scenario-code').innerHTML = '<pre>' + highlight(ns ? sc.codeNo : sc.code) + '</pre>';
+  $('#scenario-principle').innerHTML = (ns ? sc.badgesNo : sc.badges).map(function(b){ return '<span class="badge">' + esc(b) + '</span>'; }).join('');
+  $('#store-note').innerHTML = ns
+    ? '<b>저장소 없음</b><br>학습과 서빙이 각자 계산한다'
+    : '<b>저장소 2개</b> · 같은 정의에서 나온다<br>쓰기와 읽기가 만나는 경계';
+  if (selected && nodes[selected].hidden) selectNode(null);
+}
+
+/* ───────── 재생 엔진 ───────── */
+var S = {flow:null, idx:0, playing:false, busy:false, timer:null, gen:0, logNo:0};
+function speed(){ return SPEEDS[UI.speed]; }
+function clearActive(){ Object.keys(nodes).forEach(function(k){ nodes[k].classList.remove('active-request','active-response','active-event','active-error'); }); }
+function addLog(kind, path, text, extra){
+  var empty = logEl.querySelector('.log-empty'); if (empty) empty.remove();
+  var line = document.createElement('div');
+  line.className = 'log-line ' + kind + (extra ? ' ' + extra : '');
+  var no = document.createElement('span'); no.className = 'log-no';
+  var tx = document.createElement('span'); tx.className = 'log-text'; tx.textContent = text;
+  if (path){
+    S.logNo++; no.textContent = (S.logNo < 10 ? '0' : '') + S.logNo;
+    var p = document.createElement('span'); p.className = 'log-path'; p.textContent = path;
+    line.appendChild(no); line.appendChild(p); line.appendChild(tx);
+  } else { no.textContent = '■'; line.appendChild(no); line.appendChild(tx); }
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function emptyLog(){ logEl.innerHTML = '<div class="log-empty">‘실행’을 누르면 선택한 시나리오의 흐름이 한 줄씩 기록됩니다. ‘다음 단계’로 한 단계씩 볼 수도 있습니다.</div>'; }
+function updateButtons(){ btnOrder.disabled = S.playing; }
+function hideToken(){ token.style.transition = 'none'; token.style.opacity = '0'; }
+function moveToken(step, done){
+  var dur = Math.round(speed() * 0.6), gen = S.gen;
+  if (reduceMotion && reduceMotion.matches){ setTimeout(function(){ if (gen === S.gen) done(); }, 0); return; }
+  var g = segment(step.from, step.to);
+  token.className = 'token ' + step.kind;
+  token.textContent = step.label || '';
+  token.style.transition = 'none';
+  token.style.transform = 'translate(' + g.pa.x + 'px,' + g.pa.y + 'px) translate(-50%,-50%)';
+  token.style.opacity = '1';
+  void token.offsetWidth;
+  token.style.transition = 'transform ' + dur + 'ms cubic-bezier(.45,.05,.35,1)';
+  token.style.transform = 'translate(' + g.pb.x + 'px,' + g.pb.y + 'px) translate(-50%,-50%)';
+  setTimeout(function(){
+    if (gen !== S.gen) return;
+    token.style.transition = 'opacity 160ms'; token.style.opacity = '0';
+    done();
+  }, dur);
+}
+function flowActive(){ return !!S.flow && S.idx < S.flow.steps.length; }
+function advance(){
+  if (S.busy || !flowActive()) return;
+  var step = S.flow.steps[S.idx], gen = S.gen;
+  S.busy = true;
+  clearActive();
+  activeEdge = {from:step.from, to:step.to, kind:step.kind};
+  drawEdges();
+  moveToken(step, function(){
+    nodes[step.to].classList.add('active-' + step.kind);
+    addLog(step.kind, LOGN[step.from] + ' → ' + LOGN[step.to], step.text);
+    if (step.state) renderState(step.state, S.flow.clock);
+    S.idx++; S.busy = false;
+    if (S.idx >= S.flow.steps.length){ finish(); return; }
+    if (S.playing){
+      var rest = (reduceMotion && reduceMotion.matches) ? speed() : Math.round(speed() * 0.4);
+      S.timer = setTimeout(function(){ if (gen === S.gen && S.playing) advance(); }, rest);
+    }
+  });
+}
+function finish(){
+  var r = S.flow.result;
+  addLog(r.ok ? 'response' : 'error', '', r.text, 'result ' + (r.ok ? 'ok' : 'fail'));
+  S.playing = false;
+  updateButtons();
+}
+function reset(){
+  S.gen++;
+  clearTimeout(S.timer);
+  S.flow = null; S.idx = 0; S.playing = false; S.busy = false; S.logNo = 0;
+  activeEdge = null;
+  clearActive(); hideToken(); emptyLog();
+  applyMode();
+  var f = buildFlow(UI.scenario, noStore(), failOn());
+  renderState(f.init, f.clock);
+  drawEdges(); updateButtons();
+}
+function start(auto){
+  reset();
+  S.flow = buildFlow(UI.scenario, noStore(), failOn());
+  S.playing = auto;
+  updateButtons();
+  advance();
+}
+
+btnOrder.addEventListener('click', function(){ start(true); });
+btnStep.addEventListener('click', function(){
+  if (S.playing){ S.playing = false; clearTimeout(S.timer); updateButtons(); return; }
+  if (!flowActive()){ start(false); return; }
+  advance();
+});
+btnReset.addEventListener('click', reset);
+$$('#scenario [data-scenario]').forEach(function(b){
+  b.addEventListener('click', function(){ UI.scenario = b.dataset.scenario; reset(); });
+});
+$$('#speed [data-speed]').forEach(function(b){
+  b.addEventListener('click', function(){
+    UI.speed = b.dataset.speed;
+    $$('#speed [data-speed]').forEach(function(x){ x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+  });
+});
+tgNo.addEventListener('change', reset);
+chkFail.addEventListener('change', reset);
+
+/* ───────── 초기화 ───────── */
+renderIntro();
+reset();
+window.addEventListener('resize', drawEdges);
+if (window.ResizeObserver) new ResizeObserver(drawEdges).observe(diagram);
+window.addEventListener('load', drawEdges);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>레이어드 아키텍처 (Layered) — 커피 주문 앱 시뮬레이터</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--text);
+  font-family:var(--font); font-size:15px; line-height:1.6;
+  padding:20px; overflow-x:hidden;
+}
+h1{font-size:22px; font-weight:700; margin:0 0 4px; line-height:1.3}
+.lead{margin:0 0 16px; color:var(--muted)}
+.label{
+  font-size:13px; font-weight:600; color:var(--muted);
+  letter-spacing:.06em; text-transform:uppercase; margin:0 0 10px;
+}
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:16px}
+
+/* ── 컨트롤 바 ── */
+.controls{
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:12px 16px; margin-bottom:16px;
+}
+.controls fieldset{border:0; padding:0; margin:0; display:flex; align-items:center; gap:8px; min-width:0}
+.controls legend{float:left; padding:0; margin-right:8px; font-size:13px; color:var(--muted); font-weight:600}
+.seg{display:flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--surface)}
+.seg label{position:relative; cursor:pointer}
+.seg input{position:absolute; opacity:0; inset:0; margin:0; cursor:pointer}
+.seg span{display:block; padding:6px 12px; font-size:14px; white-space:nowrap; border-left:1px solid var(--border)}
+.seg label:first-child span{border-left:0}
+.seg input:checked + span{background:var(--surface-2); font-weight:700; color:var(--accent)}
+.seg input:focus-visible + span{outline:2px solid var(--request); outline-offset:-2px}
+.seg small{color:var(--muted); font-weight:400; font-size:12px; margin-left:4px}
+.btns{display:flex; gap:8px}
+button.btn{
+  font:inherit; font-size:14px; font-weight:600; cursor:pointer;
+  padding:7px 14px; border-radius:8px; border:1px solid var(--border);
+  background:var(--surface); color:var(--text);
+}
+button.btn:hover{border-color:var(--muted)}
+button.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff}
+button.btn.primary:hover{background:#9c4826; border-color:#9c4826}
+button.btn:disabled{opacity:.5; cursor:not-allowed}
+button:focus-visible, .chk input:focus-visible{outline:2px solid var(--request); outline-offset:2px}
+.chk{display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer}
+.chk input{width:16px; height:16px; accent-color:var(--error); margin:0}
+.status{margin-left:auto; font-size:13px; color:var(--muted); font-family:var(--mono); white-space:nowrap}
+
+/* ── 본문 2단 ── */
+.main{display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:16px; align-items:start}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* ── 다이어그램 ── */
+.diagram-head{display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 16px; margin-bottom:12px}
+.diagram-head .label{margin:0}
+.legend{display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); margin:0; padding:0; list-style:none}
+.legend li{display:flex; align-items:center; gap:5px}
+.legend i{display:inline-block; width:10px; height:10px; border-radius:50%}
+.legend .lg-line{width:18px; height:0; border-radius:0; border-top:2px solid #a39d8f; position:relative}
+.legend .lg-line::after{content:""; position:absolute; right:-2px; top:-5px; border:4px solid transparent; border-left:6px solid #a39d8f; border-right:0}
+
+.canvas{position:relative}
+.stack{display:flex; flex-direction:column; gap:30px}
+.group{
+  display:grid; grid-template-columns:104px minmax(0,1fr); gap:12px; align-items:center;
+  border-radius:var(--radius); padding:12px;
+}
+.group.layer{background:var(--surface-2); border:1px solid var(--border)}
+.group.outside{border:1px dashed var(--border)}
+.group-name{font-size:13px; font-weight:700; line-height:1.35}
+.group-name small{display:block; font-weight:400; font-size:12px; color:var(--muted)}
+.slots{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px}
+.slots .wide{grid-column:1 / -1}
+
+.node{
+  position:relative; z-index:1; justify-self:center; width:100%; max-width:230px; min-width:0;
+  font:inherit; color:inherit; text-align:center; cursor:pointer;
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:10px 14px; line-height:1.35;
+  transition:background-color .15s, border-color .15s;
+}
+.node:hover{border-color:var(--muted)}
+.node .n-name{display:block; font-family:var(--mono); font-size:14px; font-weight:700; overflow-wrap:anywhere}
+.node .n-sub{display:block; font-size:12px; color:var(--muted)}
+.node.active-request, .node.active-response, .node.active-error, .node.selected{border-width:2px; padding:9px 13px}
+.node.active-request{border-color:var(--request); background:#e8eff8}
+.node.active-response{border-color:var(--response); background:#e7f2eb}
+.node.active-error{border-color:var(--error); background:#f9e9e7}
+.node.selected{border-color:var(--accent)}
+
+svg.wires{position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; overflow:visible}
+.wire{stroke:#a39d8f; stroke-width:1.5; fill:none}
+.wire.k-request{stroke:var(--request); stroke-width:2.5}
+.wire.k-response{stroke:var(--response); stroke-width:2.5}
+.wire.k-error{stroke:var(--error); stroke-width:2.5}
+
+.token{
+  position:absolute; left:0; top:0; z-index:3; pointer-events:none;
+  font-family:var(--mono); font-size:12px; font-weight:700; color:#fff; white-space:nowrap;
+  padding:2px 9px; border-radius:999px; opacity:0;
+}
+.token.k-request{background:var(--request)}
+.token.k-response{background:var(--response)}
+.token.k-error{background:var(--error)}
+.rule-note{margin:12px 0 0; font-size:13px; color:var(--muted)}
+
+/* ── 상세 패널 ── */
+#detail h2{font-size:17px; margin:0; font-family:var(--mono); overflow-wrap:anywhere}
+#detail .where{display:inline-block; font-size:12px; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:1px 9px; margin:6px 0 4px}
+#detail h3{font-size:13px; color:var(--muted); font-weight:600; margin:14px 0 4px}
+#detail p{margin:0}
+#detail ul{margin:0; padding-left:18px}
+#detail li{margin:2px 0}
+#detail .hint{color:var(--muted)}
+#detail .rules{margin-top:10px; padding:10px 12px; background:var(--surface-2); border-radius:8px}
+pre{
+  margin:0; background:var(--code-bg); color:var(--code-text); border-radius:8px;
+  padding:12px 14px; overflow-x:auto; font-family:var(--mono); font-size:12.5px; line-height:1.55; tab-size:2;
+}
+pre code{font-family:inherit}
+.t-kw{color:#e0a96d} .t-str{color:#a8cc8c} .t-com{color:#8b93a6; font-style:italic}
+.know{display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 10px; margin-top:14px; font-size:14px}
+.know dt{font-weight:700; white-space:nowrap}
+.know dd{margin:0}
+.know .yes{color:var(--response)} .know .no{color:var(--error)}
+
+/* ── 로그 ── */
+.log-card{margin-top:16px}
+#log{max-height:230px; overflow-y:auto; font-size:14px; border:1px solid var(--border); border-radius:8px; background:var(--bg)}
+.log-empty{padding:12px 14px; color:var(--muted)}
+.log-line{display:grid; grid-template-columns:34px minmax(0,250px) minmax(0,1fr); gap:10px; padding:6px 14px; border-top:1px solid var(--border); align-items:baseline}
+.log-line:first-child{border-top:0}
+.log-line .l-no, .log-line .l-route{font-family:var(--mono); font-size:13px; font-weight:700}
+.log-line.k-request .l-no, .log-line.k-request .l-route{color:var(--request)}
+.log-line.k-response .l-no, .log-line.k-response .l-route{color:var(--response)}
+.log-line.k-error .l-no, .log-line.k-error .l-route{color:var(--error)}
+.log-line.result{background:var(--surface); font-weight:700}
+@media (max-width:700px){ .log-line{grid-template-columns:34px minmax(0,1fr)} .log-line .l-text{grid-column:2} }
+
+/* ── 요약 ── */
+.summary{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-top:16px}
+@media (max-width:700px){ .summary{grid-template-columns:minmax(0,1fr)} }
+.summary h2{font-size:16px; margin:0 0 6px; line-height:1.4}
+.summary p{margin:0}
+.summary .pro .label{color:var(--response)}
+.summary .con .label{color:var(--error)}
+code.in{font-family:var(--mono); font-size:13px; background:var(--surface-2); padding:1px 5px; border-radius:4px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>레이어드 아키텍처 (Layered Architecture)</h1>
+  <p class="lead">코드를 역할별 층(계층)으로 쌓고, 위층은 바로 아래층만 불러서 일하게 하는 가장 기본적인 구조입니다.</p>
+</header>
+
+<section class="controls" aria-label="시뮬레이터 조작">
+  <fieldset>
+    <legend>메뉴</legend>
+    <div class="seg">
+      <label><input type="radio" name="menu" value="americano" checked><span>아메리카노<small>4,500원</small></span></label>
+      <label><input type="radio" name="menu" value="latte"><span>카페라떼<small>5,000원</small></span></label>
+      <label><input type="radio" name="menu" value="vanilla"><span>바닐라라떼<small>5,500원</small></span></label>
+    </div>
+  </fieldset>
+  <div class="btns">
+    <button type="button" class="btn primary" id="btn-order">주문하기</button>
+    <button type="button" class="btn" id="btn-step">다음 단계</button>
+    <button type="button" class="btn" id="btn-reset">리셋</button>
+  </div>
+  <fieldset>
+    <legend>속도</legend>
+    <div class="seg">
+      <label><input type="radio" name="speed" value="1400"><span>느리게</span></label>
+      <label><input type="radio" name="speed" value="800" checked><span>보통</span></label>
+      <label><input type="radio" name="speed" value="400"><span>빠르게</span></label>
+    </div>
+  </fieldset>
+  <label class="chk"><input type="checkbox" id="chk-fail">결제 실패 시뮬레이션</label>
+  <span class="status" id="status" aria-live="polite">대기 중</span>
+</section>
+
+<div class="main">
+  <section class="card" id="diagram" aria-label="레이어드 아키텍처 다이어그램">
+    <div class="diagram-head">
+      <p class="label">구조 — 위에서 아래로 쌓인 계층</p>
+      <ul class="legend" aria-label="범례">
+        <li><i style="background:var(--request)"></i>요청</li>
+        <li><i style="background:var(--response)"></i>응답</li>
+        <li><i style="background:var(--error)"></i>실패</li>
+        <li><i class="lg-line"></i>호출할 수 있는 방향</li>
+      </ul>
+    </div>
+
+    <div class="canvas" id="canvas">
+      <div class="stack">
+        <div class="group outside">
+          <div class="group-name">클라이언트<small>앱 바깥</small></div>
+          <div class="slots">
+            <button type="button" class="node wide" data-node="client"><span class="n-name">브라우저</span><span class="n-sub">주문 화면 · HTTP 요청</span></button>
+          </div>
+        </div>
+        <div class="group layer">
+          <div class="group-name">Presentation<small>표현 계층</small></div>
+          <div class="slots">
+            <button type="button" class="node wide" data-node="controller"><span class="n-name">OrderController</span><span class="n-sub">요청 받기 · 응답 만들기</span></button>
+          </div>
+        </div>
+        <div class="group layer">
+          <div class="group-name">Business<small>업무 규칙 계층</small></div>
+          <div class="slots">
+            <button type="button" class="node wide" data-node="service"><span class="n-name">OrderService</span><span class="n-sub">주문 규칙 · 순서 지휘</span></button>
+          </div>
+        </div>
+        <div class="group layer">
+          <div class="group-name">Persistence<small>저장·외부 연동 계층</small></div>
+          <div class="slots">
+            <button type="button" class="node" data-node="repository"><span class="n-name">OrderRepository</span><span class="n-sub">주문 저장·조회</span></button>
+            <button type="button" class="node" data-node="gateway"><span class="n-name">PaymentGateway</span><span class="n-sub">결제사 호출 담당</span></button>
+          </div>
+        </div>
+        <div class="group outside">
+          <div class="group-name">외부 자원<small>앱 바깥</small></div>
+          <div class="slots">
+            <button type="button" class="node" data-node="db"><span class="n-name">Database</span><span class="n-sub">orders 테이블</span></button>
+            <button type="button" class="node" data-node="payapi"><span class="n-name">결제사 API</span><span class="n-sub">카드 승인 · 거절</span></button>
+          </div>
+        </div>
+      </div>
+      <svg class="wires" id="wires" aria-hidden="true"></svg>
+      <div class="token" id="token" aria-hidden="true"></div>
+    </div>
+    <p class="rule-note">회색 화살표는 모두 아래를 향합니다. 위층에서 아래층을 건너뛰는 선(예: Controller → Repository)은 없습니다.</p>
+  </section>
+
+  <aside class="card" id="detail" aria-live="polite"></aside>
+</div>
+
+<section class="card log-card">
+  <p class="label">단계별 로그</p>
+  <div id="log" role="log" aria-label="단계별 로그" tabindex="0"></div>
+</section>
+
+<section class="summary">
+  <article class="card pro">
+    <p class="label">장점</p>
+    <h2>층마다 할 일이 정해져 있어, 처음 보는 사람도 어디를 볼지 금방 안다</h2>
+    <p>요청을 받는 일은 OrderController, 주문 규칙은 OrderService, 저장은 OrderRepository 가 맡습니다. "결제 뒤에 저장이 안 된다"는 문제가 생기면 Business 계층부터 열어 보면 됩니다. 호출이 위에서 아래 한 방향뿐이라 코드를 순서대로 따라 읽기도 쉽습니다.</p>
+  </article>
+  <article class="card con">
+    <p class="label">이럴 땐 오버엔지니어링</p>
+    <h2>하는 일 없이 아래로 넘기기만 하는 코드(pass-through)가 층마다 생길 때</h2>
+    <p>"메뉴판 보여 주기"처럼 DB 에서 읽어 그대로 내주는 기능에도 Controller → Service → Repository 를 전부 만들어야 합니다. 이때 <code class="in">MenuService.getMenus()</code> 는 <code class="in">repository.findAll()</code> 을 부르기만 하는 한 줄짜리가 됩니다. 메뉴가 3개뿐인 작은 앱이라면 파일만 늘고 얻는 것이 없습니다.</p>
+  </article>
+</section>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ── 도메인 ── */
+  var MENUS = {
+    americano: { name: '아메리카노', price: 4500 },
+    latte:     { name: '카페라떼',   price: 5000 },
+    vanilla:   { name: '바닐라라떼', price: 5500 }
+  };
+  var nextOrderNo = 1001;
+  function won(n) { return n.toLocaleString('ko-KR') + '원'; }
+
+  /* ── 구성 요소 ── */
+  var NODES = {
+    client: {
+      name: '브라우저', where: '클라이언트 (앱 바깥)',
+      role: [
+        '사용자가 메뉴를 고르고 "주문하기"를 누르는 화면입니다.',
+        '서버에 HTTP 요청을 보내고, 돌아온 응답(주문번호 또는 오류)을 화면에 보여 줍니다.'
+      ],
+      code: function () { return [
+        "// 주문 버튼을 누르면 서버에 요청을 보낸다",
+        "async function onClickOrder(menuId: string) {",
+        "  const res = await fetch('/orders', {",
+        "    method: 'POST',",
+        "    body: JSON.stringify({ menuId }),",
+        "  });",
+        "  if (!res.ok) return showError(await res.json());",
+        "  showReceipt(await res.json()); // 주문번호 표시",
+        "}"
+      ]; },
+      knows: '서버 주소와 요청·응답 형식(POST /orders)',
+      unknown: '서버 안에 계층이 몇 개인지, 어떤 DB 를 쓰는지'
+    },
+    controller: {
+      name: 'OrderController', where: 'Presentation 계층',
+      role: [
+        'HTTP 요청에서 필요한 값(메뉴)을 꺼내 OrderService 에 넘깁니다.',
+        '결과를 HTTP 응답으로 바꿉니다. 성공이면 201, 아래에서 예외가 올라오면 오류 응답으로 바꿉니다.',
+        '가격 계산이나 결제 같은 업무 규칙은 여기에 쓰지 않습니다.'
+      ],
+      code: function () { return [
+        "// OrderController 의 메서드 — 바로 아래 OrderService 만 부른다",
+        "async create(req: Request, res: Response) {",
+        "  try {",
+        "    const order = await this.orderService.placeOrder(req.body.menuId);",
+        "    res.status(201).json(order);",
+        "  } catch (e) {",
+        "    // 아래 계층에서 올라온 예외를 오류 응답으로 바꾼다",
+        "    res.status(402).json({ message: e.message });",
+        "  }",
+        "}"
+      ]; },
+      knows: 'HTTP 요청·응답, 그리고 바로 아래의 OrderService',
+      unknown: 'OrderRepository, PaymentGateway, DB (두 층 아래는 보지 않는다)'
+    },
+    service: {
+      name: 'OrderService', where: 'Business 계층',
+      role: [
+        '"가격을 확인하고 → 결제하고 → 결제가 되면 저장한다"는 주문 규칙과 순서를 책임집니다.',
+        '실제 결제와 저장은 직접 하지 않고 바로 아래 계층에 시킵니다.',
+        '결제가 실패하면 예외를 잡지 않고 위로 올려 보내므로, 저장은 실행되지 않습니다.'
+      ],
+      code: function () { return [
+        "class OrderService {",
+        "  constructor(private payments: PaymentGateway,",
+        "              private orders: OrderRepository) {}",
+        "  async placeOrder(menuId: string): Promise<Order> {",
+        "    const menu = Menu.find(menuId); // 가격 확인",
+        "    await this.payments.pay(menu.price); // 실패 시 예외",
+        "    const order = new Order(menu, 'PAID');",
+        "    return this.orders.save(order); // 결제된 주문만 저장",
+        "  }",
+        "}"
+      ]; },
+      knows: '주문 규칙, 바로 아래의 OrderRepository 와 PaymentGateway (구체 클래스를 직접 안다)',
+      unknown: 'HTTP(상태 코드, 요청 형식), SQL, 결제사 API 주소'
+    },
+    repository: {
+      name: 'OrderRepository', where: 'Persistence 계층',
+      role: [
+        'Order 객체를 DB 에 저장하고 꺼내 오는 일만 합니다.',
+        'SQL 은 이 계층에만 있습니다. 그래서 테이블 구조가 바뀌어도 위 계층은 고칠 필요가 없습니다.'
+      ],
+      code: function () { return [
+        "class OrderRepository {",
+        "  constructor(private db: Database) {}",
+        "  async save(order: Order): Promise<Order> {",
+        "    // 객체를 SQL 로 바꾸는 일은 이 계층만 한다",
+        "    const id = await this.db.query(",
+        "      'INSERT INTO orders (menu, price, status) VALUES (?, ?, ?)',",
+        "      [order.menu.name, order.menu.price, order.status]);",
+        "    return order.withId(id); // 예: ORD-1001",
+        "  }",
+        "}"
+      ]; },
+      knows: 'orders 테이블 구조와 SQL, DB 연결',
+      unknown: '누가 왜 저장을 시켰는지(결제 여부, HTTP 요청)'
+    },
+    gateway: {
+      name: 'PaymentGateway', where: 'Persistence 계층 (외부 연동)',
+      role: [
+        '결제사 API 를 호출하는 일을 한곳에 모아 둔 클래스입니다.',
+        '결제사가 거절하면 예외(PaymentFailedError)를 던져 위 계층에 실패를 알립니다.',
+        'DB 처럼 "앱 바깥과 이야기하는 코드"라서 가장 아래 계층에 둡니다.'
+      ],
+      code: function () { return [
+        "class PaymentGateway {",
+        "  async pay(amount: number): Promise<Payment> {",
+        "    // 결제사 API 호출은 이 클래스만 한다",
+        "    const res = await http.post(PAY_API + '/approve', { amount });",
+        "    if (!res.approved) {",
+        "      throw new PaymentFailedError(res.reason); // 예: 잔액 부족",
+        "    }",
+        "    return new Payment(res.approvalNo, amount);",
+        "  }",
+        "}"
+      ]; },
+      knows: '결제사 API 주소와 요청·응답 형식',
+      unknown: '무엇을 주문했는지, 결제 뒤에 무슨 일이 이어지는지'
+    },
+    db: {
+      name: 'Database', where: '외부 자원 (앱 바깥)',
+      role: [
+        '주문 데이터를 실제로 보관하는 곳입니다. 우리 코드가 아니라 별도 프로그램입니다.',
+        'OrderRepository 가 보낸 SQL 을 실행하고 결과만 돌려줍니다.'
+      ],
+      code: function (c) { return [
+        "// 여기에는 코드가 아니라 데이터가 있다 (orders 테이블)",
+        "//  id       | menu | price | status",
+        "//  " + c.orderId + " | " + c.menu.name + " | " + c.menu.price + " | PAID",
+        "const sql = `INSERT INTO orders (menu, price, status)",
+        "             VALUES ('" + c.menu.name + "', " + c.menu.price + ", 'PAID')`;"
+      ]; },
+      knows: '테이블과 행(row)',
+      unknown: '커피 주문이라는 업무, 위에 어떤 계층이 있는지'
+    },
+    payapi: {
+      name: '결제사 API', where: '외부 자원 (앱 바깥)',
+      role: [
+        '카드사·간편결제 회사가 제공하는 외부 서비스입니다. 우리 코드가 아닙니다.',
+        '금액을 받아 승인 또는 거절을 돌려줍니다.'
+      ],
+      code: function (c) { return [
+        "// 결제사가 정한 요청·응답 형식 (우리 코드가 아니다)",
+        "// POST /approve",
+        "const request  = { amount: " + c.menu.price + " };",
+        "const approved = { approved: true,  approvalNo: 'A-7781' };",
+        "const declined = { approved: false, reason: '잔액 부족' };"
+      ]; },
+      knows: '카드 승인 규칙',
+      unknown: '우리 앱의 주문·메뉴·계층 구조'
+    }
+  };
+
+  /* 호출할 수 있는 방향(위 → 아래) */
+  var LINKS = [
+    ['client', 'controller'], ['controller', 'service'],
+    ['service', 'repository'], ['service', 'gateway'],
+    ['repository', 'db'], ['gateway', 'payapi']
+  ];
+
+  /* ── 흐름(단계 배열) ── */
+  function buildSteps(menu, fail, orderId) {
+    var price = won(menu.price);
+    var s = [
+      { from: 'client', to: 'controller', kind: 'request', label: 'POST /orders',
+        text: '브라우저가 주문 요청을 보낸다: POST /orders { 메뉴: ' + menu.name + ' }' },
+      { from: 'controller', to: 'service', kind: 'request', label: 'placeOrder()',
+        text: 'Controller 는 요청에서 메뉴만 꺼내 바로 아래 계층에 넘긴다: placeOrder("' + menu.name + '")' },
+      { from: 'service', to: 'gateway', kind: 'request', label: 'pay(' + menu.price.toLocaleString('ko-KR') + ')',
+        text: 'Service 가 ' + menu.name + ' 가격 ' + price + '을 확인하고, 아래 계층에 결제를 시킨다: pay(' + menu.price + ')' },
+      { from: 'gateway', to: 'payapi', kind: 'request', label: '승인 요청',
+        text: 'PaymentGateway 가 결제사 API 에 ' + price + ' 승인을 요청한다' }
+    ];
+    if (fail) {
+      s.push(
+        { from: 'payapi', to: 'gateway', kind: 'error', label: '거절',
+          text: '결제사가 거절한다: { approved: false, reason: "잔액 부족" }' },
+        { from: 'gateway', to: 'service', kind: 'error', label: 'throw',
+          text: 'PaymentGateway 가 예외를 던진다: PaymentFailedError("잔액 부족")' },
+        { from: 'service', to: 'controller', kind: 'error', label: 'throw',
+          text: 'Service 는 예외를 잡지 않아 그대로 위로 올라간다. save() 는 실행되지 않아 Repository·DB 는 건드리지 않는다' },
+        { from: 'controller', to: 'client', kind: 'error', label: '402',
+          text: 'Controller 가 예외를 잡아 오류 응답으로 바꾼다: 402 { message: "잔액 부족" }' }
+      );
+      s.result = { kind: 'error',
+        text: '주문 실패 — 사유: 결제 거절(잔액 부족). ' + menu.name + ' ' + price + ' 주문은 저장되지 않았고, 브라우저는 402 오류를 받았다.' };
+    } else {
+      s.push(
+        { from: 'payapi', to: 'gateway', kind: 'response', label: '승인',
+          text: '결제사가 승인한다: { approved: true, approvalNo: "A-7781" }' },
+        { from: 'gateway', to: 'service', kind: 'response', label: 'Payment',
+          text: 'PaymentGateway 가 Payment(' + price + ' 승인)를 돌려준다' },
+        { from: 'service', to: 'repository', kind: 'request', label: 'save(order)',
+          text: 'Service 가 결제된 Order(' + menu.name + ', PAID)를 만들어 저장을 시킨다: save(order)' },
+        { from: 'repository', to: 'db', kind: 'request', label: 'INSERT',
+          text: 'Repository 가 객체를 SQL 로 바꿔 실행한다: INSERT INTO orders ("' + menu.name + '", ' + menu.price + ', "PAID")' },
+        { from: 'db', to: 'repository', kind: 'response', label: orderId,
+          text: 'DB 가 저장하고 새 주문 id 를 돌려준다: ' + orderId },
+        { from: 'repository', to: 'service', kind: 'response', label: 'Order',
+          text: 'Repository 가 id 가 붙은 Order(' + orderId + ')를 돌려준다' },
+        { from: 'service', to: 'controller', kind: 'response', label: 'Order',
+          text: 'Service 가 완성된 Order 를 위 계층에 돌려준다 (왔던 길을 거꾸로)' },
+        { from: 'controller', to: 'client', kind: 'response', label: '201',
+          text: 'Controller 가 Order 를 HTTP 응답으로 바꾼다: 201 Created { id: "' + orderId + '" }' }
+      );
+      s.result = { kind: 'response',
+        text: '주문 완료 — 주문번호 ' + orderId + ' · ' + menu.name + ' · ' + price + ' 결제 및 저장 완료.' };
+    }
+    return s;
+  }
+
+  /* ── DOM ── */
+  var $ = function (sel) { return document.querySelector(sel); };
+  var btnOrder = $('#btn-order'), btnStep = $('#btn-step'), btnReset = $('#btn-reset');
+  var chkFail = $('#chk-fail'), logEl = $('#log'), detailEl = $('#detail');
+  var canvas = $('#canvas'), svg = $('#wires'), token = $('#token'), statusEl = $('#status');
+  var nodeEls = {};
+  document.querySelectorAll('.node[data-node]').forEach(function (el) { nodeEls[el.dataset.node] = el; });
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  /* ── 상태 ── */
+  var state = { steps: null, idx: 0, mode: 'idle', timer: null, tokenTimer: null, active: null, selected: null,
+                ctx: { menu: MENUS.americano, orderId: 'ORD-1001' } };
+
+  function selectedMenu() { return MENUS[document.querySelector('input[name="menu"]:checked').value]; }
+  function speed() { return Number(document.querySelector('input[name="speed"]:checked').value); }
+
+  /* ── 연결선(SVG) ── */
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var COLORS = { idle: '#a39d8f', request: '#2563a8', response: '#2e7d4f', error: '#c0392b' };
+  var wireEls = {};
+
+  function initWires() {
+    var defs = document.createElementNS(SVGNS, 'defs');
+    Object.keys(COLORS).forEach(function (k) {
+      var m = document.createElementNS(SVGNS, 'marker');
+      m.setAttribute('id', 'arrow-' + k);
+      m.setAttribute('markerUnits', 'userSpaceOnUse');
+      m.setAttribute('markerWidth', '10'); m.setAttribute('markerHeight', '10');
+      m.setAttribute('refX', '9'); m.setAttribute('refY', '5');
+      m.setAttribute('orient', 'auto-start-reverse');
+      var p = document.createElementNS(SVGNS, 'path');
+      p.setAttribute('d', 'M0,0 L10,5 L0,10 z'); p.setAttribute('fill', COLORS[k]);
+      m.appendChild(p); defs.appendChild(m);
+    });
+    svg.appendChild(defs);
+    LINKS.forEach(function (l) {
+      var line = document.createElementNS(SVGNS, 'line');
+      line.setAttribute('class', 'wire');
+      svg.appendChild(line);
+      wireEls[l[0] + '>' + l[1]] = line;
+    });
+  }
+
+  function box(id) {
+    var c = canvas.getBoundingClientRect(), r = nodeEls[id].getBoundingClientRect();
+    return { left: r.left - c.left, right: r.right - c.left, top: r.top - c.top, bottom: r.bottom - c.top,
+             cx: r.left - c.left + r.width / 2, cy: r.top - c.top + r.height / 2 };
+  }
+
+  function drawWires() {
+    LINKS.forEach(function (l) {
+      var a = box(l[0]), b = box(l[1]);
+      var off = Math.max(-40, Math.min(40, (b.cx - a.cx) * 0.3)); /* 한 박스에서 두 갈래로 나갈 때 출발점을 벌린다 */
+      var line = wireEls[l[0] + '>' + l[1]];
+      line.setAttribute('x1', a.cx + off); line.setAttribute('y1', a.bottom + 2);
+      line.setAttribute('x2', b.cx);       line.setAttribute('y2', b.top - 2);
+    });
+    paintWires();
+  }
+
+  function paintWires() {
+    LINKS.forEach(function (l) {
+      var line = wireEls[l[0] + '>' + l[1]];
+      var st = state.active;
+      var on = st && ((st.from === l[0] && st.to === l[1]) || (st.from === l[1] && st.to === l[0]));
+      line.setAttribute('class', 'wire' + (on ? ' k-' + st.kind : ''));
+      if (on && st.from === l[1]) {            /* 아래 → 위로 돌아오는 중: 화살촉을 위쪽에 */
+        line.setAttribute('marker-start', 'url(#arrow-' + st.kind + ')');
+        line.removeAttribute('marker-end');
+      } else {
+        line.setAttribute('marker-end', 'url(#arrow-' + (on ? st.kind : 'idle') + ')');
+        line.removeAttribute('marker-start');
+      }
+    });
+  }
+
+  /* ── 토큰 ── */
+  function place(p) { token.style.transform = 'translate(' + p.cx + 'px,' + p.cy + 'px) translate(-50%,-50%)'; }
+
+  function hideToken() {
+    clearTimeout(state.tokenTimer);
+    token.style.transition = 'none';
+    token.style.opacity = '0';
+  }
+
+  function flyToken(step) {
+    hideToken();
+    if (reduceMotion.matches) return;
+    var dur = Math.round(speed() * 0.6);
+    token.className = 'token k-' + step.kind;
+    token.textContent = step.label;
+    place(box(step.from));
+    token.style.opacity = '1';
+    void token.offsetWidth;                    /* 시작 위치를 확정한 뒤 이동 */
+    token.style.transition = 'transform ' + dur + 'ms ease-in-out, opacity 200ms';
+    place(box(step.to));
+    state.tokenTimer = setTimeout(function () { token.style.opacity = '0'; }, dur + 120);
+  }
+
+  /* ── 강조 ── */
+  function clearActive() {
+    Object.keys(nodeEls).forEach(function (id) {
+      nodeEls[id].classList.remove('active-request', 'active-response', 'active-error');
+    });
+    state.active = null;
+  }
+
+  /* ── 로그 ── */
+  function showEmptyLog() {
+    logEl.innerHTML = '';
+    var d = document.createElement('div');
+    d.className = 'log-empty';
+    d.textContent = '"주문하기"를 누르면 요청이 지나가는 순서가 여기에 한 줄씩 기록됩니다.';
+    logEl.appendChild(d);
+  }
+
+  function addLog(kind, no, route, text, extra) {
+    var empty = logEl.querySelector('.log-empty');
+    if (empty) empty.remove();
+    var row = document.createElement('div');
+    row.className = 'log-line k-' + kind + (extra ? ' ' + extra : '');
+    [['l-no', no], ['l-route', route], ['l-text', text]].forEach(function (c) {
+      var s = document.createElement('span');
+      s.className = c[0]; s.textContent = c[1];
+      row.appendChild(s);
+    });
+    logEl.appendChild(row);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  /* ── 진행 ── */
+  function setStatus() {
+    var t;
+    if (state.mode === 'idle') t = '대기 중';
+    else {
+      var n = state.steps.length;
+      var head = state.mode === 'auto' ? '재생 중' : state.mode === 'manual' ? '수동 진행' : '완료';
+      t = head + ' · ' + state.idx + ' / ' + n + ' 단계';
+    }
+    statusEl.textContent = t;
+    btnOrder.disabled = state.mode === 'auto';
+  }
+
+  function reset() {
+    clearTimeout(state.timer); state.timer = null;
+    hideToken(); clearActive(); paintWires();
+    state.steps = null; state.idx = 0; state.mode = 'idle';
+    showEmptyLog(); setStatus();
+  }
+
+  function begin(mode) {
+    reset();
+    var menu = selectedMenu(), fail = chkFail.checked;
+    var orderId = 'ORD-' + nextOrderNo;
+    if (!fail) nextOrderNo += 1;               /* 저장에 성공한 주문만 번호를 쓴다 */
+    state.ctx = { menu: menu, orderId: orderId };
+    state.steps = buildSteps(menu, fail, orderId);
+    state.mode = mode;
+    if (state.selected) renderDetail(state.selected);
+  }
+
+  function advance() {
+    var steps = state.steps;
+    if (!steps || state.idx >= steps.length) return;
+    var step = steps[state.idx];
+    state.idx += 1;
+    clearActive();
+    state.active = step;
+    nodeEls[step.to].classList.add('active-' + step.kind);
+    paintWires();
+    flyToken(step);
+    addLog(step.kind, String(state.idx).padStart(2, '0'),
+           NODES[step.from].name + ' → ' + NODES[step.to].name, step.text);
+    if (state.idx >= steps.length) {
+      addLog(steps.result.kind, '■', '결과', steps.result.text, 'result');
+      clearTimeout(state.timer); state.timer = null;
+      state.mode = 'done';
+    }
+    setStatus();
+  }
+
+  function autoTick() {
+    advance();
+    if (state.mode === 'auto') state.timer = setTimeout(autoTick, speed());
+  }
+
+  btnOrder.addEventListener('click', function () {
+    begin('auto');
+    autoTick();
+  });
+
+  btnStep.addEventListener('click', function () {
+    if (state.mode === 'auto') {               /* 자동 재생 중 → 일시정지하고 수동 모드로 */
+      clearTimeout(state.timer); state.timer = null;
+      state.mode = 'manual'; setStatus();
+      return;
+    }
+    if (state.mode === 'idle' || state.mode === 'done') begin('manual'); /* 끝난 뒤에는 처음부터 다시 */
+    if (state.mode === 'manual') advance();
+  });
+
+  btnReset.addEventListener('click', reset);
+
+  /* ── 상세 패널 ── */
+  function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+  var HL = /(\/\/[^\n]*)|('[^'\n]*'|"[^"\n]*"|`[^`]*`)|\b(class|constructor|private|async|await|function|const|return|new|if|try|catch|throw|this|true|false)\b/g;
+  function highlight(src) {
+    /* 먼저 HTML 을 이스케이프하고, 한 번의 치환으로 주석·문자열·키워드를 감싼다 */
+    return esc(src).replace(HL, function (m, com, str, kw) {
+      if (com) return '<span class="t-com">' + com + '</span>';
+      if (str) return '<span class="t-str">' + str + '</span>';
+      return '<span class="t-kw">' + kw + '</span>';
+    });
+  }
+
+  function renderIntro() {
+    detailEl.innerHTML =
+      '<p class="label">상세</p>' +
+      '<p class="hint">박스를 클릭해 보세요. 그 요소의 역할과 핵심 코드가 여기에 나옵니다.</p>' +
+      '<div class="rules"><strong>핵심 규칙</strong><ul>' +
+      '<li>호출은 위에서 아래로만 하고, 각 계층은 <strong>바로 아래 계층만</strong> 압니다. 건너뛰지 않습니다.</li>' +
+      '<li>응답과 예외는 왔던 길을 거꾸로 한 층씩 올라옵니다.</li>' +
+      '</ul></div>';
+  }
+
+  function renderDetail(id) {
+    var n = NODES[id];
+    var role = n.role.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('');
+    detailEl.innerHTML =
+      '<p class="label">상세</p>' +
+      '<h2>' + esc(n.name) + '</h2>' +
+      '<span class="where">' + esc(n.where) + '</span>' +
+      '<h3>역할(책임)</h3><ul>' + role + '</ul>' +
+      '<h3>핵심 코드 예시</h3>' +
+      '<pre><code>' + highlight(n.code(state.ctx).join('\n')) + '</code></pre>' +
+      '<dl class="know">' +
+      '<dt class="yes">아는 것</dt><dd>' + esc(n.knows) + '</dd>' +
+      '<dt class="no">모르는 것</dt><dd>' + esc(n.unknown) + '</dd>' +
+      '</dl>';
+  }
+
+  function selectNode(id) {
+    if (state.selected) nodeEls[state.selected].classList.remove('selected');
+    state.selected = id;
+    nodeEls[id].classList.add('selected');
+    nodeEls[id].setAttribute('aria-pressed', 'true');
+    Object.keys(nodeEls).forEach(function (k) { if (k !== id) nodeEls[k].setAttribute('aria-pressed', 'false'); });
+    renderDetail(id);
+  }
+
+  Object.keys(nodeEls).forEach(function (id) {
+    nodeEls[id].setAttribute('aria-pressed', 'false');
+    nodeEls[id].addEventListener('click', function () { selectNode(id); }); /* button 이라 Enter/Space 도 click */
+  });
+
+  /* 재생 전이라면 고른 메뉴가 코드 예시에 바로 반영되게 */
+  document.querySelectorAll('input[name="menu"]').forEach(function (r) {
+    r.addEventListener('change', function () {
+      if (state.mode !== 'idle') return;
+      state.ctx = { menu: selectedMenu(), orderId: 'ORD-' + nextOrderNo };
+      if (state.selected) renderDetail(state.selected);
+    });
+  });
+
+  /* ── 시작 ── */
+  initWires();
+  renderIntro();
+  reset();
+  drawWires();
+  window.addEventListener('resize', drawWires);
+  window.addEventListener('load', drawWires);
+  if (window.ResizeObserver) new ResizeObserver(drawWires).observe(canvas);
+})();
+</script>
+</body>
+</html>

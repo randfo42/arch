@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ONNX Runtime 내부 구조 — 그래프는 중립, 하드웨어는 Execution Provider</title>
+<style>
+:root{
+  --bg:#f6f4ef; --surface:#ffffff; --surface-2:#efece5; --border:#d9d4c7;
+  --text:#1f1d1a; --muted:#6b665c;
+  --accent:#b4552d;      /* 주 버튼, 선택됨 */
+  --request:#2563a8;     /* 요청 흐름 */
+  --response:#2e7d4f;    /* 응답 흐름 */
+  --event:#7a4fb0;       /* 이벤트·비동기 */
+  --error:#c0392b;       /* 실패 */
+  --code-bg:#1f2430; --code-text:#e6e1d6;
+  --radius:10px;
+  --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.6;padding:20px;overflow-x:hidden}
+h1{font-size:22px;font-weight:700;margin:0 0 4px;line-height:1.3}
+.lead{margin:0 0 4px;color:var(--muted)}
+.ver{margin:0 0 14px;font-size:12.5px;color:var(--muted)}
+.label{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+code,.mono{font-family:var(--mono);font-size:.92em}
+a{color:var(--request)}
+
+/* 설계 철학 */
+#context{margin-bottom:14px}
+.principles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:1000px){ .principles{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.pr{border:1px solid var(--border);border-radius:8px;padding:9px 11px;background:var(--surface);min-width:0}
+.pr.on{border:2px solid var(--accent);padding:8px 10px;background:#fbf1ec}
+.pr b{display:block;font-size:14px;line-height:1.35;margin-bottom:3px}
+.pr p{margin:0;font-size:13px;line-height:1.5;color:var(--text)}
+.tag{display:inline-block;font-size:11px;line-height:1.5;padding:0 6px;border-radius:6px;background:var(--surface-2);color:var(--muted);margin-left:4px;font-weight:600;vertical-align:1px;white-space:nowrap}
+.tag.off{border:1px solid var(--border);background:var(--surface)}
+.ext{margin-top:10px;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.badge{display:inline-block;font-size:12px;line-height:1.6;padding:1px 8px;border-radius:6px;background:var(--surface-2);color:var(--text);white-space:nowrap}
+
+/* 컨트롤 바 */
+.controls{margin-bottom:14px;display:grid;gap:10px}
+.crow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.clabel{font-size:13px;color:var(--muted);white-space:nowrap}
+.seg{display:inline-flex;flex-wrap:wrap;border-radius:8px}
+.seg button{font:inherit;font-size:13.5px;padding:5px 11px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;margin-left:-1px;white-space:nowrap}
+.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
+.seg button:last-child{border-radius:0 8px 8px 0}
+.seg button[aria-pressed="true"]{border-color:var(--accent);background:#fbf1ec;color:var(--accent);font-weight:600;position:relative;z-index:1}
+.seg button:disabled{opacity:.5;cursor:default}
+.btn{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--request);outline-offset:2px}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer;white-space:nowrap}
+.check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.check.dis{color:var(--muted);cursor:default}
+.sep{width:1px;height:24px;background:var(--border)}
+.scn{display:grid;grid-template-columns:minmax(0,58fr) minmax(0,42fr);gap:12px;align-items:start}
+@media (max-width:819px){ .scn{grid-template-columns:minmax(0,1fr)} }
+#scenario-code pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:9px 12px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;white-space:pre}
+#scenario-principle{font-size:13.5px}
+#scenario-principle .badge{background:#fbf1ec;color:var(--accent);font-weight:600;border:1px solid var(--accent)}
+#scenario-principle p{margin:6px 0 0;line-height:1.55}
+
+/* 본문 2단 */
+.main{display:grid;grid-template-columns:minmax(0,62fr) minmax(0,38fr);gap:16px;align-items:start}
+.left{display:grid;gap:16px;min-width:0}
+@media (max-width:819px){ .main{grid-template-columns:minmax(0,1fr)} }
+
+/* 다이어그램 */
+#diagram{position:relative;padding:12px}
+.row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.grp{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:22px 8px 9px;position:relative;display:grid;gap:10px;min-width:0}
+.grp.s1{grid-column:span 1;grid-template-columns:minmax(0,1fr)}
+.grp.s2{grid-column:span 2;grid-template-columns:repeat(2,minmax(0,1fr))}
+.grp.s4{grid-column:span 4;grid-template-columns:repeat(4,minmax(0,1fr))}
+.gl{position:absolute;z-index:2;left:6px;top:4px;max-width:calc(100% - 12px);background:var(--surface-2);padding:1px 4px;border-radius:4px;font-size:11px;font-weight:600;color:var(--muted);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.core{border:2px dashed #b9b2a2;border-radius:12px;padding:24px 8px 0;position:relative;margin-top:4px}
+.core > .gl{top:4px;font-size:11.5px;color:var(--text);background:var(--surface)}
+.boundary{position:relative;z-index:2;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);margin:2px 0 8px;line-height:1.3}
+.boundary::before,.boundary::after{content:"";flex:1;border-top:2px dotted #b9b2a2}
+.node{position:relative;z-index:2;font:inherit;text-align:left;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px;cursor:pointer;min-height:62px;display:flex;flex-direction:column;justify-content:center;min-width:0;width:100%;transition:opacity .2s}
+.node:hover{border-color:var(--muted)}
+.node .nm{font-weight:650;font-size:12.5px;line-height:1.3;overflow-wrap:break-word}
+.node .sb{font-size:11.5px;color:var(--muted);line-height:1.35;margin-top:2px;overflow-wrap:break-word}
+@media (max-width:1000px){ .node{padding:7px 7px} .node.selected,.node.active{padding:6px 6px} .node .nm{font-size:12px} .grp{padding-left:6px;padding-right:6px} }
+.node .xt{font-size:10.5px;color:var(--accent);font-weight:600;line-height:1.3;margin-top:2px}
+.node.dim{background:#f8f6f1;border-style:dashed}
+.node.dim > span{opacity:.42}
+.node.selected{border:2px solid var(--accent);padding:7px 9px}
+.node.active{border-width:2px;padding:7px 9px}
+.node.active[data-kind="request"]{border-color:var(--request);background:#eaf1f9}
+.node.active[data-kind="response"]{border-color:var(--response);background:#eaf4ee}
+.node.active[data-kind="event"]{border-color:var(--event);background:#f1ebf8}
+.node.active[data-kind="error"]{border-color:var(--error);background:#fbecea}
+.node.active.selected{outline:2px solid var(--accent);outline-offset:2px}
+.side{grid-column:span 1;align-self:center;padding:0 4px;min-width:0;position:relative;z-index:2}
+.notes{margin:10px 2px 0;padding-left:18px;font-size:12.5px;color:var(--muted);line-height:1.55}
+.notes li{margin-bottom:2px}
+.legend{display:flex;flex-wrap:wrap;gap:3px 12px;font-size:12px;color:var(--muted);line-height:1.4}
+.legend span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.sw{flex:none;width:18px;height:4px;border-radius:2px}
+#wires,#heads{position:absolute;left:0;top:0;z-index:1;pointer-events:none;overflow:visible}
+#heads{z-index:3}
+#wires .edge{stroke:#b3ac9c;stroke-width:1.5;stroke-dasharray:4 4;fill:none}
+#wires .act{stroke-width:2.5;fill:none}
+#token{position:absolute;left:0;top:0;z-index:3;transform:translate(-50%,-50%);padding:1px 8px;border-radius:6px;color:#fff;font-family:var(--mono);font-size:11px;line-height:1.5;white-space:nowrap;pointer-events:none;display:none;border:2px solid #fff}
+#token.request{background:var(--request)} #token.response{background:var(--response)} #token.event{background:var(--event)} #token.error{background:var(--error)}
+
+/* 내부 상태 */
+.state-body{display:grid;grid-template-columns:minmax(0,36fr) minmax(0,64fr);gap:14px;align-items:start}
+@media (max-width:1000px){ .state-body{grid-template-columns:minmax(0,1fr)} }
+.kv{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;font-size:13px}
+.kv dt{color:var(--muted);white-space:nowrap}
+.kv dd{margin:0;font-size:12.5px;overflow-wrap:break-word;padding:0 4px;border-radius:4px;line-height:1.5}
+.kv dd.chg{background:#fbe9c8}
+.st-cap{font-size:12.5px;color:var(--muted);margin-bottom:4px}
+.st-table{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
+.st-table th:first-child{width:31%}
+.st-table th{font-weight:600;color:var(--muted);text-align:left;font-size:12px;padding:3px 6px;border-bottom:1px solid var(--border)}
+.st-table td{padding:3px 6px;border-bottom:1px solid var(--surface-2);vertical-align:top;overflow-wrap:anywhere;line-height:1.45}
+.st-table td:first-child{font-family:var(--mono);font-size:12px}
+.st-table tr.chg td{background:#fbe9c8}
+.st-table tr.gone td{color:var(--muted);text-decoration:line-through}
+.ep{display:inline-block;font-family:var(--mono);font-size:11px;padding:0 6px;border-radius:6px;line-height:1.6;border:1px solid var(--border);background:var(--surface);white-space:nowrap}
+.ep.cuda{border-color:var(--event);color:var(--event)}
+.ep.cpu{border-color:var(--response);color:var(--response)}
+.ep.none{color:var(--muted)}
+.st-empty{color:var(--muted);font-size:13.5px}
+
+/* 상세 패널 */
+#detail{min-height:300px}
+#detail h2{font-size:17px;margin:0 0 2px;line-height:1.35}
+#detail .kind-tag{font-size:12.5px;color:var(--muted);margin-bottom:8px}
+#detail h3{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:12px 0 4px}
+#detail p{margin:0 0 6px;font-size:14px}
+#detail ul{margin:0;padding-left:18px;font-size:14px}
+#detail li{margin-bottom:5px}
+#detail pre{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:8px;padding:10px 12px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6}
+#detail pre code{font-family:inherit;font-size:inherit;white-space:pre}
+.tk-c{color:#8b93a5}
+.kn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:12px 0 0;font-size:13.5px}
+.kn dt{font-weight:600;white-space:nowrap} .kn dd{margin:0}
+
+/* 로그 */
+#log{max-height:240px;overflow-y:auto;font-size:13.5px;min-height:44px}
+#log .empty{color:var(--muted)}
+.log-line{display:grid;grid-template-columns:24px 190px minmax(0,1fr);gap:10px;padding:4px 0;border-bottom:1px solid var(--surface-2);align-items:baseline}
+.log-line .no{color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.log-line .path{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.log-line.request .path{color:var(--request)} .log-line.response .path{color:var(--response)}
+.log-line.event .path{color:var(--event)} .log-line.error .path{color:var(--error)}
+.log-line.summary{grid-template-columns:24px minmax(0,1fr);font-weight:600;border-bottom:0}
+.log-line.summary.bad{color:var(--error)}
+@media (max-width:600px){ .log-line{grid-template-columns:24px minmax(0,1fr)} .log-line .path{grid-column:2} .log-line .tx{grid-column:2} }
+
+/* 하단 카드 */
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+@media (max-width:819px){ .cards{grid-template-columns:minmax(0,1fr)} }
+.cards h2{font-size:15px;margin:0 0 4px;line-height:1.4}
+.cards p{margin:0;font-size:14px}
+.wide{margin-top:16px}
+.wide p{margin:0 0 6px;font-size:14px}
+.src{margin:0;padding-left:18px;font-size:13px}
+.src li{margin-bottom:2px;overflow-wrap:anywhere}
+.fine{font-size:12.5px;color:var(--muted)}
+@media (prefers-reduced-motion: reduce){ #token{transition:none !important} .node{transition:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ONNX Runtime — 그래프는 프레임워크 중립, 하드웨어는 Execution Provider로 끼운다</h1>
+  <p class="lead">학습 프레임워크가 내보낸 ONNX 그래프를 받아, 세션을 만들 때 한 번 최적화하고 하드웨어별 Execution Provider(EP)에 나눠 맡긴 뒤, <code>run()</code> 때는 그 결과를 읽기만 하는 추론 엔진.</p>
+  <p class="ver">확인한 버전: onnxruntime 1.32.0 (2026-11-13 릴리스, 소스 태그 v1.32.0) · 내보내기 쪽은 PyTorch 2.16.0 기준. 예시 그래프(Conv → … → MyPost)와 노드별 EP 배정은 설명용으로 단순화한 것이다.</p>
+</header>
+
+<section id="context" class="panel" aria-label="설계 철학">
+  <div class="label">설계 철학</div>
+  <div class="principles">
+    <div class="pr" data-p="p1"><b>입력은 ONNX 그래프뿐 <span class="tag off">해석</span></b>
+      <p>ONNX 모델을 in-memory 그래프로 바꾸는 것이 첫 단계다. 그 뒤로는 어느 프레임워크로 학습했는지 모른다. (공식 Architecture 문서의 흐름 1번에서 읽은 해석)</p></div>
+    <div class="pr" data-p="p2"><b>하드웨어는 EP로 끼우고, 기본 EP가 나머지를 받는다 <span class="tag">공식</span></b>
+      <p>가속기는 Execution Provider라는 추상으로 들어오고, 한 모델을 여러 EP가 나눠 실행한다. 기본(CPU) EP는 맨 마지막에 고려되어 완전성을 보장한다.</p></div>
+    <div class="pr" data-p="p3"><b>최적화는 그래프 → 그래프 변환 <span class="tag">공식</span></b>
+      <p>EP와 무관한 변환을 먼저 하고, 그다음 EP별로 분할한다. 전역 변환(graph transformer)과 국소 변환(rewrite rule) 두 종류. 분할 뒤의 변환은 특정 EP 노드에만 적용된다.</p></div>
+    <div class="pr" data-p="p4"><b>커널은 무상태 → 세션 하나를 여러 스레드가 <span class="tag">공식</span></b>
+      <p>여러 스레드가 같은 세션의 <code>Run()</code>을 부를 수 있다. 이를 위해 모든 커널의 <code>Compute()</code>가 const다.</p></div>
+  </div>
+  <div class="ext">확장 지점 4가지 <span class="tag">공식</span> :
+    <span class="badge">custom operator/kernel</span><span class="badge">execution provider</span><span class="badge">graph transform</span><span class="badge">rewrite rule</span>
+    <span>— 다이어그램에서 “확장 지점”이라고 적힌 박스가 그 자리다.</span></div>
+</section>
+
+<section class="panel controls" aria-label="컨트롤">
+  <div class="crow">
+    <span class="clabel">시나리오</span>
+    <div id="scenario" class="seg" role="group" aria-label="시나리오 선택">
+      <button type="button" data-scenario="export" aria-pressed="true">1. 내보내기 → 세션</button>
+      <button type="button" data-scenario="create" aria-pressed="false">2. 세션 생성: 최적화 순서</button>
+      <button type="button" data-scenario="partition" aria-pressed="false">3. EP 분할</button>
+      <button type="button" data-scenario="run" aria-pressed="false">4. run 과 IOBinding</button>
+      <button type="button" data-scenario="threads" aria-pressed="false">5. 스레드 2개가 세션 공유</button>
+    </div>
+  </div>
+  <div class="scn">
+    <div id="scenario-code"></div>
+    <div id="scenario-principle"></div>
+  </div>
+  <div class="crow">
+    <span class="clabel">최적화 레벨</span>
+    <div class="seg" role="group" aria-label="최적화 레벨">
+      <button type="button" data-toggle="level" data-value="off" aria-pressed="false">DISABLE_ALL</button>
+      <button type="button" data-toggle="level" data-value="basic" aria-pressed="false">BASIC</button>
+      <button type="button" data-toggle="level" data-value="extended" aria-pressed="false">EXTENDED</button>
+      <button type="button" data-toggle="level" data-value="layout" aria-pressed="false">LAYOUT</button>
+      <button type="button" data-toggle="level" data-value="all" aria-pressed="true">ALL (기본)</button>
+    </div>
+    <span class="clabel">providers 순서</span>
+    <div class="seg" role="group" aria-label="providers 우선순위">
+      <button type="button" data-toggle="providers" data-value="cuda-first" aria-pressed="true">[CUDA, CPU]</button>
+      <button type="button" data-toggle="providers" data-value="cpu-first" aria-pressed="false">[CPU, CUDA]</button>
+      <button type="button" data-toggle="providers" data-value="cuda-only" aria-pressed="false">[CUDA] 만</button>
+    </div>
+  </div>
+  <div class="crow">
+    <button type="button" id="btn-order" class="btn primary">실행</button>
+    <button type="button" id="btn-step" class="btn">다음 단계</button>
+    <button type="button" id="btn-reset" class="btn">리셋</button>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="clabel">속도</span>
+    <div id="speed" class="seg" role="group" aria-label="재생 속도">
+      <button type="button" data-speed="slow" aria-pressed="false">느리게</button>
+      <button type="button" data-speed="normal" aria-pressed="true">보통</button>
+      <button type="button" data-speed="fast" aria-pressed="false">빠르게</button>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <label class="check" id="fail-label"><input type="checkbox" id="chk-fail"> <span>실행 중 CUDA EP 실패 (시나리오 4)</span></label>
+  </div>
+</section>
+
+<div class="main">
+  <div class="left">
+    <section id="diagram" class="panel" aria-label="구조 다이어그램">
+      <svg id="wires" aria-hidden="true"></svg>
+      <svg id="heads" aria-hidden="true"></svg>
+      <div id="token" aria-hidden="true"></div>
+
+      <div class="row">
+        <div class="grp s1"><span class="gl">사용자 Python 코드</span>
+          <button type="button" class="node" data-node="user"><span class="nm">사용자 코드</span><span class="sb">세션을 만들고 run 을 부른다</span></button>
+        </div>
+        <div class="grp s2"><span class="gl">내보내기 — PyTorch 가 필요한 유일한 구간</span>
+          <button type="button" class="node" data-node="exporter"><span class="nm">torch.onnx.<wbr>export</span><span class="sb">모델 → ONNX 그래프</span></button>
+          <button type="button" class="node" data-node="onnxfile"><span class="nm">model.onnx</span><span class="sb">ModelProto: 노드 + 가중치</span></button>
+        </div>
+        <div class="side">
+          <div class="legend" aria-label="범례">
+            <span><i class="sw" style="background:var(--request)"></i>요청</span>
+            <span><i class="sw" style="background:var(--response)"></i>응답</span>
+            <span><i class="sw" style="background:var(--event)"></i>내부 변환·동시</span>
+            <span><i class="sw" style="background:var(--error)"></i>실패</span>
+          </div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="grp s2"><span class="gl">onnxruntime Python 래퍼 (얇다)</span>
+          <button type="button" class="node" data-node="pysess"><span class="nm">Inference<wbr>Session</span><span class="sb">C++ 세션을 감싼 Python 객체</span></button>
+          <button type="button" class="node" data-node="iobind"><span class="nm">IOBinding · <wbr>OrtValue</span><span class="sb">입출력을 어느 device 에 둘지</span></button>
+        </div>
+      </div>
+
+      <div class="boundary">Python ↔ C++ 경계 (pybind11 · Run 동안 GIL 해제)</div>
+
+      <div class="core"><span class="gl">onnxruntime C++ 코어</span>
+        <div class="row">
+          <div class="grp s4"><span class="gl">세션 생성 때 한 번 — InferenceSession::TransformGraph 순서 (왼쪽 → 오른쪽)</span>
+            <button type="button" class="node" data-node="graph"><span class="nm">Graph (in-memory)</span><span class="sb">노드마다 “배정 EP” 칸</span></button>
+            <button type="button" class="node" data-node="opt1"><span class="nm">Level 1 최적화</span><span class="sb">Basic · 분할 전 · EP 무관</span><span class="xt">확장 지점: transform · rewrite rule</span></button>
+            <button type="button" class="node" data-node="partitioner"><span class="nm">Graph<wbr>Partitioner</span><span class="sb">EP 우선순위대로 노드 배정</span></button>
+            <button type="button" class="node" data-node="opt2"><span class="nm">Level 2·3 최적화</span><span class="sb">Extended · Layout · 분할 후</span><span class="xt">확장 지점: transform · rewrite rule</span></button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="grp s2"><span class="gl">Run() 마다 — 읽기만 한다</span>
+            <button type="button" class="node" data-node="executor"><span class="nm">Run() 실행기</span><span class="sb">호출마다 실행 프레임 생성</span></button>
+            <button type="button" class="node" data-node="sstate"><span class="nm">Session<wbr>State</span><span class="sb">커널 인스턴스 · 실행 순서</span></button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="grp s2"><span class="gl">Execution Providers — 하드웨어를 끼우는 곳</span>
+            <button type="button" class="node" data-node="cuda"><span class="nm">CUDA EP</span><span class="sb">GetCapability · GPU 커널</span><span class="xt">확장 지점: execution provider</span></button>
+            <button type="button" class="node" data-node="cpu"><span class="nm">CPU EP (기본)</span><span class="sb">마지막에 나머지를 전부 받음</span></button>
+          </div>
+          <div class="grp s1"><span class="gl">사용자 확장</span>
+            <button type="button" class="node" data-node="customop"><span class="nm">custom op 커널</span><span class="sb">MyPost · CPU 용으로 등록</span><span class="xt">확장 지점: custom op</span></button>
+          </div>
+        </div>
+      </div>
+      <ul class="notes">
+        <li>세션 생성 때 일어나는 일(코어의 첫 줄)과 <code>run()</code> 때 일어나는 일(둘째 줄)이 분리되어 있다. 최적화·분할은 생성 때 한 번뿐이다.</li>
+        <li>커널 = 어떤 EP가 구현한 연산자 하나. 표준 텐서 표현으로 주고받고, 다른 표현을 쓰는 EP는 자기 서브그래프 경계에서 변환한다.</li>
+        <li>점선은 이 시나리오에서 쓰이는 연결, 흐린 박스는 쓰이지 않는 요소다.</li>
+      </ul>
+    </section>
+
+    <section id="state" class="panel" aria-label="내부 상태">
+      <div class="label">내부 상태 — <span id="state-title">그래프와 EP 배정</span></div>
+      <div class="state-body">
+        <dl class="kv" id="state-kv"></dl>
+        <div id="state-table"></div>
+      </div>
+    </section>
+  </div>
+
+  <aside id="detail" class="panel" aria-live="polite"></aside>
+</div>
+
+<section class="panel wide" aria-label="단계별 로그">
+  <div class="label">단계별 로그</div>
+  <div id="log"><div class="empty">아직 실행 전입니다. 시나리오를 고르고 “실행” 또는 “다음 단계”를 누르세요.</div></div>
+</section>
+
+<div class="cards">
+  <section class="panel">
+    <div class="label">장점</div>
+    <h2>모델 파일은 그대로, 하드웨어는 목록 한 줄</h2>
+    <p>그래프가 하드웨어를 모르기 때문에 같은 <code>model.onnx</code> 를 <code>providers</code> 목록만 바꿔 CPU·GPU·NPU에서 돌릴 수 있다. 가속기가 지원하지 않는 연산자가 섞여 있어도 기본 CPU EP가 받으므로 “일부만 가속”이 자동으로 성립하고, 새 하드웨어는 코어를 고치지 않고 EP 하나를 추가해 붙인다.</p>
+  </section>
+  <section class="panel">
+    <div class="label">이 철학의 대가</div>
+    <h2>경계마다 비용이 생기고, 누가 무엇을 받았는지는 직접 확인해야 한다</h2>
+    <p>EP가 바뀌는 지점마다 복사 노드(Memcpy)가 들어가므로 노드가 CPU와 GPU를 오가면 “GPU를 켰는데 더 느린” 일이 생긴다. 배정은 세션 생성 때 조용히 정해지므로(순서를 <code>[CPU, CUDA]</code> 로 쓰면 GPU는 아무것도 못 받는다) 로그나 <code>get_provider_graph_assignment_info()</code> 로 확인해야 한다(이 메서드는 세션을 만들기 전에 <code>add_session_config_entry()</code> 로 세션 설정 <code>session.record_ep_graph_assignment_info</code> 를 <code>"1"</code> 로 두어 기록을 켜 두어야 값이 채워진다). 또 모델은 ONNX 연산자로 표현 가능한 범위로 제한되고, 세션 생성이 무겁다.</p>
+  </section>
+</div>
+
+<section class="panel wide">
+  <div class="label">철학이 다른 라이브러리</div>
+  <p><b>JAX <code>jit</code></b> — JAX는 Python 함수를 <b>첫 호출 때</b> 추적해 그 자리에서 컴파일하고, 입력 shape·dtype 이 바뀌면 다시 추적한다(프레임워크와 컴파일러가 한 프로세스 안에 있다). ONNX Runtime은 추적을 하지 않는다. 다른 도구가 <b>이미 내보낸 그래프 파일</b>을 받아 <b>세션 생성 때</b> 한 번 최적화·분할하며, 그 뒤 <code>run()</code> 은 Python 코드를 다시 보지 않는다. → <a href="oss-08-jax.html" target="_blank">oss-08-jax.html</a></p>
+  <p class="fine">문서와 소스가 다른 곳(v1.32.0): 공식 Graph Optimizations 문서는 Extended 가 “CPU·CUDA·ROCm EP 노드”에 적용된다고 쓰지만, 소스(graph_transformer_utils.cc)에서는 변환기마다 대상 EP 집합이 따로 있고(CPU, CUDA, DML, JS, WebGPU 조합) ROCm 은 보이지 않는다. MatMulAddFusion 도 문서는 Extended 표에 두지만 소스에서는 Level 1에 등록되어 있다. 이 화면은 소스를 따랐다. 레벨도 문서의 3단계 외에 소스에는 <code>ORT_ENABLE_LAYOUT</code> 과 내부 Level 4(지원 안 되는 자료형 처리)가 있다.</p>
+</section>
+
+<section class="panel wide">
+  <div class="label">참고 출처 (확인한 것)</div>
+  <ul class="src">
+    <li><a href="https://onnxruntime.ai/docs/reference/high-level-design.html" target="_blank" rel="noopener">ONNX Runtime Architecture (Key objectives · partitioning · Key design decisions · Extensibility Options)</a></li>
+    <li><a href="https://onnxruntime.ai/docs/performance/model-optimizations/graph-optimizations.html" target="_blank" rel="noopener">Graph Optimizations in ONNX Runtime</a></li>
+    <li><a href="https://onnxruntime.ai/docs/execution-providers/" target="_blank" rel="noopener">Execution Providers</a></li>
+    <li><a href="https://onnxruntime.ai/docs/performance/tune-performance/iobinding.html" target="_blank" rel="noopener">I/O Binding</a></li>
+    <li><a href="https://github.com/microsoft/onnxruntime/blob/v1.32.0/onnxruntime/core/session/inference_session.cc" target="_blank" rel="noopener">소스 v1.32.0 — inference_session.cc (TransformGraph, Run)</a></li>
+    <li><a href="https://github.com/microsoft/onnxruntime/blob/v1.32.0/onnxruntime/core/framework/graph_partitioner.cc" target="_blank" rel="noopener">소스 v1.32.0 — graph_partitioner.cc</a></li>
+    <li><a href="https://github.com/microsoft/onnxruntime/blob/v1.32.0/onnxruntime/python/onnxruntime_inference_collection.py" target="_blank" rel="noopener">소스 v1.32.0 — onnxruntime_inference_collection.py (InferenceSession, IOBinding, OrtValue)</a></li>
+    <li><a href="https://github.com/pytorch/pytorch/blob/v2.16.0/torch/onnx/__init__.py" target="_blank" rel="noopener">PyTorch v2.16.0 — torch/onnx/__init__.py (export 의 dynamo=True 기본값)</a></li>
+  </ul>
+</section>
+
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const codeHtml=src=>src.split('\n').map(l=>{const e=esc(l);const i=e.indexOf('#');return i<0?e:e.slice(0,i)+'<span class="tk-c">'+e.slice(i)+'</span>';}).join('\n');
+
+/* ---------- 박스 상세 ---------- */
+const NODES={
+user:{name:'사용자 코드',kind:'Python · 사용자 프로세스',
+ role:'세션 옵션(최적화 레벨)과 providers 목록을 정해 세션을 한 번 만들고, 그 뒤로는 <code>run()</code> 만 반복한다. 사용자가 하드웨어에 대해 말하는 곳은 providers 목록 한 줄뿐이다. 목록은 우선순위 순서이며, 앞에 있는 EP가 먼저 노드를 가져간다.',
+ code:`import onnxruntime as ort
+so = ort.SessionOptions()
+so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+sess = ort.InferenceSession("model.onnx", so,
+    providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+# 세션은 한 번 만들고 run 만 반복한다
+y = sess.run(None, {"x": x_np})[0]`,
+ knows:'모델 파일 경로, 입출력 이름, providers 우선순위.',unknown:'어떤 노드가 어느 EP로 갔는지, 그래프가 어떻게 고쳐졌는지(물어봐야 안다).'},
+exporter:{name:'torch.onnx.export',kind:'PyTorch 쪽 동작 (ORT 바깥)',
+ role:'PyTorch 모델을 ONNX 그래프로 바꾸는 것은 PyTorch의 일이다. 2.16 에서 <code>dynamo=True</code> 가 기본값이고, 이 경로는 <code>torch.export</code> 의 ExportedProgram 을 ONNX 연산자로 번역한다(2.9부터 기본, 소스의 경고문으로 확인). 반환값은 <code>ONNXProgram</code> 이다. 이 단계가 끝나면 추론에는 PyTorch 가 필요 없다.',
+ code:`import torch
+# dynamo=True 가 기본값: torch.export 기반 경로
+prog = torch.onnx.export(model, (x,), "model.onnx")
+print(type(prog))      # torch.onnx.ONNXProgram
+# 단순화: 안에서 일어나는 순서
+#   torch.export.export(model, (x,))  ->  ExportedProgram
+#   -> ONNX 연산자로 번역 -> (optimize=True) -> 파일 저장`,
+ knows:'PyTorch 모델과 예시 입력, ONNX 연산자 집합.',unknown:'이 파일이 나중에 어떤 하드웨어·어떤 런타임에서 돌지.'},
+onnxfile:{name:'model.onnx',kind:'파일 · 프레임워크 중립 형식',
+ role:'ONNX ModelProto(protobuf)다. 연산자 노드 목록, 가중치(initializer), opset 버전이 들어 있다. Python 코드도 autograd 도 하드웨어 정보도 없다. ONNX Runtime 이 받는 입력은 이것뿐이어서, PyTorch 에서 왔든 다른 도구에서 왔든 이후 경로가 같다.',
+ code:`import onnx
+m = onnx.load("model.onnx")            # ModelProto (protobuf)
+for n in m.graph.node:
+    print(n.op_type, list(n.input), "->", list(n.output))
+# 들어 있는 것: 노드(op_type), 가중치(initializer), opset 버전
+print(m.opset_import)
+# 없는 것: Python 코드, autograd, 어느 하드웨어에서 돌릴지`,
+ knows:'계산 그래프의 모양과 가중치.',unknown:'누가 만들었는지(실행에는 쓰이지 않음), 어디서 실행될지.'},
+pysess:{name:'InferenceSession (Python)',kind:'onnxruntime Python 래퍼',
+ role:'C++ 세션 객체를 감싼 얇은 Python 클래스다. 생성자에서 <code>initialize_session(providers, …)</code> 을 부르면 C++ 쪽에서 최적화·분할·커널 생성이 모두 끝난다. <code>run()</code> 은 C++ <code>Run()</code> 으로 넘기기만 한다. EP 오류(<code>EPFail</code>)가 나면 fallback providers 로 세션을 다시 만들어 한 번만 재시도한다.',
+ code:`# onnxruntime_inference_collection.py 를 단순화
+class InferenceSession(Session):
+    def _create_inference_session(self, providers, provider_options):
+        self._fallback_providers = ["CPUExecutionProvider"]
+        sess = C.InferenceSession(session_options, self._model_path, True, False)
+        # C++ 쪽에서 최적화·분할·커널 생성이 모두 일어난다
+        sess.initialize_session(providers, provider_options, set())
+    def run(self, output_names, input_feed, run_options=None):
+        return self._sess.run(output_names, input_feed, run_options)`,
+ knows:'providers 이름 목록, 입출력 메타데이터, fallback 목록.',unknown:'그래프 내부(노드·커널). 전부 C++ 객체 안에 있다.'},
+iobind:{name:'IOBinding · OrtValue',kind:'onnxruntime Python 래퍼',
+ role:'기본 <code>run()</code> 은 입력과 출력을 항상 CPU 에 둔다. 노드가 GPU 에서 돌면 Run() 안에서 입력을 device 로, 출력을 다시 CPU 로 복사한다. IOBinding 은 “입력은 이미 device 에 있다 / 출력은 device 에 둬라”를 미리 알려 그 복사를 없앤다. OrtValue 는 device 메모리를 가리킬 수 있는 텐서 핸들이다.',
+ code:`x_gpu = ort.OrtValue.ortvalue_from_numpy(x_np, "cuda", 0)  # 미리 device 로
+io = sess.io_binding()
+io.bind_ortvalue_input("x", x_gpu)   # Run() 안의 입력 복사가 사라진다
+io.bind_output("y", "cuda")          # 출력을 device 에 두라고 지정
+sess.run_with_iobinding(io)
+y_gpu = io.get_outputs()[0]          # OrtValue (device 메모리일 수 있음)
+y_np = io.copy_outputs_to_cpu()[0]   # 필요할 때만 CPU 로`,
+ knows:'입출력 이름과 그것이 놓일 device.',unknown:'그래프 안쪽의 EP 경계(그 복사는 IOBinding 으로 없앨 수 없다).'},
+graph:{name:'Graph (in-memory)',kind:'C++ 코어 · 세션 생성',
+ role:'ModelProto 를 읽어 만든 수정 가능한 그래프다. 이후의 최적화와 분할은 전부 이 그래프를 제자리에서 고치는 작업이다. 노드마다 “배정된 EP 종류” 칸이 있고 분할 전에는 비어 있다. 이 칸이 채워지는 순간이 “하드웨어가 끼워지는” 순간이다.',
+ code:`# 단순화: C++ onnxruntime::Graph 를 Python 으로 흉내
+class Node:
+    ep_type = ""          # 분할 전에는 비어 있다
+class Graph:
+    def __init__(self, model_proto):
+        self.nodes = [Node(n) for n in model_proto.graph.node]
+        self.initializers = {t.name: t for t in model_proto.graph.initializer}
+# 이후 모든 단계(최적화·분할)는 이 Graph 를 제자리에서 고친다`,
+ knows:'노드·간선·가중치, 노드별 배정 EP.',unknown:'PyTorch, Python, 그리고 EP 내부 구현.'},
+opt1:{name:'Level 1 최적화 (Basic)',kind:'C++ 코어 · 세션 생성 · 확장 지점',
+ role:'의미를 바꾸지 않는 재작성으로 군더더기 노드를 없앤다. <b>분할 전에</b> 실행되고 ONNX 표준 연산자만 쓰므로 어느 EP가 받아도 유효하다. 두 종류가 있다: 노드 하나에서 조건이 맞으면 발동하는 <b>rewrite rule</b>(EliminateDropout, ConvBNFusion 등)과 그래프 전체를 보는 <b>graph transformer</b>(ConstantFolding 등). 둘 다 사용자가 추가할 수 있는 확장 지점이다.',
+ code:`# 단순화: TransformGraph() 앞부분 (inference_session.cc)
+def level1(graph):
+    for rule in [EliminateIdentity, EliminateDropout, ConvBNFusion]:
+        for node in graph.nodes:          # rewrite rule: 노드 하나에서 발동
+            if rule.SatisfyCondition(graph, node):
+                rule.Apply(graph, node)
+    for t in [ConstantFolding, MatMulAddFusion]:
+        t.Apply(graph)                    # graph transformer: 그래프 전체
+# ONNX 표준 연산자만 쓴다 -> 어떤 EP 든 받을 수 있다 -> 분할 전에 실행`,
+ knows:'그래프 패턴(Conv 뒤의 BatchNormalization 등).',unknown:'노드가 나중에 어느 EP로 갈지. 그래서 EP 전용 연산자는 만들지 않는다.'},
+partitioner:{name:'GraphPartitioner',kind:'C++ 코어 · 세션 생성',
+ role:'등록된 EP를 <b>우선순위 순서대로</b> 돌며 <code>GetCapability()</code> 로 “어느 노드를 실행할 수 있나”를 묻고, 아직 주인이 없는 노드만 그 EP에 배정한다. 이미 배정된 노드는 뒤 EP가 뺏지 못한다. CPU EP는 목록에 없으면 세션이 자동으로 추가하므로 남는 노드는 항상 CPU가 받는다. EP가 서브그래프를 통째로 컴파일(Compile)해 노드 하나로 합치는 경로도 있다(여기서는 생략).',
+ code:`# 단순화: graph_partitioner.cc
+def partition(graph, providers):   # 우선순위 순서
+    for ep in providers:           # CPU EP 는 항상 있다
+        for cap in ep.GetCapability(graph):
+            if any(n.ep_type for n in cap.nodes):
+                continue           # 이미 배정된 노드는 못 뺏는다
+            for n in cap.nodes:
+                n.ep_type = ep.type`,
+ knows:'EP 목록과 그 순서, 각 EP가 신고한 노드.',unknown:'어느 배정이 더 빠른지. 비용을 계산하지 않고 순서만 따른다.'},
+opt2:{name:'Level 2·3 최적화 (Extended · Layout)',kind:'C++ 코어 · 세션 생성 · 확장 지점',
+ role:'<b>분할 뒤에</b> 실행된다. ONNX 표준에 없는 전용 연산자(FusedConv 등)를 만들기 때문에, 그 연산자의 커널을 가진 EP에 배정된 노드에만 적용한다. 변환기마다 대상 EP 집합이 정해져 있다. Layout(Level 3)은 CPU EP 노드의 데이터 배치를 NCHWc 로 바꾼다. 마지막으로 EP 경계에 복사 노드를 넣는다.',
+ code:`# 단순화: TransformGraph() 뒷부분 — 분할 후에 실행
+def level2_plus(graph, level):
+    if level >= 2:   # Extended: 변환기마다 대상 EP 집합이 정해져 있다
+        ConvActivationFusion(eps={"CPU", "JS", "WebGPU"}).Apply(graph)
+        GemmActivationFusion(eps={"CPU"}).Apply(graph)
+    if level >= 3:   # Layout: CPU EP 에 배정된 노드만
+        NchwcTransformer().Apply(graph)
+    InsertCastTransformer().Apply(graph)        # 레벨 무관, 항상
+    if level >= 4: FuseInitializersTransformer().Apply(graph)  # ALL 만
+    MemcpyTransformer(providers).Apply(graph)   # 항상: EP 경계에 복사 노드`,
+ knows:'노드별 배정 EP, 각 변환이 허용된 EP 집합.',unknown:'실행 시점의 입력 값.'},
+sstate:{name:'SessionState',kind:'C++ 코어 · 생성 때 만들어 Run 때 읽는다',
+ role:'세션 생성의 최종 산출물이다. 노드마다 배정된 EP의 커널 구현을 찾아 인스턴스를 하나씩 만들어 두고, 실행 순서도 정해 둔다. <code>Run()</code> 은 이것을 읽기만 하므로 스레드 여러 개가 동시에 써도 된다. 호출마다 달라지는 것(중간 텐서)은 여기에 두지 않는다.',
+ code:`# 단순화: SessionState — 세션 생성 끝에 한 번 채워진다
+class SessionState:
+    def create_kernels(self, graph, registries):
+        for node in graph.nodes:
+            # 노드에 배정된 EP 의 커널 구현을 찾아 인스턴스 하나를 만든다
+            create = registries.lookup(node.op_type, node.ep_type)
+            self.kernels[node.index] = create(node)
+# Run() 은 self.kernels 를 읽기만 한다 -> 여러 스레드가 공유`,
+ knows:'노드 → 커널 인스턴스, 실행 순서, 가중치.',unknown:'개별 Run() 호출의 입력과 중간 결과.'},
+executor:{name:'Run() 실행기',kind:'C++ 코어 · Run() 마다',
+ role:'입력이 필요한 device 에 없으면 복사하고, 이 호출만의 실행 프레임(중간 텐서 보관소)을 만든 뒤 정해진 순서대로 커널의 <code>Compute()</code> 를 부른다. 커널은 const 로 호출되어 바뀌지 않는다. 동시 실행을 지원하지 않는 EP가 하나라도 있으면 세션이 Run() 전체를 mutex 로 직렬화한다.',
+ code:`# 단순화: InferenceSession::Run -> ExecuteThePlan -> 커널 순차 실행
+def run(session_state, feeds, output_names):
+    feeds = copy_inputs_across_devices(feeds)      # 필요할 때만
+    frame = ExecutionFrame(feeds)                  # 이 호출만의 중간 텐서
+    for node in session_state.execution_order:
+        kernel = session_state.kernels[node.index]
+        kernel.Compute(OpKernelContext(frame, node))   # kernel 은 안 바뀐다
+    return copy_outputs_across_devices(frame.fetches(output_names))`,
+ knows:'실행 순서, 이번 호출의 입력·중간 텐서.',unknown:'커널 내부(cuDNN 을 쓰는지 등). Compute() 만 부른다.'},
+cuda:{name:'CUDA EP',kind:'Execution Provider · 확장 지점',
+ role:'EP는 “내가 실행할 수 있는 노드”, 메모리 할당기, device 간 복사 방법을 코어에 알려 주는 플러그인이다. 코어는 <code>GetCapability()</code> 로 물어보기만 하고 CUDA 를 직접 알지 못한다. TensorRT·OpenVINO·CoreML·QNN 등도 같은 인터페이스로 끼워진다. 실제 CUDA EP는 커널 유무 외에 자체 판단을 더한다(여기서는 생략).',
+ code:`# 단순화: IExecutionProvider 인터페이스 (execution_provider.h)
+class CUDAExecutionProvider(IExecutionProvider):
+    type = "CUDAExecutionProvider"
+    def GetCapability(self, graph_viewer, kernel_lookup):
+        # 내가 실행할 수 있는 노드를 신고한다 (커널이 있는 것)
+        return [n for n in graph_viewer.nodes if kernel_lookup.LookUpKernel(n)]
+    def GetDataTransfer(self): ...                 # CPU <-> GPU 복사 방법
+    def ConcurrentRunSupported(self): return True  # 특수 구성만 예외`,
+ knows:'자기 device 에서 돌 수 있는 연산자와 그 커널.',unknown:'다른 EP가 무엇을 받았는지, 자신이 목록의 몇 번째인지.'},
+cpu:{name:'CPU EP (기본)',kind:'Execution Provider · 완전성 보장',
+ role:'공식 문서가 “모든 연산자를 지원한다고 보장한다”고 적은 기본 EP다. 사용자가 providers 에 넣지 않아도 세션 초기화 때 자동으로 등록되고, 분할에서 마지막에 남은 노드를 전부 받는다. 반대로 목록 맨 앞에 두면 커널이 있는 노드를 전부 먼저 가져가서 뒤의 GPU EP에는 남는 것이 없다.',
+ code:`# 단순화: 세션 초기화 (inference_session.cc)
+if not have_cpu_ep:
+    # 사용자가 providers 에 안 넣어도 기본 CPU EP 를 등록한다
+    register(CPUExecutionProvider(enable_cpu_mem_arena))
+# 기본 GetCapability: 커널이 등록된 노드는 전부 신고한다
+def GetCapability(self, graph_viewer, kernel_lookup):
+    return [n for n in graph_viewer.nodes if kernel_lookup.LookUpKernel(n)]`,
+ knows:'ONNX 연산자 전체의 CPU 구현, CPU 용으로 등록된 custom op.',unknown:'GPU 메모리. 경계에서는 복사 노드가 대신 옮겨 준다.'},
+customop:{name:'custom op 커널',kind:'사용자 확장 · 확장 지점',
+ role:'ONNX 표준에 없는 연산자(이 예시의 <code>MyPost</code>)를 사용자가 C/C++ 로 구현해 공유 라이브러리로 등록한다. 커널은 EP 종류별로 등록되며, EP를 밝히지 않으면 CPU EP 용이 된다. 그래서 이 예시에서 MyPost 는 CUDA EP가 신고하지 못하고 CPU EP가 받는다.',
+ code:`so = ort.SessionOptions()
+# C/C++ 로 만든 공유 라이브러리에서 custom op 을 등록한다
+so.register_custom_ops_library("libmy_ops.so")
+sess = ort.InferenceSession("model.onnx", so,
+    providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+# 커널이 EP 종류를 밝히지 않으면 CPUExecutionProvider 용으로 등록된다
+# -> 이 노드는 분할에서 CPU EP 가 받는다`,
+ knows:'자기 연산 하나의 입력·출력.',unknown:'그래프의 나머지, 누가 자신을 호출하는지.'}
+};
+const SHORT={user:'사용자 코드',exporter:'torch.onnx.export',onnxfile:'model.onnx',pysess:'InferenceSession',iobind:'IOBinding',graph:'Graph',opt1:'Level 1',partitioner:'Partitioner',opt2:'Level 2·3',sstate:'SessionState',executor:'Run()',cuda:'CUDA EP',cpu:'CPU EP',customop:'custom op'};
+
+/* ---------- 토글 상태와 그래프 시뮬레이션 ---------- */
+const T={level:'all',providers:'cuda-first'};
+const LV={off:0,basic:1,extended:2,layout:3,all:4};
+const LVNAME={off:'ORT_DISABLE_ALL',basic:'ORT_ENABLE_BASIC',extended:'ORT_ENABLE_EXTENDED',layout:'ORT_ENABLE_LAYOUT',all:'ORT_ENABLE_ALL'};
+const PROV={'cuda-first':['CUDAExecutionProvider','CPUExecutionProvider'],'cpu-first':['CPUExecutionProvider','CUDAExecutionProvider'],'cuda-only':['CUDAExecutionProvider']};
+const provList=()=>'['+PROV[T.providers].map(p=>'"'+p+'"').join(', ')+']';
+const provShort=()=>T.providers==='cpu-first'?'CPU → CUDA':(T.providers==='cuda-only'?'CUDA → CPU(자동 추가)':'CUDA → CPU');
+
+function sim(){
+  const L=LV[T.level], cpuFirst=T.providers==='cpu-first';
+  const N=(op,note,chg,ep)=>({op,note:note||'',chg:!!chg,ep:ep||''});
+  const g0=[N('Conv'),N('BatchNormalization'),N('Relu'),N('Dropout'),N('Flatten'),N('MatMul'),N('Add'),N('MyPost','custom op (표준 ONNX 연산자 아님)')];
+  let g1;
+  if(L>=1) g1=[N('Conv','ConvBNFusion(rewrite rule): BatchNormalization 을 가중치에 흡수',1),N('Relu'),N('Flatten','앞의 Dropout 은 EliminateDropout(rewrite rule)이 제거'),N('Gemm','MatMulAddFusion(transformer): MatMul + Add',1),N('MyPost','custom op')];
+  else g1=g0.map(n=>N(n.op,n.note));
+  const epOf=op=>cpuFirst?'CPU':(op==='MyPost'?'CPU':'CUDA');
+  const first=cpuFirst?'CPU':'CUDA', second=cpuFirst?'CUDA':'CPU';
+  const gA=g1.map(n=>{const e=epOf(n.op);return e===first?N(n.op,first==='CUDA'?'CUDA 커널 있음':'CPU 커널 있음',1,e):N(n.op,n.op==='MyPost'?'CUDA 커널 없음(CPU 용으로만 등록) → 미배정':'',0,'');});
+  const gB=g1.map(n=>{const e=epOf(n.op);return N(n.op,e===second?'남은 노드 → '+second+' EP':'',e===second,e);});
+  let g2=gB.map(n=>N(n.op,'',0,n.ep)), l2note;
+  if(L>=2){
+    if(cpuFirst){ const i=g2.findIndex(n=>n.op==='Conv'); g2.splice(i,2,N('FusedConv','ConvActivationFusion: Conv + Relu (com.microsoft 전용 연산자)',1,'CPU')); l2note='ConvActivationFusion 적용: Conv+Relu → FusedConv (CPU 노드)'; }
+    else l2note='ConvActivationFusion 건너뜀: Conv 가 CUDA 노드 (대상 EP 는 CPU·JS·WebGPU)';
+  } else l2note='레벨이 '+LVNAME[T.level]+' 라서 실행 안 함';
+  let g3=g2.map(n=>N(n.op,'',0,n.ep)), l3note;
+  if(L>=3){
+    if(cpuFirst){ const i=g3.findIndex(n=>n.op==='FusedConv'); g3.splice(i,1,N('ReorderInput','NCHW → NCHWc',1,'CPU'),N('Conv (nchwc)','NchwcTransformer: NCHWc 전용 Conv (활성화 포함)',1,'CPU'),N('ReorderOutput','NCHWc → NCHW',1,'CPU')); l3note='NchwcTransformer 적용 (x86-64 등 지원 플랫폼에서만)'; }
+    else l3note='NCHWc 변환 대상 없음: Conv 가 CPU 노드가 아님';
+  } else l3note='레벨이 '+LVNAME[T.level]+' 라서 실행 안 함';
+  let g4=g3.map(n=>N(n.op,'',0,n.ep));
+  if(!cpuFirst){ const i=g4.findIndex(n=>n.op==='MyPost'); g4.splice(i,0,N('MemcpyToHost','MemcpyTransformer: GPU → CPU 복사 노드',1,'경계')); }
+  return {L,cpuFirst,first,second,g0,g1,gA,gB,g2,g3,g4,l2note,l3note,
+    cudaN:gB.filter(n=>n.ep==='CUDA').length,cpuN:gB.filter(n=>n.ep==='CPU').length};
+}
+const GHEAD=['노드 (op_type)','배정 EP','방금 일어난 일'];
+function gstate(phase,nodes,extra){
+  const kv=[['최적화 레벨',LVNAME[T.level]],['providers 순서',provShort()],['단계',phase,1],['노드 수',String(nodes.length)]].concat(extra||[]);
+  return {title:'그래프와 EP 배정',kv,cap:'Graph 의 노드 목록 (위에서 아래로 실행 순서)',head:GHEAD,
+    rows:nodes.map(n=>({c:[esc(n.op),epBadge(n.ep),esc(n.note)],chg:n.chg}))};
+}
+function epBadge(e){ if(!e) return '<span class="ep none">미배정</span>'; if(e==='CUDA') return '<span class="ep cuda">CUDA</span>'; if(e==='CPU') return '<span class="ep cpu">CPU</span>'; return '<span class="ep">'+esc(e)+'</span>'; }
+
+/* ---------- 시나리오 ---------- */
+const PR={
+ p1:['입력은 ONNX 그래프뿐','내보내기가 끝난 뒤의 경로에는 PyTorch 박스가 다시 나오지 않는다. 내부 상태의 노드 표에 프레임워크 정보가 없는 것을 보라.'],
+ p2:['하드웨어는 EP로 끼우고, 기본 EP가 나머지를 받는다','Partitioner 는 CUDA 를 모른 채 GetCapability() 만 묻는다. providers 순서를 바꾸면 같은 그래프의 “배정 EP” 열이 달라진다.'],
+ p3:['최적화는 그래프 → 그래프 변환','Level 1 → 분할 → Level 2·3 순서로 노드 표가 바뀐다. 최적화 레벨과 providers 를 바꿔 어느 변환이 건너뛰어지는지 보라.'],
+ p4:['커널은 무상태 → 세션 하나를 여러 스레드가','두 스레드가 같은 SessionState(커널 인스턴스)를 읽고, 호출마다 다른 것은 실행 프레임뿐이다.'],
+ p2b:['EP 경계에서의 변환·복사','입력 복사는 IOBinding 으로 없앨 수 있지만, 그래프 안쪽 EP 경계의 Memcpy 노드는 남는다. 실패하면 CPU EP로 되돌아간다.']
+};
+const SC={
+export:{pr:['p1'],used:['user','exporter','onnxfile','pysess','graph','sstate'],
+ code:()=>`import torch, onnxruntime as ort
+prog = torch.onnx.export(model, (x,), "model.onnx")   # dynamo=True 가 기본
+sess = ort.InferenceSession("model.onnx",
+    providers=${provList()})`,
+ build(){ const s=sim(); return [
+  {from:'user',to:'exporter',kind:'request',tok:'export()',text:'torch.onnx.export(model, (x,), "model.onnx") 호출. PyTorch 2.16 에서 dynamo=True 가 기본이라 torch.export 기반 경로를 탄다.',
+   state:{title:'그래프와 EP 배정',kv:[['단계','내보내기 중 (PyTorch 안)',1],['ORT 가 아는 것','아직 없음']],cap:'아직 ONNX 그래프가 없다',head:GHEAD,rows:[]}},
+  {from:'exporter',to:'onnxfile',kind:'request',tok:'ModelProto',text:'ExportedProgram 을 ONNX 연산자로 번역해 ModelProto 로 저장. 파일에는 노드·가중치·opset 만 남는다.',
+   state:gstate('model.onnx 저장됨',s.g0.map(n=>({...n,chg:true})),[['프레임워크 정보','없음 (op_type 과 텐서뿐)',1]])},
+  {from:'exporter',to:'user',kind:'response',tok:'ONNXProgram',text:'ONNXProgram 반환. 여기까지가 PyTorch 의 일이고, 이후로는 PyTorch 가 필요 없다.',
+   state:gstate('내보내기 끝',s.g0,[['프레임워크 정보','없음 (op_type 과 텐서뿐)']])},
+  {from:'user',to:'pysess',kind:'request',tok:'InferenceSession()',text:'ort.InferenceSession("model.onnx", providers='+provList()+'). 입력은 파일 경로뿐이다.',
+   state:gstate('세션 생성 시작',s.g0)},
+  {from:'pysess',to:'onnxfile',kind:'request',tok:'load',text:'C++ 세션이 model.onnx 를 읽는다. 누가 만든 파일인지는 실행에 쓰이지 않는다.',
+   state:gstate('파일 읽는 중',s.g0)},
+  {from:'onnxfile',to:'graph',kind:'response',tok:'ModelProto',text:'ModelProto → in-memory Graph. 노드마다 “배정 EP” 칸이 생기고 아직 비어 있다.',
+   state:gstate('in-memory Graph 생성',s.g0.map(n=>({...n,chg:true})))},
+  {from:'graph',to:'sstate',kind:'event',tok:'최적화·분할',text:'최적화·EP 분할·커널 생성(시나리오 2·3에서 자세히)을 거쳐 SessionState 완성. 토글 값에 따라 결과가 달라진다.',
+   state:gstate('세션 준비 완료',s.g4.map(n=>({...n,chg:true})))},
+  {from:'sstate',to:'pysess',kind:'response',tok:'sess',text:'세션 객체가 사용자에게 반환된다. 이제 run() 은 이 결과를 읽기만 한다.',
+   state:gstate('세션 준비 완료',s.g4)}
+ ];},
+ summary:()=>{const s=sim();return '결과: model.onnx(노드 '+s.g0.length+'개) → 세션 준비 완료(노드 '+s.g4.length+'개, CUDA '+s.cudaN+' / CPU '+s.cpuN+'). 세션 생성 이후 경로에 PyTorch 는 없다.';}
+},
+create:{pr:['p3'],used:['user','pysess','graph','opt1','partitioner','opt2','sstate','cuda','cpu'],
+ code:()=>`so = ort.SessionOptions()
+so.graph_optimization_level = ort.GraphOptimizationLevel.${LVNAME[T.level]}
+sess = ort.InferenceSession("model.onnx", so,
+    providers=${provList()})`,
+ build(){ const s=sim(); const st=[
+  {from:'user',to:'pysess',kind:'request',tok:'InferenceSession()',text:'세션 생성. graph_optimization_level = '+LVNAME[T.level]+' (기본값은 ORT_ENABLE_ALL).',
+   state:gstate('세션 생성 시작',s.g0)},
+  {from:'pysess',to:'graph',kind:'request',tok:'initialize',text:'initialize_session(): 모델을 in-memory Graph 로. 이후 단계는 이 Graph 를 제자리에서 고친다.',
+   state:gstate('① in-memory Graph',s.g0)},
+  {from:'graph',to:'opt1',kind:'event',tok:'Level 1',text:s.L>=1?'Level 1(Basic) — 분할 전, EP 무관. ConvBNFusion·EliminateDropout(rewrite rule), MatMulAddFusion(transformer)으로 8개 → 5개 노드.':'ORT_DISABLE_ALL: Level 1 변환기는 등록되지 않는다. 필수 변환만 거치고 그래프는 그대로 넘어간다.',
+   state:gstate(s.L>=1?'② Level 1 적용 (분할 전)':'② Level 1 건너뜀',s.g1)},
+  {from:'opt1',to:'partitioner',kind:'request',tok:'Graph',text:'EP 무관 최적화가 끝난 그래프를 분할기로. 여기서부터 노드에 하드웨어가 정해진다.',
+   state:gstate('③ 분할 시작',s.g1.map(n=>({...n,chg:false})))},
+  {from:'partitioner',to:s.first==='CUDA'?'cuda':'cpu',kind:'request',tok:'GetCapability',text:'우선순위 1번 '+s.first+' EP 에 GetCapability(). 신고한 노드를 배정한다.',
+   state:gstate('③ 분할: '+s.first+' EP 차례',s.gA)},
+  {from:'partitioner',to:s.second==='CUDA'?'cuda':'cpu',kind:'request',tok:'GetCapability',text:'우선순위 2번 '+s.second+' EP. '+(s.cpuFirst?'남은 노드가 없어 CUDA EP는 아무것도 받지 못한다.':'남은 노드(MyPost)를 CPU EP가 받는다.'),
+   state:gstate('③ 분할 끝',s.gB)},
+  {from:'partitioner',to:'opt2',kind:'event',tok:'Level 2',text:'Level 2(Extended) — 분할 후, 변환기별 대상 EP 노드만. '+s.l2note+'.',
+   state:gstate('④ Level 2: '+(s.L>=2?'실행':'건너뜀'),s.g2,[['Level 2 결과',s.l2note,1]])},
+  {from:'opt2',to:'cpu',kind:'event',tok:'Level 3',text:'Level 3(Layout) — CPU EP 에 배정된 노드만. '+s.l3note+'.',
+   state:gstate('⑤ Level 3: '+(s.L>=3?'실행':'건너뜀'),s.g3,[['Level 2 결과',s.l2note],['Level 3 결과',s.l3note,1]])},
+  {from:'opt2',to:'sstate',kind:'request',tok:'Graph',text:'InsertCast → '+(s.L>=4?'Level 4(fp16 초기값을 fp32 로 합치는 변환) → ':'')+'MemcpyTransformer'+(s.L>=4?'':' (InsertCast·Memcpy 는 레벨과 무관하게 항상 실행, Level 4 변환기는 ORT_ENABLE_ALL 에서만 등록)')+': '+(s.cpuFirst?'EP 경계가 없어 복사 노드 없음.':'CUDA→CPU 경계에 MemcpyToHost 삽입.')+' 그다음 노드마다 커널 인스턴스를 만든다.',
+   state:gstate('⑥ 복사 노드 삽입 · 커널 생성',s.g4,[['Level 2 결과',s.l2note],['Level 3 결과',s.l3note]])},
+  {from:'sstate',to:'pysess',kind:'response',tok:'sess',text:'세션 준비 완료. 이 모든 변환은 세션 생성 때 한 번만 일어난다.',
+   state:gstate('세션 준비 완료',s.g4.map(n=>({...n,chg:false})),[['Level 2 결과',s.l2note],['Level 3 결과',s.l3note]])}
+ ]; return st;},
+ summary:()=>{const s=sim();return '결과: 노드 '+s.g0.length+'개 → '+s.g4.length+'개. 순서는 Level 1(분할 전) → 분할 → Level 2·3(분할 후, 특정 EP 노드만) → 복사 노드. '+LVNAME[T.level]+' / '+provShort()+'.';}
+},
+partition:{pr:['p2'],used:['user','pysess','graph','partitioner','cuda','cpu','customop','opt2','sstate'],
+ code:()=>`sess = ort.InferenceSession("model.onnx",
+    providers=${provList()})
+print(sess.get_providers())`,
+ build(){ const s=sim(); const f=s.first==='CUDA'?'cuda':'cpu', g=s.second==='CUDA'?'cuda':'cpu';
+  const reg=T.providers==='cuda-only'?'providers 에 CPU 가 없지만 세션이 기본 CPU EP를 자동으로 등록한다(“Adding default CPU execution provider”).':'목록 순서 = 우선순위. '+provShort()+'.';
+  const out=[
+  {from:'user',to:'pysess',kind:'request',tok:'providers',text:'InferenceSession(…, providers='+provList()+').',
+   state:gstate('EP 등록 전',s.g0)},
+  {from:'pysess',to:'graph',kind:'request',tok:'initialize',text:'EP 등록. '+reg+' 이어서 모델 로드와 Level 1 최적화(요약).',
+   state:gstate('EP 등록 · Level 1 끝',s.g1,[['등록된 EP',provShort(),1]])},
+  {from:'graph',to:'partitioner',kind:'request',tok:'Graph',text:'분할 시작. 모든 노드의 “배정 EP” 칸이 비어 있다.',
+   state:gstate('분할 시작',s.g1.map(n=>({...n,chg:false})),[['등록된 EP',provShort()]])},
+  {from:'partitioner',to:f,kind:'request',tok:'GetCapability',text:'1순위 '+s.first+' EP: “이 그래프에서 무엇을 실행할 수 있나?” (GetCapability)',
+   state:gstate('1순위 '+s.first+' EP 에 질의',s.g1.map(n=>({...n,chg:false})),[['등록된 EP',provShort()]])}];
+  if(!s.cpuFirst) out.push({from:'cuda',to:'customop',kind:'event',tok:'커널 조회',text:'CUDA EP가 노드마다 자기 커널을 찾는다. MyPost 는 CPU EP 용으로만 등록된 custom op 이라 신고하지 못한다.',
+   state:gstate('CUDA EP: 커널 조회',s.g1.map(n=>({...n,chg:n.op==='MyPost',note:n.op==='MyPost'?'CUDA 용 커널 없음':''})),[['등록된 EP',provShort()]])});
+  else out.push({from:'cpu',to:'customop',kind:'event',tok:'커널 조회',text:'CPU EP는 커널이 등록된 노드를 전부 신고한다. custom op MyPost 도 CPU 용 커널이 있다.',
+   state:gstate('CPU EP: 커널 조회',s.g1.map(n=>({...n,chg:n.op==='MyPost',note:n.op==='MyPost'?'CPU 용 커널 있음':''})),[['등록된 EP',provShort()]])});
+  out.push(
+  {from:f,to:'partitioner',kind:'response',tok:'capabilities',text:s.first+' EP가 신고한 노드를 배정: '+(s.cpuFirst?'전부('+s.cpuN+'개).':s.cudaN+'개. MyPost 만 남는다.'),
+   state:gstate('1순위 배정 끝',s.gA,[['등록된 EP',provShort()],[s.first+' 배정',(s.cpuFirst?s.cpuN:s.cudaN)+'개',1]])},
+  {from:'partitioner',to:g,kind:'request',tok:'GetCapability',text:'2순위 '+s.second+' EP 에 같은 질문. 이미 배정된 노드는 뺏을 수 없다(우선순위 순서대로 배정).',
+   state:gstate('2순위 '+s.second+' EP 에 질의',s.gA.map(n=>({...n,chg:false})),[['등록된 EP',provShort()]])},
+  {from:g,to:'partitioner',kind:'response',tok:'capabilities',text:s.cpuFirst?'CUDA EP가 노드를 신고해도 이미 전부 CPU 것이다 → CUDA 배정 0개. GPU 는 쓰이지 않는다.':'CPU EP가 남은 MyPost 를 받는다. 기본 EP가 마지막에 나머지를 받아 빈칸이 남지 않는다.',
+   state:gstate('분할 끝',s.gB,[['등록된 EP',provShort()],['CUDA 배정',s.cudaN+'개',1],['CPU 배정',s.cpuN+'개',1]])},
+  {from:'partitioner',to:'opt2',kind:'event',tok:'Graph',text:'분할 뒤 단계(Level 2·3, 요약)와 MemcpyTransformer. '+(s.cpuFirst?'EP 경계가 없어 복사 노드도 없다.':'CUDA → CPU 경계에 MemcpyToHost 가 들어간다.'),
+   state:gstate('경계 처리',s.g4,[['등록된 EP',provShort()],['CUDA 배정',s.cudaN+'개'],['CPU 배정',s.cpuN+'개'],['EP 경계',s.cpuFirst?'0곳':'1곳 (복사 노드)',1]])},
+  {from:'opt2',to:'sstate',kind:'request',tok:'Graph',text:'노드마다 배정된 EP의 커널 인스턴스를 만든다.',
+   state:gstate('커널 생성',s.g4.map(n=>({...n,chg:false})),[['등록된 EP',provShort()],['CUDA 배정',s.cudaN+'개'],['CPU 배정',s.cpuN+'개'],['EP 경계',s.cpuFirst?'0곳':'1곳 (복사 노드)']])},
+  {from:'sstate',to:'pysess',kind:'response',tok:'sess',text:'sess.get_providers() 는 등록된 EP 목록을 돌려줄 뿐, 누가 몇 개를 받았는지는 말해 주지 않는다.',
+   state:gstate('세션 준비 완료',s.g4.map(n=>({...n,chg:false})),[['등록된 EP',provShort()],['CUDA 배정',s.cudaN+'개'],['CPU 배정',s.cpuN+'개'],['EP 경계',s.cpuFirst?'0곳':'1곳 (복사 노드)']])});
+  return out;},
+ summary:()=>{const s=sim();return '결과: CUDA '+s.cudaN+'개 / CPU '+s.cpuN+'개 배정. '+(s.cpuFirst?'CPU 를 앞에 두면 CPU 가 전부 가져가 GPU 는 쓰이지 않는다.':'CUDA 가 먼저 고르고, 남은 custom op 을 CPU EP가 받았다.')+(T.providers==='cuda-only'?' (CPU EP는 자동 추가됨)':'');}
+},
+run:{pr:['p2b'],used:['user','pysess','iobind','executor','sstate','cuda','cpu','customop','graph'],hasFail:true,
+ code:()=>`y = sess.run(None, {"x": x_np})[0]           # 입력·출력 모두 CPU
+io = sess.io_binding()
+io.bind_ortvalue_input("x", x_gpu)            # 입력은 이미 device 에
+io.bind_output("y"); sess.run_with_iobinding(io)`,
+ build(fail){ const s=sim(); const gpu=!s.cpuFirst;
+  const RH=['호출 방식','입력 복사 (CPU→GPU)','그래프 안 Memcpy','출력 위치'];
+  const rs=(phase,r1,r2,chg,extra)=>({title:'복사 횟수',kv:[['providers 순서',provShort()],['단계',phase,1],['CUDA 노드',s.cudaN+'개'],['CPU 노드',s.cpuN+'개']].concat(extra||[]),
+    cap:'Run() 한 번에 일어나는 device 간 복사',head:RH,rows:[{c:['sess.run()'].concat(r1),chg:chg===1},{c:['run_with_iobinding()'].concat(r2),chg:chg===2}]});
+  const D=['—','—','—'];
+  if(fail&&gpu){ return [
+   {from:'user',to:'pysess',kind:'request',tok:'run()',text:'sess.run(None, {"x": x_np}).',state:rs('run 호출',D,D,0)},
+   {from:'pysess',to:'executor',kind:'request',tok:'Run()',text:'GIL 을 풀고 C++ Run() 진입. 입력 x 를 CPU → GPU 로 복사.',state:rs('입력 복사',['1회','—','—'],D,1)},
+   {from:'executor',to:'cuda',kind:'request',tok:'Compute',text:'CUDA 커널 실행 시작.',state:rs('CUDA 노드 실행',['1회','—','—'],D,0)},
+   {from:'cuda',to:'executor',kind:'error',tok:'EP 실패',text:'CUDA EP 내부 오류 발생(예: device 문제). Run() 이 실패 상태를 돌려준다.',state:rs('CUDA EP 실패',['1회','실패','—'],D,1,[['상태','EPFail',1]])},
+   {from:'executor',to:'pysess',kind:'error',tok:'EPFail',text:'Python 래퍼가 EPFail 예외를 잡는다. fallback 이 켜져 있으면(기본) 되돌아갈 준비.',state:rs('예외 전달',['1회','실패','—'],D,0,[['상태','EPFail → fallback']])},
+   {from:'pysess',to:'graph',kind:'event',tok:'set_providers',text:'set_providers(["CPUExecutionProvider"]): 세션을 다시 만든다. 최적화·분할을 처음부터 다시 하고 전부 CPU EP에 배정. fallback 은 한 번만.',
+    state:rs('세션 재생성 (CPU 만)',['1회','실패','—'],D,0,[['상태','세션 재생성',1],['재생성 후 배정','전부 CPU',1]])},
+   {from:'pysess',to:'executor',kind:'request',tok:'Run() 재시도',text:'같은 입력으로 Run() 재시도.',state:rs('재시도',['0회 (재시도)','—','—'],D,1,[['재생성 후 배정','전부 CPU']])},
+   {from:'executor',to:'cpu',kind:'request',tok:'Compute',text:'모든 노드를 CPU 커널로 실행. EP 경계가 없으니 복사도 없다.',state:rs('CPU 에서 전부 실행',['0회 (재시도)','0회','—'],D,1,[['재생성 후 배정','전부 CPU']])},
+   {from:'executor',to:'pysess',kind:'response',tok:'y',text:'결과 반환. 느려졌지만 결과는 나온다. 이후 이 세션은 CPU 로만 돈다.',state:rs('완료 (CPU fallback)',['0회 (재시도)','0회','CPU (numpy)'],D,1,[['재생성 후 배정','전부 CPU'],['fallback','비활성화됨 (1회 사용)',1]])}
+  ];}
+  const inC=gpu?'1회':'0회 (전부 CPU)', mid=gpu?'1회 (MemcpyToHost)':'0회';
+  return [
+   {from:'user',to:'pysess',kind:'request',tok:'run()',text:'sess.run(None, {"x": x_np}). 입력은 CPU 의 numpy 배열.',state:rs('run 호출',D,D,0)},
+   {from:'pysess',to:'executor',kind:'request',tok:'Run()',text:'GIL 을 풀고 C++ Run() 진입. '+(gpu?'x 를 쓰는 노드가 CUDA 에 있으므로 Run() 안에서 x 를 CPU → GPU 로 복사한다.':'모든 노드가 CPU 라 입력 복사가 없다.'),state:rs('입력 처리',[inC,'—','—'],D,1)},
+   {from:'executor',to:gpu?'cuda':'cpu',kind:'request',tok:'Compute',text:(gpu?'CUDA':'CPU')+' 커널들을 순서대로 실행 ('+(gpu?s.cudaN:s.cpuN-1)+'개 노드).',state:rs((gpu?'CUDA':'CPU')+' 노드 실행',[inC,'—','—'],D,0)},
+   {from:'executor',to:'cpu',kind:gpu?'event':'request',tok:gpu?'Memcpy':'Compute',text:gpu?'EP 경계: 세션 생성 때 넣어 둔 MemcpyToHost 노드가 텐서를 GPU → CPU 로 옮긴다.':'같은 CPU EP 안이라 경계가 없다.',state:rs('EP 경계',[inC,mid,'—'],D,1)},
+   {from:'cpu',to:'customop',kind:'request',tok:'Compute',text:'CPU EP 용으로 등록된 custom op 커널 MyPost 실행.',state:rs('custom op 실행',[inC,mid,'—'],D,0)},
+   {from:'executor',to:'pysess',kind:'response',tok:'y',text:'출력 y 는 CPU 에 있고 numpy 배열로 반환된다.',state:rs('sess.run 완료',[inC,mid,'CPU (numpy)'],D,1)},
+   {from:'user',to:'iobind',kind:'request',tok:'bind',text:'io = sess.io_binding(); 입력을 device 의 OrtValue 로 바인딩(bind_ortvalue_input), 출력도 바인딩(bind_output).',state:rs('IOBinding 준비',[inC,mid,'CPU (numpy)'],D,0,[['바인딩','x → '+(gpu?'cuda:0':'cpu')+', y → cpu',1]])},
+   {from:'iobind',to:'executor',kind:'request',tok:'Run()',text:'sess.run_with_iobinding(io). '+(gpu?'입력이 이미 GPU 에 있어 입력 복사가 없다.':'전부 CPU 라 원래도 복사가 없었다. IOBinding 으로 얻는 것이 없다.'),state:rs('입력 처리',[inC,mid,'CPU (numpy)'],['0회','—','—'],2)},
+   {from:'executor',to:gpu?'cuda':'cpu',kind:'request',tok:'Compute',text:(gpu?'CUDA':'CPU')+' 커널 실행. 커널 쪽은 호출 방식이 달라진 것을 모른다.',state:rs('노드 실행',[inC,mid,'CPU (numpy)'],['0회','—','—'],0)},
+   {from:'executor',to:'cpu',kind:gpu?'event':'request',tok:gpu?'Memcpy':'Compute',text:gpu?'그래프 안쪽 EP 경계의 MemcpyToHost 는 그대로 남는다. IOBinding 은 입출력 가장자리만 다룬다.':'MyPost 까지 CPU 에서 실행.',state:rs('EP 경계',[inC,mid,'CPU (numpy)'],['0회',mid,'—'],2)},
+   {from:'executor',to:'iobind',kind:'response',tok:'OrtValue',text:'출력은 바인딩된 OrtValue 에 들어 있다. io.get_outputs() 로 꺼낸다.',state:rs('완료',[inC,mid,'CPU (numpy)'],['0회',mid,'바인딩한 곳 (OrtValue)'],2)},
+   {from:'iobind',to:'user',kind:'response',tok:'y',text:'필요할 때만 io.copy_outputs_to_cpu() 로 numpy 를 얻는다.',state:rs('완료',[inC,mid,'CPU (numpy)'],['0회',mid,'바인딩한 곳 (OrtValue)'],0)}
+  ];},
+ summary:(fail)=>{const s=sim();const gpu=!s.cpuFirst;
+  if(fail&&gpu) return '실패 → 복구: CUDA EP가 Run 중 실패(EPFail) → 래퍼가 CPUExecutionProvider 로 세션을 다시 만들어 1회 재시도, 결과는 반환됨. 최종 상태: 세션은 CPU 전용, fallback 비활성화.';
+  if(fail) return '결과: providers 가 [CPU, CUDA] 라 CUDA 에 배정된 노드가 없어 실패할 EP가 없다. 정상 완료(복사 0회).';
+  return gpu?'결과: sess.run 은 입력 복사 1회 + 내부 Memcpy 1회, IOBinding 은 입력 복사 0회 + 내부 Memcpy 1회. 그래프 안쪽 경계의 복사는 분할을 바꿔야 없어진다.':'결과: 전부 CPU 에 배정되어 두 방식 모두 device 간 복사 0회. IOBinding 은 노드가 다른 device 에 있을 때만 의미가 있다.';}
+},
+threads:{pr:['p4'],used:['user','pysess','executor','sstate','cuda','cpu'],
+ code:()=>`from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(2) as pool:      # 세션은 하나
+    ys = list(pool.map(lambda x: sess.run(None, {"x": x}), [x1, x2]))`,
+ build(){ const s=sim(); const ep=s.cpuFirst?'cpu':'cuda', EPN=s.cpuFirst?'CPU':'CUDA';
+  const TH=['무엇','어디에','T1','T2'];
+  const ts=(phase,t1,t2,chg)=>({title:'공유되는 것과 호출마다 따로인 것',kv:[['세션 수','1개'],['스레드 수','2개'],['단계',phase,1],['Run() 직렬화','없음 (EP가 동시 실행 지원)']],
+    cap:'세션 하나를 두 스레드가 쓸 때',head:TH,rows:[
+     {c:['커널 인스턴스 (Conv 등)','SessionState — 공유','같은 객체 읽기','같은 객체 읽기'],chg:chg===0},
+     {c:['가중치 (initializer)','SessionState — 공유','읽기','읽기'],chg:false},
+     {c:['실행 프레임 (중간 텐서)','Run() 호출마다 새로',esc(t1[0]),esc(t2[0])],chg:chg===1},
+     {c:['진행 상태','—',esc(t1[1]),esc(t2[1])],chg:chg===2}]});
+  return [
+   {from:'user',to:'pysess',kind:'request',tok:'T1 run(x1)',text:'스레드 T1 이 sess.run(None, {"x": x1}) 호출.',state:ts('T1 진입',['—','run 호출'],['—','대기'],2)},
+   {from:'user',to:'pysess',kind:'event',tok:'T2 run(x2)',text:'스레드 T2 가 같은 세션 객체에 sess.run(None, {"x": x2}) 호출.',state:ts('T2 진입',['—','run 호출'],['—','run 호출'],2)},
+   {from:'pysess',to:'executor',kind:'request',tok:'T1 Run()',text:'T1: pybind 가 GIL 을 풀고 C++ Run() 진입. T1 만의 실행 프레임을 만든다.',state:ts('T1 Run()',['frame#1 생성','Run() 안'],['—','run 호출'],1)},
+   {from:'pysess',to:'executor',kind:'event',tok:'T2 Run()',text:'T2: GIL 이 풀려 있어 동시에 Run() 진입. EP가 동시 실행을 지원하면 세션은 lock 을 잡지 않는다. T2 만의 프레임 생성.',state:ts('T2 Run() 동시 진입',['frame#1','Run() 안'],['frame#2 생성','Run() 안'],1)},
+   {from:'executor',to:'sstate',kind:'request',tok:'kernels',text:'두 스레드 모두 같은 SessionState 에서 같은 커널 인스턴스를 꺼낸다. 읽기만 한다.',state:ts('커널 조회',['frame#1','커널 조회'],['frame#2','커널 조회'],0)},
+   {from:'executor',to:ep,kind:'request',tok:'T1 Compute',text:'T1: kernel.Compute(ctx1). Compute 는 const — 커널 객체에 아무것도 쓰지 않고, 결과는 ctx1(frame#1)에 쓴다.',state:ts('T1 Compute',['frame#1 에 출력 기록',EPN+' 커널 실행'],['frame#2','대기'],1)},
+   {from:'executor',to:ep,kind:'event',tok:'T2 Compute',text:'T2: 같은 커널 객체로 kernel.Compute(ctx2). 결과는 ctx2(frame#2)에. 서로의 중간 텐서를 볼 수 없다.',state:ts('T2 Compute',['frame#1 에 출력 기록',EPN+' 커널 실행'],['frame#2 에 출력 기록',EPN+' 커널 실행'],1)},
+   {from:'executor',to:'pysess',kind:'response',tok:'T1 y1',text:'T1 Run() 종료, frame#1 폐기. GIL 을 다시 잡고 numpy 로 변환.',state:ts('T1 완료',['폐기됨','y1 반환'],['frame#2','실행 중'],2)},
+   {from:'executor',to:'pysess',kind:'response',tok:'T2 y2',text:'T2 Run() 종료, frame#2 폐기.',state:ts('T2 완료',['폐기됨','y1 반환'],['폐기됨','y2 반환'],2)},
+   {from:'pysess',to:'user',kind:'response',tok:'[y1, y2]',text:'두 결과 반환. 세션(커널·가중치)은 처음과 똑같은 상태다.',state:ts('완료',['폐기됨','y1 반환'],['폐기됨','y2 반환'],-1)}
+  ];},
+ summary:()=>'결과: 세션 1개로 Run() 2건을 동시에 처리. 커널 인스턴스와 가중치는 공유했고, 호출마다 따로였던 것은 실행 프레임뿐이다. (동시 실행을 지원하지 않는 EP가 섞이면 세션이 Run() 을 mutex 로 직렬화한다.)'
+}
+};
+
+/* ---------- 재생 상태 ---------- */
+let cur='export', steps=[], idx=0, timer=null, playing=false, done=false, selected=null;
+let tokTimer=null; let speed='normal'; const DUR={slow:1400,normal:800,fast:400};
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const el={order:$('#btn-order'),step:$('#btn-step'),reset:$('#btn-reset'),fail:$('#chk-fail'),log:$('#log'),detail:$('#detail'),diagram:$('#diagram'),wires:$('#wires'),token:$('#token')};
+const nodeEl=id=>document.querySelector('.node[data-node="'+id+'"]');
+const failOn=()=>!el.fail.disabled&&el.fail.checked;
+
+function center(id){ const r=nodeEl(id).getBoundingClientRect(), d=el.diagram.getBoundingClientRect(); return {x:r.left-d.left+r.width/2,y:r.top-d.top+r.height/2,w:r.width,h:r.height}; }
+function clip(a,b){ // a 의 테두리에서 b 방향으로 나가는 점
+  const dx=b.x-a.x, dy=b.y-a.y; if(!dx&&!dy) return {x:a.x,y:a.y};
+  const t=Math.min(dx?(a.w/2+3)/Math.abs(dx):Infinity, dy?(a.h/2+3)/Math.abs(dy):Infinity);
+  return {x:a.x+dx*t,y:a.y+dy*t};
+}
+const COLOR={request:'var(--request)',response:'var(--response)',event:'var(--event)',error:'var(--error)'};
+function drawWires(){
+  const d=el.diagram.getBoundingClientRect();
+  el.wires.setAttribute('width',d.width); el.wires.setAttribute('height',d.height);
+  const hd=$('#heads'); hd.setAttribute('width',d.width); hd.setAttribute('height',d.height);
+  const seen=new Set(); let h='', hh='';
+  steps.forEach(s=>{ const k=[s.from,s.to].sort().join('|'); if(seen.has(k)) return; seen.add(k);
+    const a=center(s.from), b=center(s.to), p=clip(a,b), q=clip(b,a);
+    h+='<line class="edge" x1="'+p.x.toFixed(1)+'" y1="'+p.y.toFixed(1)+'" x2="'+q.x.toFixed(1)+'" y2="'+q.y.toFixed(1)+'"/>'; });
+  if(idx>0&&idx<=steps.length){ const s=steps[idx-1], a=center(s.from), b=center(s.to), p=clip(a,b), q=clip(b,a);
+    const ang=Math.atan2(q.y-p.y,q.x-p.x), L=9, c=COLOR[s.kind];
+    const x1=q.x-L*Math.cos(ang-0.45), y1=q.y-L*Math.sin(ang-0.45), x2=q.x-L*Math.cos(ang+0.45), y2=q.y-L*Math.sin(ang+0.45);
+    h+='<line class="act" style="stroke:'+c+'" x1="'+p.x.toFixed(1)+'" y1="'+p.y.toFixed(1)+'" x2="'+q.x.toFixed(1)+'" y2="'+q.y.toFixed(1)+'"/>';
+    hh+='<polygon style="fill:'+c+'" points="'+q.x.toFixed(1)+','+q.y.toFixed(1)+' '+x1.toFixed(1)+','+y1.toFixed(1)+' '+x2.toFixed(1)+','+y2.toFixed(1)+'"/>'; }
+  el.wires.innerHTML=h; hd.innerHTML=hh;
+}
+function moveToken(s){
+  const t=el.token; t.className=s.kind; t.textContent=s.tok||s.kind;
+  const a=center(s.from), b=center(s.to);
+  if(reduce){ t.style.display='none'; return; }
+  t.style.transition='none'; t.style.left=a.x+'px'; t.style.top=a.y+'px'; t.style.display='block';
+  void t.offsetWidth;
+  const ms=Math.round(DUR[speed]*0.6);
+  t.style.transition='left '+ms+'ms ease-in-out, top '+ms+'ms ease-in-out';
+  const q=clip(b,a); t.style.left=q.x+'px'; t.style.top=q.y+'px';
+  clearTimeout(tokTimer); tokTimer=setTimeout(()=>{t.style.display='none';},ms+Math.round(DUR[speed]*0.25));
+}
+function renderState(st){
+  if(!st){ $('#state-title').textContent='그래프와 EP 배정'; $('#state-kv').innerHTML='<dt>단계</dt><dd>실행 전</dd><dt>최적화 레벨</dt><dd>'+LVNAME[T.level]+'</dd><dt>providers 순서</dt><dd>'+esc(provShort())+'</dd>';
+    $('#state-table').innerHTML='<div class="st-empty">단계를 진행하면 이 자리에 그래프의 노드 목록과 각 노드가 배정된 EP(또는 복사 횟수·스레드별 상태)가 나타나고, 방금 바뀐 줄이 노란색으로 표시됩니다.</div>'; return; }
+  $('#state-title').textContent=st.title;
+  $('#state-kv').innerHTML=st.kv.map(k=>'<dt>'+esc(k[0])+'</dt><dd'+(k[2]?' class="chg"':'')+'>'+esc(k[1])+'</dd>').join('');
+  let h='<div class="st-cap">'+esc(st.cap)+'</div><table class="st-table"><thead><tr>'+st.head.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>';
+  if(!st.rows.length) h+='<tr><td colspan="'+st.head.length+'" style="color:var(--muted);font-family:var(--font)">(비어 있음)</td></tr>';
+  h+=st.rows.map(r=>'<tr'+(r.chg?' class="chg"':'')+'>'+r.c.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+  $('#state-table').innerHTML=h;
+}
+function addLog(html,cls){ const emp=el.log.querySelector('.empty'); if(emp) emp.remove();
+  const d=document.createElement('div'); d.className='log-line '+cls; d.innerHTML=html; el.log.appendChild(d); el.log.scrollTop=el.log.scrollHeight; }
+function doStep(){
+  const s=steps[idx]; idx++;
+  $$('.node.active').forEach(n=>{n.classList.remove('active');n.removeAttribute('data-kind');});
+  const to=nodeEl(s.to); to.classList.add('active'); to.dataset.kind=s.kind;
+  moveToken(s); drawWires(); renderState(s.state);
+  addLog('<span class="no">'+idx+'</span><span class="path">'+esc(SHORT[s.from])+' → '+esc(SHORT[s.to])+'</span><span class="tx">'+esc(s.text)+'</span>',s.kind);
+  if(idx>=steps.length) finish();
+}
+function finish(){
+  if(done) return; done=true; playing=false; clearTimeout(timer); timer=null;
+  const f=failOn(); const txt=SC[cur].summary(f);
+  addLog('<span class="no">=</span><span class="tx">'+esc(txt)+'</span>','summary'+(f&&txt.indexOf('실패')===0?' bad':''));
+  el.order.disabled=false; el.step.disabled=true;
+}
+function tick(){ if(!playing) return; if(idx>=steps.length){ finish(); return; } doStep(); if(!done) timer=setTimeout(tick,DUR[speed]); }
+function build(){ steps=SC[cur].build(failOn()); }
+function reset(){
+  clearTimeout(timer); timer=null; playing=false; done=false; idx=0;
+  el.order.disabled=false; el.step.disabled=false;
+  $$('.node.active').forEach(n=>{n.classList.remove('active');n.removeAttribute('data-kind');});
+  clearTimeout(tokTimer); el.token.style.display='none';
+  el.log.innerHTML='<div class="empty">아직 실행 전입니다. 시나리오를 고르고 “실행” 또는 “다음 단계”를 누르세요.</div>';
+  build(); renderState(null); drawWires();
+}
+function play(){ reset(); playing=true; el.order.disabled=true; timer=setTimeout(tick,120); }
+function stepOnce(){
+  if(playing){ clearTimeout(timer); timer=null; playing=false; el.order.disabled=false; }
+  if(done||idx>=steps.length) return;
+  doStep();
+}
+
+/* ---------- 시나리오·토글 UI ---------- */
+function applyScenario(){
+  const sc=SC[cur];
+  $$('#scenario [data-scenario]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.scenario===cur)));
+  $('#scenario-code').innerHTML='<pre>'+codeHtml(sc.code())+'</pre>';
+  $('#scenario-principle').innerHTML='<span class="clabel">이 시나리오가 보여 주는 원칙</span> '+sc.pr.map(p=>'<span class="badge">'+esc(PR[p][0])+'</span>').join(' ')+'<p>'+esc(PR[sc.pr[0]][1])+'</p>';
+  const on=sc.pr.map(p=>p==='p2b'?'p2':p);
+  $$('.pr').forEach(c=>c.classList.toggle('on',on.includes(c.dataset.p)));
+  $$('.node').forEach(n=>n.classList.toggle('dim',!sc.used.includes(n.dataset.node)));
+  el.fail.disabled=!sc.hasFail; if(!sc.hasFail) el.fail.checked=false;
+  $('#fail-label').classList.toggle('dis',!sc.hasFail);
+  $$('[data-toggle]').forEach(b=>b.setAttribute('aria-pressed',String(T[b.dataset.toggle]===b.dataset.value)));
+  reset();
+}
+$$('#scenario [data-scenario]').forEach(b=>b.addEventListener('click',()=>{cur=b.dataset.scenario;applyScenario();}));
+$$('[data-toggle]').forEach(b=>b.addEventListener('click',()=>{T[b.dataset.toggle]=b.dataset.value;applyScenario();}));
+$$('#speed [data-speed]').forEach(b=>b.addEventListener('click',()=>{speed=b.dataset.speed;$$('#speed [data-speed]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));}));
+el.order.addEventListener('click',play);
+el.step.addEventListener('click',stepOnce);
+el.reset.addEventListener('click',reset);
+el.fail.addEventListener('change',reset);
+
+/* ---------- 상세 패널 ---------- */
+function showIntro(){
+  el.detail.innerHTML='<div class="label">상세</div><h2>박스를 클릭해 보세요</h2>'+
+  '<p>각 구성 요소의 역할, 단순화한 코드, “아는 것 / 모르는 것”이 여기에 나옵니다. 재생 중에도 클릭할 수 있습니다.</p>'+
+  '<h3>핵심 규칙</h3><ul>'+
+  '<li><b>코어는 하드웨어를 모른다.</b> Partitioner 는 EP에게 <code>GetCapability()</code> 로 묻기만 하고, 실행기는 커널의 <code>Compute()</code> 만 부른다.</li>'+
+  '<li><b>결정은 세션 생성 때 한 번.</b> 최적화 → 분할 → 추가 최적화 → 커널 생성이 끝나면, <code>run()</code> 은 그 결과를 읽기만 한다.</li>'+
+  '<li><b>순서가 곧 정책.</b> providers 목록의 앞쪽 EP가 먼저 노드를 가져가고, CPU EP가 마지막에 나머지를 받는다.</li></ul>'+
+  '<h3>토글 사용법</h3><p>“최적화 레벨”과 “providers 순서”를 바꾸면 모든 시나리오의 내부 상태(노드 표)가 달라집니다. 시나리오 2에서 레벨을, 시나리오 3에서 순서를 바꿔 보세요.</p>';
+}
+function showNode(id){
+  const n=NODES[id]; selected=id;
+  $$('.node').forEach(x=>x.classList.toggle('selected',x.dataset.node===id));
+  el.detail.innerHTML='<div class="label">상세</div><h2>'+esc(n.name)+'</h2><div class="kind-tag">'+esc(n.kind)+'</div>'+
+   '<h3>역할(책임)</h3><p>'+n.role+'</p>'+
+   '<h3>핵심 코드 예시</h3><pre><code>'+codeHtml(n.code)+'</code></pre>'+
+   '<dl class="kn"><dt>아는 것</dt><dd>'+esc(n.knows)+'</dd><dt>모르는 것</dt><dd>'+esc(n.unknown)+'</dd></dl>';
+}
+$$('.node').forEach(b=>b.addEventListener('click',()=>showNode(b.dataset.node)));
+
+let rz=null; window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(drawWires,60);});
+showIntro(); applyScenario();
+window.addEventListener('load',drawWires);
+})();
+</script>
+</body>
+</html>
